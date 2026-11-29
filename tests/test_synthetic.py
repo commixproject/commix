@@ -700,3 +700,115 @@ class JSON_LiveAgainstTheTestbed(unittest.TestCase):
   def test_eval_json_also_reports_the_boolean_based_technique(self):
     out = self._run("/scenarios/regular/POST/eval_json.php", '{"name":"ancst"}')
     self.assertIn("appears to be injectable via boolean-based blind code injection technique", out)
+
+class RL_ARequestIsPutAgainOnlyWhereThatHelpsAndAlwaysCounted(unittest.TestCase):
+  """
+  A request the target did not answer was sent again past every handler the run sends through - not
+  counted, not paced, its cookies unread - and on a 500 or a cut-off page the payload ran again. A
+  timeout ended the run, '--retries' notwithstanding, and '--ignore-timeouts' skipped nothing.
+  """
+  NAMES = ("TIMEOUT", "MAX_RETRIES", "INIT_TEST", "TIME_RELATED_ATTACK", "TOTAL_OF_REQUESTS", "IGNORED_TIMEOUTS",
+           "PARTIAL_PAGE_WARNED", "FOLLOW_REDIRECT", "MULTI_TARGETS", "USER_APPLIED_RETRIES", "VALID_URL", "SCHEME",
+           "VERBOSITY_LEVEL", "CONNECTION_ERROR_RETRIES", "KEEP_ALIVE")
+  OPTIONS = ("retries", "ignore_timeouts", "batch", "chunked", "proxy", "ignore_proxy", "tor", "cookie", "time_limit")
+  KEEP_ALIVE = False
+
+  def setUp(self):
+    from src.core.parse import cmdline as menu
+    self.menu = menu
+    self._settings = dict((name, getattr(settings, name, None)) for name in self.NAMES)
+    self._options = dict((name, getattr(menu.options, name)) for name in self.OPTIONS)
+    for name, value in (("retries", 2), ("ignore_timeouts", False), ("batch", True), ("chunked", False), ("proxy", None),
+                        ("ignore_proxy", False), ("tor", False), ("cookie", None), ("time_limit", None)):
+      setattr(menu.options, name, value)
+    settings.TIMEOUT, settings.MAX_RETRIES, settings.INIT_TEST, settings.TIME_RELATED_ATTACK = 0.3, 3, False, False
+    settings.TOTAL_OF_REQUESTS, settings.IGNORED_TIMEOUTS, settings.PARTIAL_PAGE_WARNED = 0, 0, False
+    settings.FOLLOW_REDIRECT, settings.MULTI_TARGETS, settings.USER_APPLIED_RETRIES, settings.VALID_URL = True, False, True, True
+    settings.SCHEME, settings.VERBOSITY_LEVEL, settings.CONNECTION_ERROR_RETRIES, settings.KEEP_ALIVE = "http", 0, 0, self.KEEP_ALIVE
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    for name, value in self._options.items():
+      setattr(self.menu.options, name, value)
+
+  def _sent(self, respond):
+    import io, contextlib
+    from src.core.requests import headers, requests, stability
+    from src.thirdparty.six.moves import urllib as _urllib
+    stability.clear_gave_up_on_timeout()
+    with Server(respond) as server, contextlib.redirect_stdout(io.StringIO()) as said:
+      request = _urllib.request.Request("http://127.0.0.1:%d/x.php?addr=1" % server.port)
+      headers.do_check(request)
+      try:
+        response = requests.get_request_response(request)
+        answer = response if response is None or isinstance(response, bool) else (response.getcode(), response.read())
+      except SystemExit:
+        answer = "SystemExit"
+      hits = len(server.requests)
+    return answer, hits, settings.TOTAL_OF_REQUESTS, said.getvalue()
+
+  @staticmethod
+  def _slow(handler, number):
+    import time
+    time.sleep(0.8)
+    try:
+      reply(handler, "late")
+    except Exception:
+      pass
+
+  def test_a_500_is_the_target_s_answer_and_is_not_put_again(self):
+    answer, hits, counted, _ = self._sent(lambda handler, number: reply(handler, "error", code=500))
+    self.assertEqual((1, 1), (hits, counted))
+
+  def test_a_gateway_error_is_put_again_through_the_same_handler(self):
+    answer, hits, counted, _ = self._sent(lambda handler, number: reply(handler, "bad gw", code=502) if number == 0 else reply(handler, "fine"))
+    self.assertEqual(((200, b"fine"), 2, 2), (answer, hits, counted))
+
+  def test_a_gateway_error_is_put_again_only_as_often_as_retries_says(self):
+    answer, hits, counted, _ = self._sent(lambda handler, number: reply(handler, "bad gw", code=502))
+    self.assertEqual((3, 3), (hits, counted))
+
+  def test_a_page_cut_short_is_read_as_it_arrived_and_not_asked_for_again(self):
+    def respond(handler, number):
+      handler.send_response(200)
+      handler.send_header("Content-Length", "1000")
+      handler.end_headers()
+      handler.wfile.write(b"partial page")
+    answer, hits, counted, said = self._sent(respond)
+    self.assertEqual(((200, b"partial page"), 1, 1), (answer, hits, counted))
+    self.assertIn("before the whole page arrived", said)
+
+  def test_a_timeout_during_the_tests_is_retried_and_then_skipped(self):
+    from src.core.requests import stability
+    answer, hits, counted, said = self._sent(self._slow)
+    self.assertEqual((False, 3, 3), (answer, hits, counted))
+    self.assertTrue(stability.gave_up_on_timeout())
+    self.assertIn("retrying request (1/2)", said)
+
+  def test_a_timeout_skipped_with_ignore_timeouts_is_not_sent_again(self):
+    self.menu.options.ignore_timeouts = True
+    self.assertEqual((False, 1, 1), self._sent(self._slow)[:3])
+
+  def test_a_timeout_during_a_delay_measurement_is_not_put_again(self):
+    settings.TIME_RELATED_ATTACK = True
+    self.assertEqual((False, 1, 1), self._sent(self._slow)[:3])
+
+  def test_a_connection_reset_is_put_again_only_as_often_as_retries_says(self):
+    settings.TOTAL_OF_REQUESTS = 5
+    def respond(handler, number):
+      handler.close_connection = True
+      handler.connection.close()
+    self.assertEqual(("SystemExit", 3, 8), self._sent(respond)[:3])
+
+  def test_a_timeout_on_the_first_connection_still_ends_the_run(self):
+    settings.INIT_TEST = True
+    self.assertEqual(("SystemExit", 1), self._sent(self._slow)[:2])
+
+
+class RL_ThroughAPooledConnectionToo(RL_ARequestIsPutAgainOnlyWhereThatHelpsAndAlwaysCounted):
+  """
+  The same, where the run keeps its connections open: the pool sent a request that timed out or was
+  cut off a second time of its own accord, below every count and handler.
+  """
+  KEEP_ALIVE = True

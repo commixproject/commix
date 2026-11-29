@@ -1034,15 +1034,15 @@ def connection_exceptions(err_msg):
     error_msg += "the characters the protocol can encode, so a value given with any other is never sent."
     settings.print_data_to_stdout(settings.print_critical_msg(error_msg))
     raise SystemExit(settings.EXIT_FAILURE)
+  # The attempt was counted when it was opened, so it is not counted again here.
   requests.request_failed(err_msg)
-  with settings.REQUESTS_LOCK:
-    settings.TOTAL_OF_REQUESTS = settings.TOTAL_OF_REQUESTS + 1
-  if settings.MAX_RETRIES > 1:
+  # Said, and waited for, only where the request is actually put again.
+  if settings.MAX_RETRIES > 1 and stability.retries_left() and not stability.request_given_up():
     delay = stability.retry_delay_seconds()
     if delay:
       time.sleep(delay)
     if not any((settings.MULTI_TARGETS, settings.CRAWLING,settings.REVERSE_TCP,settings.BIND_TCP)):
-      warn_msg = "Connection error (" + str(err_msg) + "), retrying request (" + str(settings.TOTAL_OF_REQUESTS) + "/" + str(settings.MAX_RETRIES) + ")."
+      warn_msg = "Connection error (" + str(err_msg) + "), retrying request (" + str(stability.attempts_made()) + "/" + str(stability.request_retries()) + ")."
       settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
       settings.VISIBLE_CONNECTION_ERRORS += 1
   if not settings.VALID_URL :

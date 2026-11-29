@@ -15,6 +15,7 @@ For more see the file 'readme/COPYING' for copying permission.
 
 import threading
 from socket import error as SocketError
+from socket import timeout as SocketTimeout
 from src.thirdparty.six.moves import http_client as _http_client
 from src.thirdparty.six.moves import urllib as _urllib
 
@@ -79,7 +80,7 @@ def _connection(key, http_class, req, tunnel_headers, http_conn_args, reuse):
     with _LOCK:
       entry = _CONNECTIONS.get(key)
     if entry and _reusable(entry):
-      return entry[0]
+      return entry[0], True
     _discard(key)
 
   connection = http_class(req.host, timeout=req.timeout, **http_conn_args)
@@ -87,7 +88,7 @@ def _connection(key, http_class, req, tunnel_headers, http_conn_args, reuse):
     connection.set_tunnel(req._tunnel_host, headers=tunnel_headers)
   with _LOCK:
     _CONNECTIONS[key] = (connection, None)
-  return connection
+  return connection, False
 
 """
 The pooling counterpart of urllib's do_open().
@@ -107,9 +108,10 @@ def do_open(handler, http_class, req, **http_conn_args):
 
   key = _key(req)
   response = None
-  # A dropped socket only shows up on use, so retry once on a new one.
+  # A dropped socket only shows up on use, so retry once on a new one - only where the one used was
+  # pooled, and not on a timeout: that request reached the target, and sent again it would run again.
   for reuse in (True, False):
-    connection = _connection(key, http_class, req, tunnel_headers, http_conn_args, reuse)
+    connection, pooled = _connection(key, http_class, req, tunnel_headers, http_conn_args, reuse)
     connection.set_debuglevel(handler._debuglevel)
     try:
       connection.request(req.get_method(), req.selector, req.data, headers,
@@ -118,7 +120,7 @@ def do_open(handler, http_class, req, **http_conn_args):
       break
     except STALE_ERRORS as err_msg:
       _discard(key)
-      if not reuse:
+      if not pooled or isinstance(err_msg, (SocketTimeout, TimeoutError)):
         raise _urllib.error.URLError(err_msg)
     except Exception:
       _discard(key)

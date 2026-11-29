@@ -108,6 +108,27 @@ def live_cookies():
   return re.sub(r"(?i)\A" + settings.COOKIE + r":\s*", "", content)
 
 """
+Remember which cookies the server set, so a new value it gives them later is taken without asking.
+"""
+def taken_from_server(name_values, applied):
+  for name_value in name_values:
+    name, value = name_value.split("=", 1)
+    settings.SERVER_SET_COOKIES.add(name)
+    applied[name] = value
+
+"""
+Whether a cookie the user declared is one the run is going to test: renewed by the server, it would be
+tested with the server's value rather than the one it was given.
+"""
+def cookie_under_test(name):
+  try:
+    level = max(settings.INJECTION_LEVEL, int(menu.options.level or 0))
+  except (TypeError, ValueError):
+    level = settings.INJECTION_LEVEL
+  return bool(name in settings.TESTABLE_PARAMETERS_LIST or settings.COOKIE_INJECTION or
+              settings.INJECTION_MARKER_LOCATION.COOKIE or level >= settings.COOKIE_INJECTION_LEVEL)
+
+"""
 Handle server-set cookies.
 """
 def handle_server_cookies(response):
@@ -122,19 +143,57 @@ def handle_server_cookies(response):
           cookie_str
       )
 
+  applied = {}
   try:
     set_cookie_header = []
     declared_cookies = set(c.split('=')[0].strip() for c in menu.options.cookie.split(settings.COOKIE_PARAM_DELIMITER)) if menu.options.cookie else set()
     added_cookies = set()
-    for header, value in response.getheaders():
-      if header.lower() == settings.SET_COOKIE.lower():
-        first_pair = re.search(r'^\s*([^=;\s]+=[^;]*)', value)
-        if first_pair:
-          name_value = first_pair.group(1)
-          cookie_name = name_value.split("=")[0]
-          if cookie_name not in declared_cookies and cookie_name not in added_cookies:
-            set_cookie_header.append(name_value)
-            added_cookies.add(cookie_name)
+    renewed = {}
+    # The headers of a redirect are read as they are given; a response is asked for its own.
+    if hasattr(response, "get_all"):
+      set_cookie_values = response.get_all(settings.SET_COOKIE) or []
+    else:
+      set_cookie_values = [value for header, value in response.getheaders() if header.lower() == settings.SET_COOKIE.lower()]
+    for value in set_cookie_values:
+      first_pair = re.search(r'^\s*([^=;\s]+=[^;]*)', value)
+      if first_pair:
+        name_value = first_pair.group(1)
+        cookie_name = name_value.split("=")[0]
+        if cookie_name not in declared_cookies and cookie_name not in added_cookies:
+          set_cookie_header.append(name_value)
+          added_cookies.add(cookie_name)
+        elif cookie_name in declared_cookies:
+          renewed[cookie_name] = name_value.split("=", 1)[1]
+
+    # A cookie the server hands out again with another value: its own is taken as it comes, one the
+    # user declared only if they say so (it is theirs to keep), and the one that carries the payload never.
+    held = dict((c.split("=", 1)[0].strip(), c.split("=", 1)[1] if "=" in c else "") for c in menu.options.cookie.split(settings.COOKIE_PARAM_DELIMITER)) if menu.options.cookie else {}
+    renewed = dict((name, value) for name, value in renewed.items() if value != held.get(name) and
+                   not any(_ in held.get(name, "") for _ in (settings.INJECT_TAG, settings.ASTERISK_MARKER, settings.CUSTOM_INJECTION_MARKER_CHAR)) and
+                   (name in settings.SERVER_SET_COOKIES or not cookie_under_test(name)))
+    if renewed and settings.CRAWLING is False:
+      if any(name not in settings.SERVER_SET_COOKIES for name in renewed) and settings.RENEW_DECLARED_COOKIES is None:
+        while True:
+          message = "The server is setting new value(s) for cookie(s) you declared ('"
+          message += mask_cookie_value(settings.COOKIE_PARAM_DELIMITER.join(name + "=" + value for name, value in renewed.items() if name not in settings.SERVER_SET_COOKIES))
+          message += "'). Do you want to use them? [y/N] "
+          renew_option = common.read_input(message, default="N", check_batch=True)
+          if renew_option in settings.CHOICE_YES:
+            settings.RENEW_DECLARED_COOKIES = True
+            break
+          elif renew_option in settings.CHOICE_NO:
+            settings.RENEW_DECLARED_COOKIES = False
+            break
+          elif renew_option in settings.CHOICE_QUIT:
+            raise SystemExit()
+          else:
+            common.invalid_option(renew_option)
+            pass
+      for name, value in renewed.items():
+        if name in settings.SERVER_SET_COOKIES or settings.RENEW_DECLARED_COOKIES:
+          menu.options.cookie = re.sub(r"(^|" + re.escape(settings.COOKIE_PARAM_DELIMITER) + r")(\s*)" + re.escape(name) + r"=[^" + re.escape(settings.COOKIE_PARAM_DELIMITER) + r"]*",
+                                       lambda match: match.group(1) + match.group(2) + name + "=" + value, menu.options.cookie, count=1)
+          applied[name] = value
 
     candidate = settings.COOKIE_PARAM_DELIMITER.join(str(value) for value in set_cookie_header)
 
@@ -153,6 +212,7 @@ def handle_server_cookies(response):
             merge_option = common.read_input(message, default="Y", check_batch=True)
             if merge_option in settings.CHOICE_YES:
               menu.options.cookie += settings.COOKIE_PARAM_DELIMITER + candidate
+              taken_from_server(set_cookie_header, applied)
               break
             elif merge_option in settings.CHOICE_NO:
               break
@@ -163,6 +223,7 @@ def handle_server_cookies(response):
               pass
         else:
           menu.options.cookie += settings.COOKIE_PARAM_DELIMITER + candidate
+          taken_from_server(set_cookie_header, applied)
         settings.DECLARED_COOKIES = False
       else:
         while True:
@@ -173,6 +234,7 @@ def handle_server_cookies(response):
           set_cookies = common.read_input(message, default="Y", check_batch=True)
           if set_cookies in settings.CHOICE_YES:
             menu.options.cookie = candidate
+            taken_from_server(set_cookie_header, applied)
             break
           elif set_cookies in settings.CHOICE_NO:
             settings.DECLARED_COOKIES = False
@@ -184,6 +246,7 @@ def handle_server_cookies(response):
             pass
   except (AttributeError, KeyError, TypeError):
     pass
+  return applied
 
 """
 Ignoring the Google analytics cookie parameter.

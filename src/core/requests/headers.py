@@ -416,6 +416,7 @@ Checking the HTTP Headers & HTTP/S Request.
 """
 def check_http_traffic(request):
   apply_request_policy()
+  stability.begin_request()
   if request.type == 'https':
     http_client = _http_client.HTTPSConnection
   else:
@@ -485,6 +486,7 @@ def check_http_traffic(request):
         self.print_http_response()
         return self.do_open(connection, req)
       except (SocketError, _urllib.error.HTTPError, _urllib.error.URLError, _http_client.BadStatusLine, _http_client.RemoteDisconnected, _http_client.IncompleteRead, _http_client.InvalidURL, Exception) as err_msg:
+        stability.note_transport_error(err_msg)
         checks.connection_exceptions(err_msg)
 
     # Open the TLS connection, and show the response where the traffic is being shown.
@@ -493,6 +495,7 @@ def check_http_traffic(request):
         self.print_http_response()
         return self.do_open(connection, req, context=self._context)
       except (SocketError, _urllib.error.HTTPError, _urllib.error.URLError, _http_client.BadStatusLine, _http_client.RemoteDisconnected, _http_client.IncompleteRead, _http_client.InvalidURL, Exception) as err_msg:
+        stability.note_transport_error(err_msg)
         checks.connection_exceptions(err_msg)
 
   extra_handlers = authentication_handlers()
@@ -532,6 +535,7 @@ def check_http_traffic(request):
         settings.MULTI_ENCODED_PAYLOAD = []
         menu.options.tamper = settings.USER_APPLIED_TAMPER
     try:
+      stability.note_attempt()
       response = opener.open(request, timeout=settings.TIMEOUT)
       succeeded = True
       with settings.REQUESTS_LOCK:
@@ -595,9 +599,28 @@ def check_http_traffic(request):
       if response is False:
         if pending_error is not None:
           raise pending_error
-        response = _urllib.request.urlopen(request, timeout=settings.TIMEOUT)
+        # Given up on - a timeout during the tests, or one '--ignore-timeouts' skips: not sent again.
+        if stability.request_given_up():
+          return False
+        # Sent again through the same handler as the first attempt, so it is counted and answered the same way, and only while this request has an attempt left.
+        if not stability.retries_left():
+          raise stability.take_transport_error() or _urllib.error.URLError("no answer")
+        stability.note_attempt()
+        try:
+          response = opener.open(request, timeout=settings.TIMEOUT)
+        except _urllib.error.URLError as err:
+          raise stability.take_transport_error() or err
       # Make .read() idempotent so callers can safely reuse this response.
-      _raw_body = response.read()
+      try:
+        _raw_body = response.read()
+      except _http_client.IncompleteRead as err:
+        # The command ran, and the part of the page that arrived is its answer: sent again, it would run again.
+        _raw_body = err.partial
+        if not settings.PARTIAL_PAGE_WARNED:
+          settings.PARTIAL_PAGE_WARNED = True
+          warn_msg = "The target closed the connection before the whole page arrived ("
+          warn_msg += str(len(err.partial)) + " of " + str(len(err.partial) + (err.expected or 0)) + " bytes), so the part that did is read as its answer."
+          settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
       response.read = (lambda _b: lambda *a, **kw: _b)(_raw_body)
       code = response.getcode()
       response_headers = response.info()
@@ -672,6 +695,11 @@ def check_http_traffic(request):
         if checks.ignored_http_error_code(err.code):
           err.read = (lambda _b: lambda *a, **kw: _b)(page.encode(settings.DEFAULT_CODEC, errors="replace"))
           return err
+        # A gateway's own error says nothing about the request, so it is put again while this request has
+        # an attempt left; not during a delay measurement, whose answer that error may well be.
+        if str(err.code) in settings.TRANSIENT_HTTP_ERROR_CODES and not settings.TIME_RELATED_ATTACK and stability.retries_left():
+          response, pending_error = False, None
+          continue
         if settings.VERBOSITY_LEVEL >= 2:
           parts = str(err).split(": ")
           if len(parts) > 1 and len(parts[1]) == 0:
@@ -707,7 +735,9 @@ def check_http_traffic(request):
 
     # A raw connection-level error - retry it like any other transient failure.
     except (SocketError, _http_client.BadStatusLine, _http_client.RemoteDisconnected, _http_client.IncompleteRead) as err:
-      if stability.should_retry_connection_error(err):
+      if stability.request_given_up():
+        return False
+      if stability.retries_left() and stability.should_retry_connection_error(err):
         response = False
         continue
       err_msg = "The target host is not responding. Please ensure it is up and try again."
@@ -715,27 +745,18 @@ def check_http_traffic(request):
       raise SystemExit(settings.EXIT_FAILURE)
 
 """
-Send again a request check_http_traffic() came back from empty-handed - which it does both when nothing answered and when the answer was a 3xx/4xx/5xx already read off the wire, and only the first is worth repeating.
+The answer a request check_http_traffic() came back from empty-handed was given - a 3xx/4xx/5xx already read off the wire.
 """
 def resend(request):
   error = stability.last_http_error()
-  # A code the run was told to ignore is an answer, not a failure to retry past - repeated until the
-  # retries run out, a target that always answers with one is reported as unreachable instead.
-  if error is not None and (checks.ignored_http_error_code(getattr(error, "code", None)) or
-                            str(getattr(error, "code", "")) not in settings.TRANSIENT_HTTP_ERROR_CODES):
+  # Whatever was worth sending again was sent again by check_http_traffic() itself, through the same
+  # handler; what is left is the answer, raised for the caller to read.
+  if error is not None:
     raise error
-  # A long enough delay can push the target into erroring out, and that error arrives at the delay asked for - which is the measurement, so repeating it only pays the delay twice.
-  if error is not None and settings.TIME_RELATED_ATTACK:
-    raise error
-  if error is not None and settings.VERBOSITY_LEVEL >= 2:
-    debug_msg = "Retrying the request due to HTTP error code '" + str(error.code) + "'."
-    settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
-  if menu.options.proxy or menu.options.ignore_proxy or menu.options.tor:
-    return proxy.use_proxy(request)
-  return _urllib.request.urlopen(request, timeout=settings.TIMEOUT)
+  return None
 
 """
-Send a request, falling back to proxy/urlopen only if check_http_traffic() found no response.
+Send a request, reading the error it was answered with where check_http_traffic() found no response.
 """
 def send_request(request):
   do_check(request)

@@ -175,10 +175,52 @@ def clear_gave_up_on_timeout():
   _thread_state.gave_up_on_timeout = False
 
 """
-True while the request loop should keep retrying: not succeeded, within budget, not unauthorized.
+The attempts made at the request this thread is sending: '--retries' is how many times one is sent
+again, counted for that request alone rather than against every request the run has made so far.
+"""
+def begin_request():
+  _thread_state.attempts = 0
+  _thread_state.given_up = False
+  _thread_state.transport_error = None
+
+def note_attempt():
+  _thread_state.attempts = getattr(_thread_state, "attempts", 0) + 1
+
+def attempts_made():
+  return getattr(_thread_state, "attempts", 0)
+
+# How many times a request is sent again: none for a target among many that was not given its own '--retries'.
+def request_retries():
+  from src.core.parse import cmdline as menu
+  if settings.MULTI_TARGETS and not settings.USER_APPLIED_RETRIES:
+    return 0
+  return max(int(menu.options.retries or 0), 0)
+
+def retries_left():
+  return attempts_made() <= request_retries()
+
+# Given up on without an answer, so it is not sent again.
+def give_up_request():
+  _thread_state.given_up = True
+
+def request_given_up():
+  return getattr(_thread_state, "given_up", False)
+
+# What actually went wrong on the wire, kept where the handler that met it reports nothing more than a missing answer.
+def note_transport_error(err):
+  _thread_state.transport_error = err
+
+def take_transport_error():
+  err = getattr(_thread_state, "transport_error", None)
+  _thread_state.transport_error = None
+  return err
+
+"""
+True while the request loop should keep retrying: not succeeded, not unauthorized, not given up, and
+this request still has an attempt left.
 """
 def should_keep_retrying(succeeded, unauthorized):
-  return not succeeded and settings.TOTAL_OF_REQUESTS <= settings.MAX_RETRIES and not unauthorized
+  return not succeeded and not unauthorized and not request_given_up() and retries_left()
 
 """
 Grow the retry budget after progress.
@@ -197,6 +239,7 @@ Cut retries to one for clearly fatal errors.
 """
 def disable_retries():
   settings.MAX_RETRIES = 1
+  give_up_request()
 
 """
 True once a single-target scan has exhausted retries and the connection-error budget.

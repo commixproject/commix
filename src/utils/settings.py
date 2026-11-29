@@ -509,7 +509,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "371"
+REVISION = "372"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -2510,7 +2510,7 @@ HTTP_ERROR_CODES_SUM = []
 
 # Statuses a gateway gives about itself rather than about the request, so the same request put to
 # it again may well be answered - unlike a 4xx, which is the target's answer and will not change.
-TRANSIENT_HTTP_ERROR_CODES = (INTERNAL_SERVER_ERROR, BAD_GATEWAY, SERVICE_UNAVAILABLE, GATEWAY_TIMEOUT)
+TRANSIENT_HTTP_ERROR_CODES = (BAD_GATEWAY, SERVICE_UNAVAILABLE, GATEWAY_TIMEOUT)
 
 # Set once the target has been found unusable, so the phases behind the check are not spent on it.
 TARGET_UNUSABLE = False
@@ -3252,6 +3252,11 @@ PERFORM_CRACKING = False
 HTTP_METHOD = ""
 
 DECLARED_COOKIES = ""
+# The cookies the server set, whose new values are taken as they come; and whether a declared one's are (asked once).
+SERVER_SET_COOKIES = set()
+# Said once: the target closed the connection before a whole page arrived.
+PARTIAL_PAGE_WARNED = False
+RENEW_DECLARED_COOKIES = None
 
 MULTI_TARGETS = False
 

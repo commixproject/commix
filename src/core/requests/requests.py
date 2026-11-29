@@ -600,6 +600,7 @@ def request_failed(err_msg):
       settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
     # Given up on, not answered - the time this took is the timeout's own length, not the target's.
     stability.note_gave_up_on_timeout()
+    stability.give_up_request()
     return False
 
   stability.mark_url_invalid()
@@ -644,6 +645,22 @@ def request_failed(err_msg):
       raise SystemExit(settings.EXIT_FAILURE)
     else:
       return False
+
+  # During the tests, a request the target does not answer in time is put again while it has an attempt
+  # left, and then that request is given up on rather than the run, which the target has been answering.
+  # Not on the first connection, where nothing has answered yet, and not while a delay is the measurement.
+  elif re.search(r"timed?\s*out", str(error_msg), re.IGNORECASE) and settings.INIT_TEST is not True and \
+       not any((settings.BIND_TCP, settings.REVERSE_TCP, settings.OOB_IGNORE_TIMEOUT)):
+    if settings.TIME_RELATED_ATTACK or not stability.retries_left():
+      settings.IGNORED_TIMEOUTS += 1
+      if settings.IGNORED_TIMEOUTS == 1 or settings.VERBOSITY_LEVEL != 0:
+        warn_msg = "The target did not answer in time (" + str(stability.attempts_made()) + " attempt"
+        warn_msg += "s"[stability.attempts_made() == 1:] + "), so the request is skipped"
+        warn_msg += " - " + str(settings.IGNORED_TIMEOUTS) + " so far." if settings.IGNORED_TIMEOUTS > 1 else "."
+        settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+      stability.note_gave_up_on_timeout()
+      stability.give_up_request()
+    return False
 
   elif re.search(r"(connection\s*refused|timed?\s*out|no\s*route|unreachable|tunnel)", str(error_msg), re.IGNORECASE):
     stability.disable_retries()

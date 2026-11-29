@@ -13,6 +13,7 @@ the Free Software Foundation, either version 3 of the License, or
 For more see the file 'readme/COPYING' for copying permission.
 """
 
+import re
 from src.utils import settings
 from src.utils import common
 from src.core.controller import checks
@@ -68,9 +69,27 @@ class RedirectHandler(_urllib.request.HTTPRedirectHandler, object):
         for header in list(carried):
           if header.lower() == "host":
             del carried[header]
+      # What the redirect sets goes on with the request it asks for, as it would with the run's next one.
+      if not menu.options.drop_set_cookie and leaving.netloc == origin.netloc:
+        from src.core.requests import cookies
+        applied = cookies.handle_server_cookies(headers)
+        if applied:
+          header = next((_ for _ in carried if _.lower() == settings.COOKIE.lower()), settings.COOKIE)
+          sent = carried.get(header, "")
+          for name, value in applied.items():
+            pair = r"(^|" + re.escape(settings.COOKIE_PARAM_DELIMITER) + r")(\s*)" + re.escape(name) + r"=[^" + re.escape(settings.COOKIE_PARAM_DELIMITER) + r"]*"
+            if re.search(pair, sent):
+              sent = re.sub(pair, lambda match: match.group(1) + match.group(2) + name + "=" + value, sent, count=1)
+            else:
+              sent = (sent + settings.COOKIE_PARAM_DELIMITER + settings.SINGLE_WHITESPACE if sent else "") + name + "=" + value
+          carried[header] = sent
       # Preserve the original method, not HEAD - except on 303, which asks for GET by definition.
       if code == 303 and request.get_method() != "HEAD":
         return _proxied(Request(target, data=None, headers=carried, method="GET"))
+      # A body already framed as chunks goes on with the header that says so, or the target reads the framing as the body.
+      framing = request.unredirected_hdrs.get(settings.TRANSFER_ENCODING.capitalize())
+      if framing and request.data:
+        carried[settings.TRANSFER_ENCODING] = framing
       return _proxied(Request(target,
                               data=request.data,
                               headers=carried,

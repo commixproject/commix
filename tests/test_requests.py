@@ -752,3 +752,126 @@ class ABodyIsUrlEncodedOnlyWhereItGoesOutAsAForm(unittest.TestCase):
     body = self._sent_body()
     self.assertIn(";echo a b;", body)
     self.assertNotIn("%3B", body)
+
+class AChunkedBodyKeepsItsFramingHeaderAcrossARedirect(unittest.TestCase):
+  """
+  '--chunked' frames the body by hand and says so in a header that is not carried over a redirect,
+  while the framed body is: the target then read the chunk sizes as part of the value.
+  """
+  def setUp(self):
+    self._state = (menu.options.proxy, menu.options.ignore_proxy, menu.options.tor, settings.FOLLOW_REDIRECT)
+    menu.options.proxy, menu.options.ignore_proxy, menu.options.tor, settings.FOLLOW_REDIRECT = None, False, False, True
+
+  def tearDown(self):
+    menu.options.proxy, menu.options.ignore_proxy, menu.options.tor, settings.FOLLOW_REDIRECT = self._state
+
+  def _redirected(self, code, chunked=True):
+    from src.core.requests import redirection
+    original = redirection.Request("http://first.example/a", data=b"7\r\na=1&b=2\r\n0\r\n\r\n", method="POST")
+    if chunked:
+      original.add_unredirected_header(settings.TRANSFER_ENCODING, "chunked")
+    return redirection.RedirectHandler().redirect_request(original, None, code, "Moved", {}, "http://first.example/b")
+
+  def test_a_redirect_that_keeps_the_body_keeps_the_header(self):
+    for code in (301, 302, 307, 308):
+      request = self._redirected(code)
+      self.assertEqual("chunked", request.get_header(settings.TRANSFER_ENCODING.capitalize()), code)
+      self.assertEqual(b"7\r\na=1&b=2\r\n0\r\n\r\n", request.data)
+
+  def test_a_redirect_to_get_sends_neither(self):
+    request = self._redirected(303)
+    self.assertIsNone(request.data)
+    self.assertIsNone(request.get_header(settings.TRANSFER_ENCODING.capitalize()))
+
+  def test_a_body_that_was_not_framed_gains_no_header(self):
+    self.assertIsNone(self._redirected(307, chunked=False).get_header(settings.TRANSFER_ENCODING.capitalize()))
+
+class ACookieTheServerSetsIsKeptCurrent(unittest.TestCase):
+  """
+  Only the last answer of a request had its cookies read, so the session a login redirect hands out
+  was never used, and a cookie the server renewed kept the value it was first given.
+  """
+  def setUp(self):
+    self._options = dict((name, getattr(menu.options, name)) for name in ("cookie", "batch", "drop_set_cookie", "proxy", "ignore_proxy", "tor", "level"))
+    self._level = (settings.INJECTION_LEVEL, settings.COOKIE_INJECTION)
+    menu.options.level, settings.INJECTION_LEVEL, settings.COOKIE_INJECTION = None, 1, None
+    self._settings = (settings.DECLARED_COOKIES, set(settings.SERVER_SET_COOKIES), settings.RENEW_DECLARED_COOKIES, settings.CRAWLING, settings.FOLLOW_REDIRECT)
+    menu.options.batch, menu.options.drop_set_cookie, menu.options.proxy, menu.options.ignore_proxy, menu.options.tor = True, False, None, False, False
+    settings.DECLARED_COOKIES, settings.RENEW_DECLARED_COOKIES, settings.CRAWLING, settings.FOLLOW_REDIRECT = None, None, False, True
+    settings.SERVER_SET_COOKIES = set()
+
+  def tearDown(self):
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    settings.DECLARED_COOKIES, settings.SERVER_SET_COOKIES, settings.RENEW_DECLARED_COOKIES, settings.CRAWLING, settings.FOLLOW_REDIRECT = self._settings
+    settings.INJECTION_LEVEL, settings.COOKIE_INJECTION = self._level
+
+  def _answer(self, *set_cookies):
+    import email.message
+    message = email.message.Message()
+    for value in set_cookies:
+      message[settings.SET_COOKIE] = value
+    return message
+
+  def _handled(self, *set_cookies):
+    import contextlib
+    from src.core.requests import cookies
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+      applied = cookies.handle_server_cookies(self._answer(*set_cookies))
+    return applied, said.getvalue()
+
+  def test_a_cookie_the_server_set_follows_the_value_it_gives_next(self):
+    menu.options.cookie = "user=1"
+    self.assertEqual({"sid": "ROT1"}, self._handled("sid=ROT1; Path=/")[0])
+    applied, said = self._handled("sid=ROT2; Path=/")
+    self.assertEqual(({"sid": "ROT2"}, "user=1;sid=ROT2"), (applied, menu.options.cookie))
+    self.assertNotIn("you declared", said)
+
+  def test_a_declared_cookie_is_kept_unless_the_user_says_otherwise(self):
+    menu.options.cookie = "user=1; sid=OLD"
+    applied, said = self._handled("sid=NEW1")
+    self.assertEqual(({}, "user=1; sid=OLD"), (applied, menu.options.cookie))
+    self.assertIn("for cookie(s) you declared", said)
+    # Asked once, and the answer holds for the rest of the run.
+    self.assertEqual(({}, ""), self._handled("sid=NEW2"))
+    settings.RENEW_DECLARED_COOKIES = True
+    applied, said = self._handled("sid=NEW3")
+    self.assertEqual(({"sid": "NEW3"}, "user=1; sid=NEW3", ""), (applied, menu.options.cookie, said))
+
+  def test_the_cookie_that_carries_the_payload_is_never_renewed(self):
+    menu.options.cookie = "user=1;sid=OLD" + settings.INJECT_TAG
+    self.assertEqual({}, self._handled("sid=NEW")[0])
+    self.assertEqual("user=1;sid=OLD" + settings.INJECT_TAG, menu.options.cookie)
+
+  def test_a_declared_cookie_the_run_is_going_to_test_keeps_the_value_given(self):
+    menu.options.cookie = "user=1; addr=127.0.0.1"
+    level = menu.options.level
+    try:
+      menu.options.level = 2
+      self.assertEqual(({}, "user=1; addr=127.0.0.1"), (self._handled("addr=172.17.0.1")[0], menu.options.cookie))
+      menu.options.level = 1
+      settings.TESTABLE_PARAMETERS_LIST.append("addr")
+      self.assertEqual({}, self._handled("addr=172.17.0.1")[0])
+    finally:
+      menu.options.level = level
+      settings.TESTABLE_PARAMETERS_LIST[:] = [_ for _ in settings.TESTABLE_PARAMETERS_LIST if _ != "addr"]
+
+  def _redirected(self, target, *set_cookies):
+    import contextlib
+    from src.core.requests import redirection
+    original = redirection.Request("http://first.example/login", method="GET")
+    original.add_header(settings.COOKIE, "user=1")
+    menu.options.cookie = "user=1"
+    with contextlib.redirect_stdout(io.StringIO()):
+      return redirection.RedirectHandler().redirect_request(original, None, 302, "Found", self._answer(*set_cookies), target)
+
+  def test_what_a_redirect_sets_goes_on_with_the_request_it_asks_for(self):
+    request = self._redirected("http://first.example/home", "sid=NEWSESSION; Path=/")
+    self.assertEqual("user=1; sid=NEWSESSION", request.get_header(settings.COOKIE))
+    self.assertEqual("user=1;sid=NEWSESSION", menu.options.cookie)
+
+  def test_a_redirect_to_another_host_carries_no_cookie(self):
+    request = self._redirected("http://other.example/home", "sid=NEWSESSION; Path=/")
+    self.assertIsNone(request.get_header(settings.COOKIE))
+    self.assertEqual("user=1", menu.options.cookie)
