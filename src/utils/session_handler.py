@@ -489,7 +489,7 @@ def has_stored_shellshock(url):
 Retrieve a summary string of all unique injection techniques that have been successfully applied
 and stored in the session for the given URL.
 """
-def applied_techniques(url, http_request_method): 
+def applied_techniques(url, http_request_method, check_parameter=None):
   techniques = []
   code_sink_stored = False
   try:
@@ -497,9 +497,12 @@ def applied_techniques(url, http_request_method):
       table = table_name(url) + "_ip"
       if table_exists(conn, table):
         clause, url_params = url_match(url)
-        query = "SELECT technique FROM \"" + table + "\" WHERE " + clause + " AND http_request_method = ?;"
+        query = "SELECT technique, vuln_parameter, http_header FROM \"" + table + "\" WHERE " + clause + " AND http_request_method = ?;"
         cursor = conn.execute(query, url_params + (http_request_method,)).fetchall()
         for session in cursor:
+          # What one parameter was found injectable through says nothing about another one's.
+          if check_parameter is not None and check_parameter not in session[1:3]:
+            continue
           technique_info = session[0]
           letter = technique_letter(technique_info)
           # Only a letter '--technique' takes narrows the run; out-of-band is reached through its own switch.

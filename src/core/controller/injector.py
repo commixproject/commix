@@ -1822,6 +1822,21 @@ def injection_results(response, TAG, cmd, technique, url, OUTPUT_TEXTFILE, times
       # Grab execution results
       html_data = checks.process_page_content(response, action="decode", guard=TAG)
       """
+      The output as the page carried it, where its markers are found in the page as it arrived.
+
+      Read after every per-cent escape and entity was resolved, the target's own '%25' came back as
+      '%' and '&amp;amp;' as '&' - decoded twice. Taken from the page as it arrived instead, its
+      entities are read once, as a browser would show them, and nothing else is changed; a page
+      whose markers only show once it is decoded is read the way it always was.
+      """
+      try:
+        as_received = checks.decode_page_body(response.read(), response, percent_decode=False, entity_decode=False)
+      except Exception:
+        as_received = ""
+      read_as_received = isinstance(as_received, str) and (TAG + TAG) in as_received
+      if read_as_received:
+        html_data = as_received
+      """
       Every line break stood in for, rather than thrown away.
 
       The markers are looked for on a single line, so the breaks have to come out of the way first -
@@ -1843,7 +1858,8 @@ def injection_results(response, TAG, cmd, technique, url, OUTPUT_TEXTFILE, times
       for sequence, mark in page_marks:
         html_data = html_data.replace(sequence, mark)
       # cleanup string / unescape html to string
-      html_data = checks.percent_decoded_once(html_data, response, TAG)
+      if not read_as_received:
+        html_data = checks.percent_decoded_once(html_data, response, TAG)
       html_data = unescape(html_data)
       # Lazily, so that output shown twice on a page is read as the output, not as everything between its two appearances.
       shell = re.findall(r"" + TAG + TAG + "(.*?)" + TAG + TAG + settings.SINGLE_WHITESPACE, html_data)
@@ -1854,7 +1870,9 @@ def injection_results(response, TAG, cmd, technique, url, OUTPUT_TEXTFILE, times
       try:
         # Clear junks
         shell = [tags.replace(TAG + TAG , settings.SINGLE_WHITESPACE) for tags in shell]
-        shell = [backslash.replace(r"\/","/") for backslash in shell]
+        # A JSON string writes a slash as '\/'; anywhere else that is what the output itself said.
+        if not read_as_received or "json" in str(response.info().get(settings.CONTENT_TYPE) or "").lower():
+          shell = [backslash.replace(r"\/","/") for backslash in shell]
         # The output's own line breaks, back where they were and as what they were.
         for sequence, mark in page_marks:
           shell = [marked.replace(mark, sequence) for marked in shell]

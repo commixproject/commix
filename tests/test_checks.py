@@ -2715,3 +2715,136 @@ class AFindingTheOutputCannotBeReadBackThroughDoesNotEndThePasses(unittest.TestC
     self._backticks()
     read, asked, probed = self._read_through(";", False)
     self.assertEqual((["value"], ["hostname"], []), (read, asked, probed))
+
+class _SettingsSnapshot(unittest.TestCase):
+  OPTIONS = ()
+  def setUp(self):
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = dict((name, getattr(menu.options, name)) for name in self.OPTIONS)
+
+  def tearDown(self):
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+
+class AFindingTakenBackTakesItsBoundaryWithIt(_SettingsSnapshot):
+  """
+  The re-ask took a finding back and left the boundary it had confirmed in place, so every pass after
+  it was narrowed to a boundary nothing had proved - and missed the one the target actually reads.
+  """
+  def setUp(self):
+    _SettingsSnapshot.setUp(self)
+    settings.CHECKING_PARAMETER, settings.CONFIRMED_BOUNDARY, settings.CONFIRMED_INJECTION_POINTS = "GET parameter 'addr'", {}, []
+
+  def _pass(self, pinned, confirmed, kept):
+    settings.CONFIRMED_BOUNDARY[settings.CHECKING_PARAMETER] = confirmed
+    settings.CONFIRMED_INJECTION_POINTS.append(("time-based", "type", "addr", "", "GET", 1, None))
+    found = len(settings.CONFIRMED_INJECTION_POINTS)
+    if not kept:
+      settings.CONFIRMED_INJECTION_POINTS.pop()
+    checks.put_back_boundary_of_discarded(pinned, found)
+    return settings.CONFIRMED_BOUNDARY.get(settings.CHECKING_PARAMETER)
+
+  def test_a_boundary_only_a_discarded_finding_confirmed_is_dropped(self):
+    self.assertIsNone(self._pass(None, ("", "", ";", " "), kept=False))
+
+  def test_the_boundary_an_earlier_finding_confirmed_is_put_back(self):
+    self.assertEqual(("'", "'", ";", " "), self._pass(("'", "'", ";", " "), ("", "", ";", " "), kept=False))
+
+  def test_a_finding_that_stands_keeps_its_boundary(self):
+    self.assertEqual(("", "", ";", " "), self._pass(None, ("", "", ";", " "), kept=True))
+
+class AFilePathIsOneArgument(_SettingsSnapshot):
+  """
+  A path with a space in it went to the shell bare, so it was two arguments: the file read through a
+  delay-based technique came back empty, or another file was read in its place.
+  """
+  def test_a_unix_path_is_quoted_wherever_it_is_read(self):
+    settings.TARGET_OS, settings.EVAL_BASED_STATE = settings.OS.UNIX, False
+    self.assertEqual('cat "/tmp/my dir/f.txt"', checks.file_content_to_read("/tmp/my dir/f.txt")[0])
+    settings.EVAL_BASED_STATE = True
+    self.assertEqual('(cat "/tmp/my dir/f.txt")', checks.file_content_to_read("/tmp/my dir/f.txt")[0])
+    asked = []
+    class Payloads(object):
+      def condition_check(self, separator, cmd, timesec, method):
+        asked.append(cmd)
+    real = checks.time_based_payloads
+    checks.time_based_payloads = lambda: Payloads()
+    try:
+      checks.file_readable(";", 1, "GET", "http://t/", "addr", " ", "", "", 0, "/tmp/my dir/f.txt", settings.INJECTION_TECHNIQUE.TIME_BASED)
+    finally:
+      checks.time_based_payloads = real
+    self.assertEqual(['-s "/tmp/my dir/f.txt"'], asked)
+
+  def test_a_windows_path_is_one_argument_to_every_command_given_it(self):
+    settings.TARGET_OS = settings.OS.WINDOWS
+    path = "C:\\Program Files\\App\\f.txt"
+    quoted = "'C:\\\\Program Files\\\\App\\\\f.txt'"
+    self.assertTrue(checks.file_content_to_read(path)[0].endswith(" " + quoted))
+    self.assertIn(" " + quoted + " ", checks.write_content("x", path))
+    self.assertTrue(checks.delete_tmp(path).endswith(" " + quoted))
+    self.assertTrue(checks.check_file(path).endswith(" " + quoted))
+    self.assertTrue(re.search(r"Set-Content '[^']*Program Files[^']*f\.txt_tmp' ", checks.find_filename(path, "x")[2]))
+    self.assertEqual(settings.CERTUTIL_DECODE_CMD + '"a b\\\\t" "a b\\\\f"', checks.win_decode_b64_enc("a b\\f", "a b\\t"))
+    sent = []
+    checks.cleanup_remote_file(lambda cmd: sent.append(cmd) or "", path)
+    self.assertTrue(sent[0].endswith(" " + quoted))
+    # A quote inside the path is written twice, as the single-quoted string reads it.
+    self.assertEqual("'C:\\\\it''s'", checks.win_powershell_path("C:\\it's"))
+
+class AnAcceptedCodeInjectionOfferIsForItsOwnParameter(_SettingsSnapshot):
+  """
+  Accepting the '--eval' the heuristic offered for one parameter switched command injection off for
+  every parameter after it - a command injection on the next one was never tested.
+  """
+  OPTIONS = ("eval_sink", "tech")
+
+  def _reset(self):
+    from src.core.controller import controller
+    controller.reset_parameter_state()
+    return menu.options.eval_sink
+
+  def test_the_switch_the_run_was_given_is_put_back_for_the_next_parameter(self):
+    settings.EVAL_SINK_CAPTURED, settings.TECHNIQUES_BEFORE_NARROWING, menu.options.eval_sink = False, None, None
+    self._reset()
+    menu.options.eval_sink = "php"
+    self.assertIsNone(self._reset())
+
+  def test_an_eval_the_run_was_started_with_stays(self):
+    settings.EVAL_SINK_CAPTURED, settings.TECHNIQUES_BEFORE_NARROWING, menu.options.eval_sink = False, None, "php"
+    self._reset()
+    self.assertEqual("php", self._reset())
+
+class TheOutputIsWhatThePageCarried(_SettingsSnapshot):
+  """
+  The output of a command was read after the page's per-cent escapes and entities were resolved, and
+  its entities resolved a second time on top: '100%25' came back '100%', '&amp;amp;' as '&'.
+  """
+  TAG = "QWERTY"
+  OUTPUT = "a\\/b 100%25 a%20b &lt;b&gt; &amp;amp; end"
+
+  def _read(self, body, content_type="text/html"):
+    from src.core.controller import injector
+    class Page(object):
+      def read(self, *args, **kwargs):
+        return body.encode()
+      def info(self):
+        return {settings.CONTENT_TYPE: content_type}
+      def close(self):
+        pass
+    return injector.injection_results(Page(), self.TAG, "cat f", settings.INJECTION_TECHNIQUE.RESULTS_BASED, "http://t/", "", 0)
+
+  def test_the_output_is_read_as_the_page_carried_it_with_its_entities_read_once(self):
+    page = "<html><pre>" + self.TAG * 2 + self.OUTPUT + self.TAG * 2 + " </pre></html>"
+    self.assertEqual(["a\\/b 100%25 a%20b <b> &amp; end"], self._read(page))
+
+  def test_a_json_answer_has_its_escaped_slash_read_back(self):
+    page = '{"out": "' + self.TAG * 2 + "a\\/b" + self.TAG * 2 + ' "}'
+    self.assertEqual(["a/b"], self._read(page, "application/json"))
+
+  def test_markers_that_only_show_once_decoded_are_read_as_before(self):
+    encoded = "%" + format(ord(self.TAG[0]), "X") + self.TAG[1:]
+    page = "<html><pre>" + encoded * 2 + "100%25" + encoded * 2 + " </pre></html>"
+    self.assertEqual(["100%"], self._read(page))

@@ -509,7 +509,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "372"
+REVISION = "373"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -877,8 +877,6 @@ TIME_RELATED_ATTACK_WARNING = False
 LAST_COMPLETED_TECHNIQUE = None
 LAST_DOT_BUCKET = -1
 
-# Stored applied techniques
-SESSION_APPLIED_TECHNIQUES = ""
 
 # The name of the operating system dependent module imported.
 PLATFORM = os.name
@@ -1573,6 +1571,13 @@ def set_eval_grammar(language):
 EVAL_ALL_LANGUAGES = 'all'
 # Said once per run, however many parameters the heuristic sees an evaluation sink on.
 EVAL_SUGGESTED = False
+# What the offer was answered with, so a later parameter showing an evaluation sink is treated the same without asking again.
+EVAL_ACCEPTED = None
+# And the other way round: dropping a given '--eval' where the target answered as a shell, once said yes to.
+COMMAND_ACCEPTED = None
+# The '--eval' the run was given, put back for every parameter: an accepted offer is about the parameter it was made for.
+EVAL_SINK_GIVEN = None
+EVAL_SINK_CAPTURED = False
 # The same, the other way round: said once however many parameters answer as a command shell
 # while '--eval' has code injection named on the command line.
 COMMAND_SUGGESTED = False

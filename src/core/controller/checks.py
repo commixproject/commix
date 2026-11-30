@@ -341,6 +341,19 @@ def final_false_positive_check(url, http_request_method, check_parameter, timese
     session_handler.discard_injection_points(url, http_request_method, new_points)
 
 """
+A boundary only findings the re-ask just took back had confirmed is not the parameter's: the passes
+after this one are not narrowed to it. What was confirmed before the pass ('pinned', None for
+nothing) is put back; 'found' is how many points there were before the re-ask.
+"""
+def put_back_boundary_of_discarded(pinned, found):
+  if len(settings.CONFIRMED_INJECTION_POINTS) >= found:
+    return
+  if pinned is None:
+    settings.CONFIRMED_BOUNDARY.pop(settings.CHECKING_PARAMETER, None)
+  else:
+    settings.CONFIRMED_BOUNDARY[settings.CHECKING_PARAMETER] = pinned
+
+"""
 Check for quoted values
 """
 def quoted_value(value):
@@ -6944,6 +6957,16 @@ def quoted_cmd(cmd):
   return cmd
 
 """
+A Windows path as one argument: a PowerShell command reads it inside single quotes (one written as
+two), and 'certutil' inside double ones - a path with a space in it is otherwise two arguments.
+"""
+def win_powershell_path(path):
+  return "'" + path.replace("\\", "\\\\").replace("'", "''") + "'"
+
+def win_cmd_path(path):
+  return "\"" + path.replace("\\", "\\\\") + "\""
+
+"""
 Escape file content for a double-quoted "printf" argument.
 """
 def escape_file_content(content):
@@ -6978,7 +7001,7 @@ def find_filename(dest_to_write, content):
   fname = norm_dest
   tmp_fname = (dirpath + "/" if dirpath else "") + os.path.basename(norm_dest) + "_tmp"
   if settings.TARGET_OS == settings.OS.WINDOWS:
-    cmd = settings.WIN_FILE_WRITE_OPERATOR  + tmp_fname.replace("\\","\\\\") + settings.SINGLE_WHITESPACE + "'" + content + "'"
+    cmd = settings.WIN_FILE_WRITE_OPERATOR  + win_powershell_path(tmp_fname) + settings.SINGLE_WHITESPACE + "'" + content + "'"
   else:
     cmd = settings.FILE_WRITE + content + settings.FILE_WRITE_OPERATOR + tmp_fname
   return fname, tmp_fname, cmd
@@ -6987,7 +7010,7 @@ def find_filename(dest_to_write, content):
 Decode base 64 encoding
 """
 def win_decode_b64_enc(fname, tmp_fname):
-  cmd = settings.CERTUTIL_DECODE_CMD + tmp_fname.replace("\\","\\\\") + settings.SINGLE_WHITESPACE + fname.replace("\\","\\\\")
+  cmd = settings.CERTUTIL_DECODE_CMD + win_cmd_path(tmp_fname) + settings.SINGLE_WHITESPACE + win_cmd_path(fname)
   return cmd
 
 """
@@ -7015,7 +7038,7 @@ Write the file content
 def write_content(content, dest_to_write):
   content = quoted_cmd(content)
   if settings.TARGET_OS == settings.OS.WINDOWS:
-    cmd = settings.WIN_FILE_WRITE_OPERATOR  + dest_to_write.replace("\\","\\\\") + settings.SINGLE_WHITESPACE + "'" + content + "'"
+    cmd = settings.WIN_FILE_WRITE_OPERATOR  + win_powershell_path(dest_to_write) + settings.SINGLE_WHITESPACE + "'" + content + "'"
   else:
     cmd = settings.FILE_WRITE + content + settings.FILE_WRITE_OPERATOR + quoted_cmd(dest_to_write)
   return cmd
@@ -7024,7 +7047,7 @@ def write_content(content, dest_to_write):
 Delete filename
 """
 def delete_tmp(tmp_fname):
-  cmd = settings.WIN_DEL + tmp_fname.replace("\\","\\\\")
+  cmd = settings.WIN_DEL + win_powershell_path(tmp_fname)
   return cmd
 
 """
@@ -7032,7 +7055,7 @@ Check if file exists.
 """
 def check_file(remote_file_path):
   if settings.TARGET_OS == settings.OS.WINDOWS:
-    cmd = settings.FILE_LIST_WIN + remote_file_path.replace("\\","\\\\")
+    cmd = settings.FILE_LIST_WIN + win_powershell_path(remote_file_path)
   else:
     cmd = settings.FILE_LIST + quoted_cmd(remote_file_path)
     cmd = add_command_substitution(cmd)
@@ -7258,12 +7281,12 @@ def file_content_to_read(file_to_read=None):
   info_msg += file_to_read + "'."
   settings.print_data_to_stdout(settings.print_info_msg(info_msg))
   if settings.TARGET_OS == settings.OS.WINDOWS:
-    cmd = settings.WIN_FILE_READ + file_to_read.replace("\\","\\\\")
+    cmd = settings.WIN_FILE_READ + win_powershell_path(file_to_read)
   else:
     if settings.EVAL_BASED_STATE:
-      cmd = "(" + settings.FILE_READ + file_to_read + ")"
+      cmd = "(" + settings.FILE_READ + quoted_cmd(file_to_read) + ")"
     else:
-      cmd = settings.FILE_READ + file_to_read
+      cmd = settings.FILE_READ + quoted_cmd(file_to_read)
   return cmd, file_to_read
 
 """
@@ -7276,7 +7299,7 @@ def file_readable(separator, timesec, http_request_method, url, vuln_parameter, 
     payloads = time_based_payloads()
   else:
     payloads = tempfile_based_payloads()
-  payload = payloads.condition_check(separator, "-s " + file_to_read, timesec, http_request_method)
+  payload = payloads.condition_check(separator, "-s " + quoted_cmd(file_to_read), timesec, http_request_method)
   if payload is None:
     return True
   exec_time, _, _, _, _ = requests.perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http_request_method, url)
@@ -7374,7 +7397,7 @@ def cleanup_remote_file(execute_cmd, path):
   info_msg = "Cleaning up the file written to '" + path + "'."
   settings.print_data_to_stdout(settings.print_info_msg(info_msg))
   if settings.TARGET_OS == settings.OS.WINDOWS:
-    cmd = settings.WIN_DEL + path.replace("\\", "\\\\")
+    cmd = settings.WIN_DEL + win_powershell_path(path)
   else:
     cmd = settings.DEL + quoted_cmd(path)
   execute_cmd(cmd)

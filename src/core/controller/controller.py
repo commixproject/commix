@@ -163,6 +163,12 @@ def reset_parameter_state():
     settings.TECHNIQUES_BEFORE_NARROWING = menu.options.tech
   else:
     menu.options.tech = settings.TECHNIQUES_BEFORE_NARROWING
+  # Likewise the code injection switch: an offer accepted for one parameter whose heuristic found an
+  # evaluation sink is not a reason to stop testing the next one for command injection.
+  if not settings.EVAL_SINK_CAPTURED:
+    settings.EVAL_SINK_GIVEN, settings.EVAL_SINK_CAPTURED = menu.options.eval_sink, True
+  else:
+    menu.options.eval_sink = settings.EVAL_SINK_GIVEN
 
 """
 Initializing HTTP Headers parameters injection status
@@ -425,9 +431,14 @@ def command_injection_heuristic_basic(url, http_request_method, check_parameter,
                 """
                 message = "The target answers as a command shell, so it is open to command injection as well. "
                 message += "Do you want to test for that instead (i.e. without the '--eval' option)? [y/N] "
-                if common.read_input(message, default="N", check_batch=True) in settings.CHOICE_YES:
+                settings.COMMAND_ACCEPTED = common.read_input(message, default="N", check_batch=True) in settings.CHOICE_YES
+                if settings.COMMAND_ACCEPTED:
                   menu.options.eval_sink = False
                   settings.SKIP_CODE_INJECTIONS = True
+              # Asked already, and accepted: this parameter, answering as a shell too, is tested the same way.
+              elif settings.COMMAND_ACCEPTED:
+                menu.options.eval_sink = False
+                settings.SKIP_CODE_INJECTIONS = True
               break
 
     settings.RESULTS_BASED_STATE = False
@@ -639,9 +650,14 @@ def code_injections_heuristic_basic(url, http_request_method, check_parameter, p
           # rather than sending the run back over every language to find it again.
           language = settings.EVAL_GRAMMAR.NAME
           message = "Do you want to test it for code injection (i.e. option '--eval=" + language + "')? [Y/n] "
-          if common.read_input(message, default="Y", check_batch=True) in settings.CHOICE_YES:
+          settings.EVAL_ACCEPTED = common.read_input(message, default="Y", check_batch=True) in settings.CHOICE_YES
+          if settings.EVAL_ACCEPTED:
             menu.options.eval_sink = language
             settings.SKIP_COMMAND_INJECTIONS = True
+        # Asked already, and accepted: this parameter, whose own heuristic found the sink too, is tested the same way.
+        elif settings.EVAL_ACCEPTED:
+          menu.options.eval_sink = settings.EVAL_GRAMMAR.NAME
+          settings.SKIP_COMMAND_INJECTIONS = True
 
     settings.EVAL_BASED_STATE = False
     # A command-only tamper dropped above for this probe's own eval syntax belongs back in play now
@@ -1011,6 +1027,12 @@ def injection_process(url, check_parameter, http_request_method, filename, times
 
   settings.NOT_TESTABLE_PARAMETERS = False
   reset_parameter_state()
+  # A parameter with a finding of its own stored is tested with the techniques it was found through,
+  # where no '--technique' was given - one with nothing stored is tested with all of them.
+  if not settings.USER_APPLIED_TECHNIQUE and settings.STORED_TECHNIQUES and not menu.options.ignore_session:
+    stored = session_handler.applied_techniques(url, http_request_method, check_parameter)
+    if stored:
+      menu.options.tech = stored
   # Bound here rather than where the techniques run: the parameter may be skipped before reaching
   # them, and the loop over operating systems below reads this either way.
   end_detection = False
@@ -1382,8 +1404,11 @@ def injection_process(url, check_parameter, http_request_method, filename, times
         mark = len(settings.CONFIRMED_INJECTION_POINTS)
         pending = (len(settings.PENDING_POST_DETECTION_ACTIONS), len(settings.PROOF_EXECUTORS), settings.PENDING_OS_SHELL_ENTRY)
         identified_before = settings.IDENTIFIED_COMMAND_INJECTION
+        pinned = settings.CONFIRMED_BOUNDARY.get(settings.CHECKING_PARAMETER)
         ended = _run_techniques()
+        found = len(settings.CONFIRMED_INJECTION_POINTS)
         checks.final_false_positive_check(url, http_request_method, check_parameter, timesec, mark, pending)
+        checks.put_back_boundary_of_discarded(pinned, found)
         # A finding the output cannot be read back through does not end the passes still ahead.
         if not ended:
           held = checks.set_aside_unreadable_findings(mark, pending, identified_before)

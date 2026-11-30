@@ -696,12 +696,8 @@ def main(filename, url, http_request_method):
       settings.USER_APPLIED_TECHNIQUE = True
     else:
       settings.USER_APPLIED_TECHNIQUE = None
-      # What a stored session names narrows the run only where the session is in use - '--ignore-session' leaves it out of the run.
-      if not menu.options.ignore_session and len(session_handler.applied_techniques(url, http_request_method)) != 0:
-        settings.SESSION_APPLIED_TECHNIQUES = session_handler.applied_techniques(url, http_request_method)
-        menu.options.tech = settings.SESSION_APPLIED_TECHNIQUES
-      else:
-        menu.options.tech = ''.join([str(x) for x in settings.AVAILABLE_TECHNIQUES])
+      # Every technique: what a stored session names narrows the parameter it was stored for, not the run.
+      menu.options.tech = ''.join([str(x) for x in settings.AVAILABLE_TECHNIQUES])
 
     menu.options.tech = menu.options.tech.lower()
     # The classic technique is named for how its result comes back now, so its letter moved with it.

@@ -715,3 +715,21 @@ class AFindingIsReplayedWithTheTamperStateItWasMadeWith(SessionFixture):
 
 if __name__ == "__main__":
   unittest.main()
+
+class AStoredTechniqueNarrowsOnlyItsOwnParameter(SessionFixture):
+  """
+  A technique stored for one parameter narrowed every parameter of the URL: one with nothing stored
+  was tested with only what another had been found through, and reported not injectable.
+  """
+  def _store(self, technique, parameter):
+    session_handler.import_injection_points(
+      self.URL, technique, settings.INJECTION_TYPE.RESULTS_BASED_CI,
+      "", ";", True, parameter, "", "", "TAG", False, "127.0.0.1;echo TAG;", "GET", 0, 0, 0, 0, "1")
+
+  def test_each_parameter_is_narrowed_to_its_own(self):
+    self._store(settings.INJECTION_TECHNIQUE.RESULTS_BASED, "a")
+    self._store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, "c")
+    self.assertEqual("r", session_handler.applied_techniques(self.URL, "GET", "a"))
+    self.assertEqual("b", session_handler.applied_techniques(self.URL, "GET", "c"))
+    self.assertEqual("", session_handler.applied_techniques(self.URL, "GET", "b"))
+    self.assertEqual("br", "".join(sorted(session_handler.applied_techniques(self.URL, "GET"))))
