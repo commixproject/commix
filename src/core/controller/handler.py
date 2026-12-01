@@ -285,9 +285,8 @@ def pseudo_terminal_shell_generic(url, filename, technique, no_result, execute_c
       if gotshell in settings.CHOICE_YES:
         settings.DETECTION_PHASE = False
         settings.EXPLOITATION_PHASE = True
-        info_msg = "Enabling the command shell."
+        info_msg = "Enabling the command shell (type '?' for help)."
         settings.print_data_to_stdout(settings.print_info_msg(info_msg))
-        settings.print_data_to_stdout(settings.OS_SHELL_TITLE)
         info_msg = "Selected (default) mode: 'os_shell'."
         settings.print_data_to_stdout(settings.print_info_msg(info_msg))
         if settings.READLINE_ERROR:

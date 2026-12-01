@@ -70,8 +70,26 @@ still the one step retrying.
 def _ask(channel, payload):
   answer = channel.ask(payload)
   if answer is None:
+    # A page that reads as neither answer: the byte this question belongs to is asked again by name once
+    # it is found, and every byte after it in the run is, too.
+    _anomaly.seen = True
+    settings.BOOLEAN_JITTER_SEEN = True
     answer = channel.ask(payload)
   return answer
+
+# Whether a page that read as neither answer came back while the byte in hand was being looked for, per thread.
+_anomaly = threading.local()
+
+"""
+A byte, once found, asked for by name the other way round: is it not this one. A real answer says
+no, and a page that is neither answer, or one taken for the wrong one, does not say it reliably - so
+where the target has been seen to answer inconsistently, the question is a vote of three, and two
+have to agree. The reference confirms a character the same way.
+"""
+def _validated(channel, cmd, position, value, payloads):
+  question = payloads.get_char(channel.separator, cmd, position, value, operator="-ne")
+  votes = 3 if settings.BOOLEAN_JITTER_SEEN else 1
+  return 2 * sum(1 for _ in range(votes) if channel.ask(question) is False) > votes
 
 # What a halving returns when a question went unanswered - told apart from None, which is a search whose every answer was no.
 class _Missed(object):
@@ -347,7 +365,20 @@ def retrieve(channel, cmd, length=None, payloads=None):
   seen = checks.new_observed_characters()
 
   def _resolve(position):
-    ascii_char = _byte_at(channel, cmd, position, payloads=payloads, seen=seen)
+    for attempt in range(settings.MAX_REVALIDATION_STEPS * 3 + 1):
+      _anomaly.seen = False
+      ascii_char = _byte_at(channel, cmd, position, payloads=payloads, seen=seen)
+      if ascii_char is None or not (_anomaly.seen or settings.BOOLEAN_JITTER_SEEN) or \
+         _validated(channel, cmd, position, ascii_char, payloads or checks.boolean_based_payloads()):
+        break
+      settings.BOOLEAN_JITTER_SEEN = True
+      if not settings.BOOLEAN_REVALIDATION_SAID:
+        settings.BOOLEAN_REVALIDATION_SAID = True
+        warn_msg = "A character read back did not hold when it was asked for again, so it is read again: the target is answering inconsistently."
+        settings.print_data_to_stdout(settings.END_LINE.CR + settings.print_warning_msg(warn_msg))
+    else:
+      # Never confirmed, so not printed as though it were: marked as a byte that could not be read.
+      ascii_char = None
     resolved[position] = ascii_char
     checks.record_observed_character(seen, ascii_char)
     _note()

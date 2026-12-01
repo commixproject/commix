@@ -973,6 +973,11 @@ def vuln_POST_param(parameter, url):
     for key_part in key_parts:
       vuln_parameter += "[" + key_part + "]" if key_part.isdigit() else "." + key_part
     settings.TESTABLE_VALUE = str(flat[vuln_key]).split(settings.INJECT_TAG)[0]
+    # In a GraphQL document the tag sits in an argument's string, and the value is that string's own -
+    # the text after its opening quote - not the document up to it, which in front of the payload is a
+    # second copy of the document's head.
+    if checks.is_GraphQL_check(str(flat[vuln_key])):
+      settings.TESTABLE_VALUE = settings.TESTABLE_VALUE.rsplit('"', 1)[-1]
     if settings.CUSTOM_INJECTION_MARKER:
       settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST.append(vuln_parameter) if vuln_parameter not in settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST else settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST
       settings.TESTABLE_PARAMETERS_LIST.append(vuln_parameter) if vuln_parameter not in settings.TESTABLE_PARAMETERS_LIST else settings.TESTABLE_PARAMETERS_LIST

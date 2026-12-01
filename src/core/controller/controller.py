@@ -146,6 +146,10 @@ def reset_parameter_state():
   # What the last parameter's stored finding brought in - its options, its tamper state - is put
   # back, so this parameter is tested with what the run was given rather than with the last one's.
   checks.put_back_replayed_state()
+  # And the substitution a retry on the last parameter switched to: kept for the rest of that one,
+  # it is not this parameter's - unless the run was told to use backticks throughout.
+  if "backticks" not in str(settings.USER_APPLIED_TAMPER or ""):
+    settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX = settings.NESTING_SUBSTITUTION
   # The other technique states are put back as each technique starts; this one is reached as a
   # fallback from the file-based technique instead, so nothing else clears it.
   settings.TEMPFILE_BASED_STATE = False

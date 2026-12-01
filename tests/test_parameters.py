@@ -668,7 +668,9 @@ class AJsonDocumentIsReadForEveryValue(unittest.TestCase):
   def test_a_graphql_document_in_a_string_is_tested_at_its_argument(self):
     names, sent = self._tested('{"query":"query { ping(host: \\"127.0.0.1\\") }"}')
     self.assertEqual(["query"], names)
-    self.assertIn('127.0.0.1PAYLOAD\\")', sent["query"])
+    # The argument's own value is the parameter's, replaced as a plain value is - the run puts it back
+    # in front of the payload, rather than the document's head a second time.
+    self.assertIn('ping(host: \\"PAYLOAD\\")', sent["query"])
 
   def test_a_number_is_sent_as_the_string_it_becomes(self):
     self.assertEqual('{"n":"PAYLOAD","s":"1"}', self._tested('{"n":5,"s":"1"}')[1]["n"])
@@ -760,3 +762,39 @@ class APathMarkerIsAPlaceOfItsOwn(unittest.TestCase):
     self.assertEqual("printf%20%s%09x", checks.encode_payload("printf %s%09x"))
     menu.options.tamper = None
     self.assertEqual("printf%20%25s", checks.encode_payload("printf %s", query))
+
+class AGraphQLArgumentIsItsOwnValue(unittest.TestCase):
+  """
+  The value put in front of a payload in a GraphQL argument was the document up to it, so the default
+  pass sent the document's head twice and only the pass that replaces the value reached the sink.
+  """
+  def setUp(self):
+    import copy
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = dict((name, getattr(menu.options, name)) for name in ("batch", "data"))
+    menu.options.batch = True
+
+  def tearDown(self):
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+
+  def _values(self, body):
+    import io, contextlib
+    settings.IS_JSON, settings.CUSTOM_INJECTION_MARKER = True, False
+    settings.USER_DEFINED_POST_DATA = menu.options.data = body
+    values = []
+    with contextlib.redirect_stdout(io.StringIO()):
+      for candidate in parameters.json_candidates(body):
+        if settings.INJECT_TAG in candidate:
+          parameters.vuln_POST_param(candidate, "http://t/")
+          values.append(settings.TESTABLE_VALUE)
+    return values
+
+  def test_the_argument_s_own_text_is_the_value(self):
+    self.assertEqual(["127.0.0.1"], self._values('{"query":"query { ping(host: \\"127.0.0.1\\") }"}'))
+
+  def test_a_plain_value_holding_a_quote_is_left_whole(self):
+    self.assertEqual(['say "hi"'], self._values('{"msg":"say \\"hi\\""}'))

@@ -104,7 +104,6 @@ ABORTION_SIGN = ERROR_SIGN
 DEBUG_SIGN = "[" + Back.BLUE + Fore.WHITE + "debug" + Style.RESET_ALL + "] "
 DEBUG_BOLD_SIGN = "[" + Back.BLUE + Style.BRIGHT + Fore.WHITE + "debug" + Style.RESET_ALL + "] " + Style.BRIGHT
 CHECK_SIGN = DEBUG_SIGN + "Checking for a valid pair of authentication credentials: "
-OS_SHELL_TITLE = Style.BRIGHT + "Command shell (type '?' for help)" + Style.RESET_ALL
 
 RL_INVISIBLE_START = "\001"
 RL_INVISIBLE_END = "\002"
@@ -509,7 +508,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "373"
+REVISION = "374"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -2516,6 +2515,16 @@ HTTP_ERROR_CODES_SUM = []
 # Statuses a gateway gives about itself rather than about the request, so the same request put to
 # it again may well be answered - unlike a 4xx, which is the target's answer and will not change.
 TRANSIENT_HTTP_ERROR_CODES = (BAD_GATEWAY, SERVICE_UNAVAILABLE, GATEWAY_TIMEOUT)
+# Said once: two answers that differ by their status alone, and '--code' to read it.
+STATUS_ONLY_HINT_GIVEN = False
+# How many fresh true/false pairs a boolean finding is asked again with before it is reported.
+BOOLEAN_RECHECK_PAIRS = 3
+# Whether the target has answered a boolean question inconsistently this run - a page that was neither
+# answer, a character that did not hold, a finding taken back - after which every byte read is confirmed.
+BOOLEAN_JITTER_SEEN = False
+BOOLEAN_REVALIDATION_SAID = False
+# How many times a byte that did not hold is read again before it is marked as unread (three times as many once inconsistency is seen).
+MAX_REVALIDATION_STEPS = 5
 
 # Set once the target has been found unusable, so the phases behind the check are not spent on it.
 TARGET_UNUSABLE = False

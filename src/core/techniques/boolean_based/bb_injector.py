@@ -17,6 +17,7 @@ import threading
 
 from src.core.parse import cmdline as menu
 from src.core.requests import requests
+from src.core.requests import stability
 from src.utils import settings
 from src.core.controller import checks
 
@@ -46,6 +47,16 @@ Send one question and read the answer off the page the target renders.
 None where the answer cannot be read at all - a request that never arrived, or an oracle the run was
 never given - which is not the same as a no and must not be bisected on.
 """
+"""
+Under '--code' an answer that came as an error status is the target's answer, read by its status like
+any other - the way the code is read whatever the page. Without it the request is one that went
+unanswered, as before. The status of this request, never of an earlier one.
+"""
+def _answered_with_error():
+  if not menu.options.code:
+    return None
+  return getattr(stability.last_http_error(), "code", None)
+
 def ask(payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter):
   return answer(payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)[0]
 
@@ -67,13 +78,15 @@ def answer(payload, prefix, suffix, whitespace, http_request_method, url, vuln_p
   use_null_connection = menu.options.null_connection and settings.NULL_CONNECTION_WORTHWHILE
   if use_null_connection:
     _compression_off()
+  stability.set_last_http_error(None)
   try:
     response, vuln_parameter, _, _, _ = requests.perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http_request_method, url)
   finally:
     if use_null_connection:
       _compression_restore()
   if response is False or response is None:
-    return None, vuln_parameter
+    code = _answered_with_error()
+    return (None if code is None else checks.boolean_oracle("", code)), vuln_parameter
   if use_null_connection:
     try:
       length = int(response.info().get(settings.CONTENT_LENGTH))
@@ -99,9 +112,13 @@ parameter's own value is folded into it on the way out, and a finding reported w
 reads as a payload that replaces the value instead of following it.
 """
 def page_of(payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter):
+  stability.set_last_http_error(None)
   response, vuln_parameter, sent_payload, prefix, suffix = requests.perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http_request_method, url)
   if response is False or response is None:
-    return None, None, vuln_parameter, prefix, suffix, sent_payload
+    # The status goes back either way, for calibration to say what told the two answers apart; the
+    # answer is read by it only under '--code'.
+    code = getattr(stability.last_http_error(), "code", None)
+    return ("" if _answered_with_error() is not None else None), code, vuln_parameter, prefix, suffix, sent_payload
   try:
     # The payload's own text is taken back out of the answer: a page that echoes what it was given
     # differs between two questions because of the questions, not because of what ran.

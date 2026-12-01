@@ -237,7 +237,30 @@ litmus is built on 'test', '$?' and '$((...))' as well, which a filter on '-' or
 """
 _INFERRED_TECHNIQUES = (
   settings.INJECTION_TECHNIQUE.TIME_BASED,
+  settings.INJECTION_TECHNIQUE.BOOLEAN_BASED,
 )
+
+"""
+A boolean finding asked again with questions the run has not used before, the way the reference
+re-asks a finding that rests only on an inference: a page that refuses at random, taught to the
+oracle as one of the two answers, agrees with a few of them by chance and not with all. True only
+where every pair comes back the way it was asked; a payload that cannot be written takes nothing back.
+"""
+def _boolean_reasked(url, http_request_method, boundary, vuln_parameter):
+  from src.core.techniques.boolean_based import bb_injector
+  prefix, suffix, separator, whitespace = boundary
+  restore_oracle((url, vuln_parameter, settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, separator))
+  payloads = boolean_based_payloads()
+  for _ in range(settings.BOOLEAN_RECHECK_PAIRS):
+    tag = "".join(random.choice(string.ascii_uppercase) for _ in range(7))
+    for holds in (True, False):
+      payload = payloads.decision(separator, tag, len(tag), holds=holds)
+      if not payload:
+        return True
+      answer, _ = bb_injector.answer(payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
+      if answer is not holds:
+        return False
+  return True
 
 """
 One last check of the parameter as a whole, once every applicable technique has already had its own
@@ -255,6 +278,11 @@ def final_false_positive_check(url, http_request_method, check_parameter, timese
   # back - whatever the inference-based ones alongside it would have answered on a second ask.
   if any(row[0] not in _INFERRED_TECHNIQUES for row in new_points):
     return
+  boolean_rows = [row for row in new_points if row[0] == settings.INJECTION_TECHNIQUE.BOOLEAN_BASED]
+  time_rows = [row for row in new_points if row[0] == settings.INJECTION_TECHNIQUE.TIME_BASED]
+  # A boolean finding read through an oracle the user named is read as named, and stands as before.
+  if boolean_rows and boolean_oracle_given():
+    return
   boundary = settings.CONFIRMED_BOUNDARY.get(settings.CHECKING_PARAMETER)
   if not boundary:
     return
@@ -268,54 +296,61 @@ def final_false_positive_check(url, http_request_method, check_parameter, timese
   else:
     info_msg = info_msg + ", please wait..."
   settings.print_data_to_stdout(settings.END_LINE.CR + settings.print_info_msg(info_msg))
-  # A delay of 0 is what settings.TIMESEC sits at until some technique asks for a real one - a
-  # purely blind confirmation found through boolean-based alone never did, so the sleep this litmus
-  # measures needs the same safe minimum any other first ask for a delay would get.
-  timesec = timesec or settings.MIN_SAFE_TIMESEC
-  # The executor hands back elapsed time only while this flag is set - unset it hands back the raw
-  # response instead, which is all the litmus this reuses was ever written to read.
-  previous = settings.TIME_RELATED_ATTACK
-  settings.TIME_RELATED_ATTACK = True
-  try:
-    # Silent: this prints its own single line above, not the per-request chatter the reused check
-    # would otherwise add underneath it - but still asks for its dots, one per real request, same
-    # as every other multi-request progress line here.
-    _, output = injector.false_positive_check(separator, "", "", prefix, suffix, whitespace, timesec, http_request_method,
-                                               url, check_parameter, None, 1, False, 0, 0, False,
-                                               settings.INJECTION_TECHNIQUE.TIME_BASED, silent=True, show_dots=True)
-    # This litmus leans on '$?' and '$((...))' to read its own exit status back, which a
-    # technique other than time/boolean-based never needed and a filter on '$' blocks outright -
-    # a confirmed file/tempfile/OOB finding would otherwise be taken back over a limitation in
-    # the re-ask, not in the finding. Retried once, already-'$'-free, before giving up.
-    if not output and not settings.SKIP_SUBST and separator in (";", "\n", "\r\n", "&", "|"):
-      settings.SKIP_SUBST = True
-      try:
-        _, output = injector.false_positive_check(separator, "", "", prefix, suffix, whitespace, timesec, http_request_method,
-                                                   url, check_parameter, None, 1, False, 0, 0, False,
-                                                   settings.INJECTION_TECHNIQUE.TIME_BASED, silent=True, show_dots=True)
-        # Still nothing, and the confirmed boundary's own whitespace is a literal space - the one
-        # character the '$'-free retry above never swapped out. A horizontal tab reaches the same
-        # 'if test ... then sleep ... fi', is just as much a POSIX word separator, and is not what
-        # a filter written against a literal space character, specifically, is looking for.
-        if not output and whitespace == settings.SINGLE_WHITESPACE:
-          _, output = injector.false_positive_check(separator, "", "", prefix, suffix, "\t", timesec, http_request_method,
-                                                     url, check_parameter, None, 1, False, 0, 0, False,
-                                                     settings.INJECTION_TECHNIQUE.TIME_BASED, silent=True, show_dots=True)
-      finally:
-        settings.SKIP_SUBST = False
-    # None of the above helps a filter built around a literal '-' rather than whitespace or '$' -
-    # every numeric 'test' this litmus writes leans on '-eq', whichever of the branches above built
-    # it. 'dashlesstest' already reads that the dash-free way ('=' in its place), so one more try
-    # with it applied is the same finding, asked a way this one filter does not catch.
-    if not output and "dashlesstest" not in settings.MULTI_ENCODED_PAYLOAD and \
-       not (settings.USER_APPLIED_TAMPER or menu.options.tamper):
-      settings.AUTO_TAMPER.append("dashlesstest")
-      tamper_scripts(stored_tamper_scripts=True)
+  # The boolean finding re-asked first: standing, it stands for the parameter, as one technique that
+  # proved itself always has; taken back, a time-based finding of the same pass is asked its own way.
+  output = _boolean_reasked(url, http_request_method, boundary, boolean_rows[0][2]) if boolean_rows else None
+  # A boolean finding taken back is the target answering inconsistently: what is read through any other is confirmed byte by byte.
+  if boolean_rows and output is False:
+    settings.BOOLEAN_JITTER_SEEN = True
+  if not output and time_rows:
+    # A delay of 0 is what settings.TIMESEC sits at until some technique asks for a real one - a
+    # purely blind confirmation found through boolean-based alone never did, so the sleep this litmus
+    # measures needs the same safe minimum any other first ask for a delay would get.
+    timesec = timesec or settings.MIN_SAFE_TIMESEC
+    # The executor hands back elapsed time only while this flag is set - unset it hands back the raw
+    # response instead, which is all the litmus this reuses was ever written to read.
+    previous = settings.TIME_RELATED_ATTACK
+    settings.TIME_RELATED_ATTACK = True
+    try:
+      # Silent: this prints its own single line above, not the per-request chatter the reused check
+      # would otherwise add underneath it - but still asks for its dots, one per real request, same
+      # as every other multi-request progress line here.
       _, output = injector.false_positive_check(separator, "", "", prefix, suffix, whitespace, timesec, http_request_method,
                                                  url, check_parameter, None, 1, False, 0, 0, False,
                                                  settings.INJECTION_TECHNIQUE.TIME_BASED, silent=True, show_dots=True)
-  finally:
-    settings.TIME_RELATED_ATTACK = previous
+      # This litmus leans on '$?' and '$((...))' to read its own exit status back, which a
+      # technique other than time/boolean-based never needed and a filter on '$' blocks outright -
+      # a confirmed file/tempfile/OOB finding would otherwise be taken back over a limitation in
+      # the re-ask, not in the finding. Retried once, already-'$'-free, before giving up.
+      if not output and not settings.SKIP_SUBST and separator in (";", "\n", "\r\n", "&", "|"):
+        settings.SKIP_SUBST = True
+        try:
+          _, output = injector.false_positive_check(separator, "", "", prefix, suffix, whitespace, timesec, http_request_method,
+                                                     url, check_parameter, None, 1, False, 0, 0, False,
+                                                     settings.INJECTION_TECHNIQUE.TIME_BASED, silent=True, show_dots=True)
+          # Still nothing, and the confirmed boundary's own whitespace is a literal space - the one
+          # character the '$'-free retry above never swapped out. A horizontal tab reaches the same
+          # 'if test ... then sleep ... fi', is just as much a POSIX word separator, and is not what
+          # a filter written against a literal space character, specifically, is looking for.
+          if not output and whitespace == settings.SINGLE_WHITESPACE:
+            _, output = injector.false_positive_check(separator, "", "", prefix, suffix, "\t", timesec, http_request_method,
+                                                       url, check_parameter, None, 1, False, 0, 0, False,
+                                                       settings.INJECTION_TECHNIQUE.TIME_BASED, silent=True, show_dots=True)
+        finally:
+          settings.SKIP_SUBST = False
+      # None of the above helps a filter built around a literal '-' rather than whitespace or '$' -
+      # every numeric 'test' this litmus writes leans on '-eq', whichever of the branches above built
+      # it. 'dashlesstest' already reads that the dash-free way ('=' in its place), so one more try
+      # with it applied is the same finding, asked a way this one filter does not catch.
+      if not output and "dashlesstest" not in settings.MULTI_ENCODED_PAYLOAD and \
+         not (settings.USER_APPLIED_TAMPER or menu.options.tamper):
+        settings.AUTO_TAMPER.append("dashlesstest")
+        tamper_scripts(stored_tamper_scripts=True)
+        _, output = injector.false_positive_check(separator, "", "", prefix, suffix, whitespace, timesec, http_request_method,
+                                                   url, check_parameter, None, 1, False, 0, 0, False,
+                                                   settings.INJECTION_TECHNIQUE.TIME_BASED, silent=True, show_dots=True)
+    finally:
+      settings.TIME_RELATED_ATTACK = previous
   if settings.VERBOSITY_LEVEL == 0:
     settings.print_data_to_stdout(" (done)")
   if not output:
@@ -5945,6 +5980,22 @@ Learn what a yes and a no look like on this target, from two questions whose ans
 False where the two are indistinguishable: a page that reads the same either way carries no answer,
 and everything bisected on it would be noise.
 """
+"""
+Said once, where the two answers differ by their HTTP status alone: the page comparison does not read a
+status, as the reference's does not unless it is named, so the run is pointed at '--code' rather than
+left to report the parameter not injectable without saying why. Not where either status is one a
+protection answers with - a blocked request is not an answer.
+"""
+def status_only_hint(code_true, code_false):
+  if settings.STATUS_ONLY_HINT_GIVEN or None in (code_true, code_false) or str(code_true) == str(code_false):
+    return
+  if any(str(_) in settings.WAF_BLOCK_HTTP_CODES for _ in (code_true, code_false)):
+    return
+  settings.STATUS_ONLY_HINT_GIVEN = True
+  warn_msg = "The true and false answers differ only by their HTTP status code ('" + str(code_true) + "' and '"
+  warn_msg += str(code_false) + "'), which the page comparison does not read. Re-run with '--code=" + str(code_true) + "' to read the status."
+  settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+
 def calibrate_boolean_oracle(page_true, page_false, code_true=None, code_false=None):
   settings.BOOLEAN_TRUE_PAGE = settings.BOOLEAN_FALSE_PAGE = None
   settings.BOOLEAN_PAGES_SHARED = settings.BOOLEAN_PAGES_SHARED_FULL = None
@@ -5953,6 +6004,7 @@ def calibrate_boolean_oracle(page_true, page_false, code_true=None, code_false=N
   settings.BOOLEAN_TRUE_LENGTH = settings.BOOLEAN_FALSE_LENGTH = None
   settings.BOOLEAN_TRUE_CODE, settings.BOOLEAN_FALSE_CODE = code_true, code_false
   if page_true is None or page_false is None:
+    status_only_hint(code_true, code_false)
     return False
   # Worth paying a fresh connection per request for '--null-connection' only past a minimum size -
   # settled once, off the page this run actually has, rather than assumed.
@@ -5976,7 +6028,10 @@ def calibrate_boolean_oracle(page_true, page_false, code_true=None, code_false=N
     # Content alone cannot tell the two apart - length still might, and is reported precisely
     # because it is the only one of the two that just did. Only where a length is what gets read: otherwise
     # the oracle has no pages to compare, answers nothing to every question, and the finding is lost quietly.
-    return lengths_distinguish and bool(menu.options.lengths or menu.options.null_connection)
+    read_by_length = lengths_distinguish and bool(menu.options.lengths or menu.options.null_connection)
+    if not read_by_length:
+      status_only_hint(code_true, code_false)
+    return read_by_length
   """
   A page that is a plain shell error on both questions is not two answers - it is one error, with
   this run's own calibration digits echoed back inside it. A filter that corrupts the payload before

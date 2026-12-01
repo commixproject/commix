@@ -414,13 +414,35 @@ class ReAskedTechniques(unittest.TestCase):
 
   def test_a_page_oracle_is_not_taken_back_by_a_delay(self):
     """
-    A page oracle is confirmed both ways round and once more before it is reported, so a delay adds
-    nothing to it - and a target that cannot hold one (a gateway cut-off, a short execution limit)
-    would take back a finding that was never wrong.
+    A page oracle is not asked again with a delay, which adds nothing to it - and a target that cannot
+    hold one (a gateway cut-off, a short execution limit) would take back a finding that was never
+    wrong. A boolean finding is asked again with pages instead (the fresh pairs of its own re-check),
+    and a pass resting on it alone never reaches the delay litmus.
     """
-    for technique in (settings.INJECTION_TECHNIQUE.BOOLEAN_BASED,
-                      settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED):
-      self.assertNotIn(technique, checks._INFERRED_TECHNIQUES)
+    self.assertNotIn(settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED, checks._INFERRED_TECHNIQUES)
+    self.assertIn(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, checks._INFERRED_TECHNIQUES)
+    from src.core.controller import injector
+    real = (checks._boolean_reasked, injector.false_positive_check, settings.print_data_to_stdout)
+    delays = []
+    checks._boolean_reasked = lambda *args: False
+    injector.false_positive_check = lambda *args, **kwargs: delays.append(1) or (None, None)
+    settings.print_data_to_stdout = lambda text: None
+    state = (settings.CONFIRMED_INJECTION_POINTS, settings.CONFIRMED_BOUNDARY, settings.CHECKING_PARAMETER, settings.LOAD_SESSION)
+    try:
+      settings.CHECKING_PARAMETER, settings.LOAD_SESSION = "GET parameter 'addr'", False
+      settings.CONFIRMED_BOUNDARY = {settings.CHECKING_PARAMETER: ("", "", ";", " ")}
+      settings.CONFIRMED_INJECTION_POINTS = [(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, "type", "addr", "", "GET", 1, None)]
+      from src.utils import session_handler
+      discard = session_handler.discard_injection_points
+      session_handler.discard_injection_points = lambda *args: None
+      try:
+        checks.final_false_positive_check("http://t/", "GET", "addr", 1, 0)
+      finally:
+        session_handler.discard_injection_points = discard
+    finally:
+      checks._boolean_reasked, injector.false_positive_check, settings.print_data_to_stdout = real
+      settings.CONFIRMED_INJECTION_POINTS, settings.CONFIRMED_BOUNDARY, settings.CHECKING_PARAMETER, settings.LOAD_SESSION = state
+    self.assertEqual([], delays)
 
   def test_a_finding_that_came_back_on_its_own_is_not(self):
     # A tag fetched out of the web root, or a hostname only this run knows being resolved, is not
@@ -2848,3 +2870,205 @@ class TheOutputIsWhatThePageCarried(_SettingsSnapshot):
     encoded = "%" + format(ord(self.TAG[0]), "X") + self.TAG[1:]
     page = "<html><pre>" + encoded * 2 + "100%25" + encoded * 2 + " </pre></html>"
     self.assertEqual(["100%"], self._read(page))
+
+class AnErrorStatusIsAnAnswerUnderCode(_SettingsSnapshot):
+  """
+  Under '--code', a false answer that came as an error status was read as False through one reading
+  and as no answer through the other, so every boundary was refused and the target reported not
+  injectable - unless '--ignore-code' was given as well.
+  """
+  OPTIONS = ("code",)
+
+  def _asked(self, status):
+    from src.core.techniques.boolean_based import bb_injector
+    from src.core.requests import requests, stability
+    class Error(object):
+      code = status
+    real = requests.perform_injection
+    def perform(*args, **kwargs):
+      stability.set_last_http_error(Error() if status else None)
+      return None, "addr", "payload", "", ""
+    requests.perform_injection = perform
+    try:
+      return (bb_injector.answer("p", "", "", " ", "GET", "http://t/", "addr")[0],
+              bb_injector.page_of("p", "", "", " ", "GET", "http://t/", "addr")[:2])
+    finally:
+      requests.perform_injection = real
+      stability.set_last_http_error(None)
+
+  def test_under_code_the_status_is_read_on_both_paths(self):
+    menu.options.code = "200"
+    self.assertEqual((False, ("", 500)), self._asked(500))
+
+  def test_without_code_it_is_still_no_answer_but_the_status_is_kept(self):
+    menu.options.code = None
+    self.assertEqual((None, (None, 500)), self._asked(500))
+
+  def test_an_earlier_request_s_status_is_not_read_as_this_one_s(self):
+    from src.core.techniques.boolean_based import bb_injector
+    from src.core.requests import requests, stability
+    class Error(object):
+      code = 500
+    menu.options.code = "200"
+    real = requests.perform_injection
+    requests.perform_injection = lambda *args, **kwargs: (None, "addr", "payload", "", "")
+    try:
+      stability.set_last_http_error(Error())
+      self.assertIsNone(bb_injector.answer("p", "", "", " ", "GET", "http://t/", "addr")[0])
+    finally:
+      requests.perform_injection = real
+      stability.set_last_http_error(None)
+
+  def test_an_unanswered_request_is_no_answer_either_way(self):
+    menu.options.code = "200"
+    self.assertEqual((None, (None, None)), self._asked(None))
+
+class TwoAnswersThatDifferByStatusAloneAreNamed(_SettingsSnapshot):
+  """
+  A target whose true and false answers differ only by their status was reported not injectable
+  without a word about why - the reference does not read a status unless it is named either, but
+  the run can say which status to name.
+  """
+  def _said(self, *codes):
+    settings.STATUS_ONLY_HINT_GIVEN = False
+    said = io.StringIO()
+    real = settings.print_data_to_stdout
+    settings.print_data_to_stdout = lambda text: said.write(str(text))
+    try:
+      for code_true, code_false in codes:
+        checks.calibrate_boolean_oracle("<p>same</p>", None, code_true, code_false)
+    finally:
+      settings.print_data_to_stdout = real
+    return said.getvalue()
+
+  def test_the_status_to_name_is_said_once(self):
+    said = self._said((200, 500), (200, 500))
+    self.assertEqual(1, said.count("--code=200"))
+
+  def test_nothing_is_said_for_the_same_status_or_a_blocked_one(self):
+    self.assertEqual("", self._said((200, 200), (200, None), (200, 403), (429, 200)))
+
+class ABooleanFindingIsAskedAgainBeforeItIsReported(_SettingsSnapshot):
+  """
+  A target refusing at random taught the oracle its refusal page as one of the answers, and the
+  boolean finding made on it was reported and read from - wrong output, silently.
+  """
+  OPTIONS = ("string", "not_string", "regexp", "code")
+
+  def setUp(self):
+    _SettingsSnapshot.setUp(self)
+    menu.options.string = menu.options.not_string = menu.options.regexp = menu.options.code = None
+    settings.CHECKING_PARAMETER, settings.LOAD_SESSION = "GET parameter 'addr'", False
+    settings.CONFIRMED_BOUNDARY = {settings.CHECKING_PARAMETER: ("", "", ";", " ")}
+    settings.CONFIRMED_INJECTION_POINTS = [(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, "type", "addr", "", "GET", 1, None)]
+    settings.BOOLEAN_BASED_STATE = True
+
+  def _checked(self, answers):
+    from src.core.techniques.boolean_based import bb_injector
+    from src.utils import session_handler
+    asked = []
+    real = (bb_injector.answer, checks.restore_oracle, session_handler.discard_injection_points, settings.print_data_to_stdout)
+    def answer(payload, *args):
+      asked.append(payload)
+      return answers(len(asked)), "addr"
+    bb_injector.answer, checks.restore_oracle = answer, lambda key: None
+    session_handler.discard_injection_points = lambda *args: None
+    settings.print_data_to_stdout = lambda text: None
+    try:
+      checks.final_false_positive_check("http://t/", "GET", "addr", 1, 0)
+    finally:
+      bb_injector.answer, checks.restore_oracle, session_handler.discard_injection_points, settings.print_data_to_stdout = real
+    return len(asked), len(settings.CONFIRMED_INJECTION_POINTS)
+
+  def test_a_finding_that_answers_every_fresh_pair_stands(self):
+    # Odd questions are the true ones of each pair, even ones the false.
+    self.assertEqual((2 * settings.BOOLEAN_RECHECK_PAIRS, 1), self._checked(lambda n: n % 2 == 1))
+
+  def test_a_finding_that_misses_one_is_taken_back(self):
+    settings.BOOLEAN_JITTER_SEEN = False
+    # The second pair's false question answered true, as a refusal page taught as "true" would.
+    self.assertEqual((4, 0), self._checked(lambda n: (n % 2 == 1) != (n == 4)))
+    # And what is read through any other finding is confirmed byte by byte from then on.
+    self.assertTrue(settings.BOOLEAN_JITTER_SEEN)
+
+  def test_a_finding_read_through_a_named_oracle_is_not_asked_again(self):
+    menu.options.string = "up"
+    self.assertEqual((0, 1), self._checked(lambda n: False))
+
+class ABacktickRetryIsTheParametersOwn(_SettingsSnapshot):
+  """
+  The retry through backticks, taken on one parameter whose probes came back empty, stayed in force
+  for every parameter after it - one that answered '$( )' at once was then never asked it.
+  """
+  def _next_parameter(self, named=""):
+    from src.core.controller import controller
+    settings.USER_APPLIED_TAMPER = named
+    settings.CMD_SUB_PREFIX = settings.CMD_SUB_SUFFIX = settings.BACKTICK_SUBSTITUTION
+    controller.reset_parameter_state()
+    return settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX
+
+  def test_the_next_parameter_starts_from_the_usual_substitution(self):
+    self.assertEqual(settings.NESTING_SUBSTITUTION, self._next_parameter())
+
+  def test_backticks_named_by_the_user_are_kept_throughout(self):
+    self.assertEqual((settings.BACKTICK_SUBSTITUTION,) * 2, self._next_parameter("space2ifs,backticks"))
+
+class ACharacterReadThroughAnInconsistentTargetIsConfirmed(_SettingsSnapshot):
+  """
+  A target answering inconsistently - a page that is neither answer, a refusal taken for one of them -
+  had its wrong bytes printed as the output, silently. Once that is seen, every byte found is asked
+  for again by name, by a vote of three, and one that does not hold is read again.
+  """
+  class Channel(object):
+    separator = ";"
+    def __init__(self, answers):
+      self.answers, self.asked = answers, []
+    def ask(self, payload):
+      self.asked.append(payload)
+      return self.answers(payload, len(self.asked))
+
+  def setUp(self):
+    _SettingsSnapshot.setUp(self)
+    settings.BOOLEAN_JITTER_SEEN = settings.BOOLEAN_REVALIDATION_SAID = False
+    settings.THREADS, settings.VERBOSITY_LEVEL = 1, 0
+    from src.core.techniques.boolean_based import bb_handler
+    self.handler = bb_handler
+    self._real = (bb_handler._byte_at, bb_handler.output_length, settings.print_data_to_stdout)
+    settings.print_data_to_stdout = lambda text: None
+
+  def tearDown(self):
+    self.handler._byte_at, self.handler.output_length, settings.print_data_to_stdout = self._real
+    _SettingsSnapshot.tearDown(self)
+
+  def _retrieve(self, bytes_found, validation, anomaly=False):
+    found = iter(bytes_found)
+    def byte_at(channel, cmd, position, payloads=None, seen=None):
+      self.handler._anomaly.seen = anomaly
+      return next(found)
+    self.handler._byte_at = byte_at
+    self.handler.output_length = lambda channel, cmd, **kwargs: 1
+    channel = self.Channel(lambda payload, n: validation(n))
+    return self.handler.retrieve(channel, "hostname"), len(channel.asked)
+
+  def test_a_clean_target_asks_nothing_more(self):
+    self.assertEqual(("a", 0), self._retrieve([ord("a")], lambda n: False))
+
+  def test_a_byte_found_after_a_page_that_was_neither_answer_is_asked_again(self):
+    self.assertEqual(("a", 1), self._retrieve([ord("a")], lambda n: False, anomaly=True))
+
+  def test_one_that_does_not_hold_is_read_again(self):
+    # The first byte found does not hold (the not-equal question answered yes); the one read after it does, by two votes of three.
+    output, asked = self._retrieve([ord("x"), ord("a")], lambda n: n == 1 or n == 3, anomaly=True)
+    self.assertEqual(("a", 4), (output, asked))
+    self.assertTrue(settings.BOOLEAN_JITTER_SEEN)
+
+  def test_a_byte_that_never_holds_is_marked_rather_than_printed(self):
+    output, asked = self._retrieve([ord("x")] * 100, lambda n: True, anomaly=True)
+    self.assertEqual(settings.UNRESOLVED_CHAR, output)
+    self.assertTrue(settings.INCOMPLETE_OUTPUT)
+
+  def test_a_page_that_is_neither_answer_is_noted(self):
+    channel = self.Channel(lambda payload, n: None if n == 1 else True)
+    self.handler._anomaly.seen = False
+    self.assertTrue(self.handler._ask(channel, "q"))
+    self.assertTrue(self.handler._anomaly.seen and settings.BOOLEAN_JITTER_SEEN)

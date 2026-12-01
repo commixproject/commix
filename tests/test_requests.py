@@ -875,3 +875,28 @@ class ACookieTheServerSetsIsKeptCurrent(unittest.TestCase):
     request = self._redirected("http://other.example/home", "sid=NEWSESSION; Path=/")
     self.assertIsNone(request.get_header(settings.COOKIE))
     self.assertEqual("user=1", menu.options.cookie)
+
+class TheProtectionCheckReadsAPageWithoutTheMarker(unittest.TestCase):
+  """
+  The page the protection check compares its probe against was fetched with the marker still in the
+  request, and the probe without it: a marker that changes what the target answers made a plain
+  small page read as a WAF answering in-band, and evasion scripts were loaded for nothing.
+  """
+  def setUp(self):
+    self._state = (settings.USER_DEFINED_POST_DATA, settings.CUSTOM_INJECTION_MARKER)
+    settings.CUSTOM_INJECTION_MARKER = False
+
+  def tearDown(self):
+    settings.USER_DEFINED_POST_DATA, settings.CUSTOM_INJECTION_MARKER = self._state
+
+  def test_the_baseline_request_carries_no_marker(self):
+    from src.core import main
+    settings.USER_DEFINED_POST_DATA = "addr=127.0.0.1*&b=" + settings.INJECT_TAG
+    request = main.build_request("http://t/x.php?a=1*&c=2" + settings.INJECT_TAG, "POST", unmarked=True)
+    self.assertEqual(("http://t/x.php?a=1&c=2", b"addr=127.0.0.1&b="), (request.get_full_url(), request.data))
+
+  def test_the_request_the_run_tests_keeps_it(self):
+    from src.core import main
+    settings.USER_DEFINED_POST_DATA = "addr=127.0.0.1*"
+    request = main.build_request("http://t/x.php?a=1*", "POST")
+    self.assertEqual(("http://t/x.php?a=1*", b"addr=127.0.0.1*"), (request.get_full_url(), request.data))

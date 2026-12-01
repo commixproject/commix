@@ -203,9 +203,12 @@ A request built the way the run's own requests are, body and all - used for the 
 target, for the redirect probe, where a request carrying nothing is not evidence of where the
 target sends the one that will be tested, and for the one the evasion is answered with.
 """
-def build_request(url, http_request_method):
+def build_request(url, http_request_method, unmarked=False):
+  if unmarked:
+    url = checks.remove_tags(url)
   if settings.USER_DEFINED_POST_DATA:
-    request = _urllib.request.Request(url, settings.USER_DEFINED_POST_DATA.encode(), method=http_request_method)
+    data = checks.remove_tags(settings.USER_DEFINED_POST_DATA) if unmarked else settings.USER_DEFINED_POST_DATA
+    request = _urllib.request.Request(url, data.encode(), method=http_request_method)
   else:
     request = _urllib.request.Request(url, method=http_request_method)
   headers.do_check(request)
@@ -267,7 +270,10 @@ def init_request(url, http_request_method):
     opener = _urllib.request.build_opener(*probe_handlers)
     # Install globally so later bare urlopen() calls respect it too.
     _urllib.request.install_opener(opener)
-    probe_request = build_request(url, http_request_method)
+    # Sent the way the protection check's own probe is, with the markers taken out: a marker is not
+    # part of the value, and left in it changes what the target answers - which the check then reads
+    # as a protection answering in place of the page.
+    probe_request = build_request(url, http_request_method, unmarked=True)
     if menu.options.proxy and not menu.options.tor and not menu.options.ignore_proxy:
       proxy.apply_to_request(probe_request)
     response = opener.open(probe_request, timeout=settings.TIMEOUT)
@@ -277,7 +283,7 @@ def init_request(url, http_request_method):
     # available to whatever reads this response next.
     requests.capture_original_page(response)
     settings.WAF_CHECK_BASELINE = settings.ORIGINAL_PAGE
-    if response.geturl() != url:
+    if response.geturl() != checks.remove_tags(url):
       redirect_url = response.geturl()
 
   except _urllib.error.HTTPError as e:

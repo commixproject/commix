@@ -130,7 +130,9 @@ def is_url_content_stable(url, response=None, fetch_time=None, http_request_meth
       warn_msg = "Target URL content is not stable (i.e. content differs). Page comparison is based "
       warn_msg += "on a sequence matcher, with the parts that move on their own left out. If no "
       warn_msg += "dynamic nor injectable parameter is detected, or in case of junk results, give "
-      warn_msg += "it a go with the switch '--text-only'."
+      warn_msg += "it a go with the switch '--text-only', name what a true answer shows with '--string', "
+      warn_msg += "or, where the target answers with a page of its own at random, have that page asked "
+      warn_msg += "again with '--retry-on'."
       settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
       if not settings.UNSTABLE_PROMPTED:
         settings.UNSTABLE_PROMPTED = True
