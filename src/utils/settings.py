@@ -508,7 +508,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "374"
+REVISION = "375"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -2709,6 +2709,8 @@ FAILED_HISTORY_FILE = None
 
 # How much of git's own complaint is repeated when an update fails.
 MAX_UPDATE_REASON_LENGTH = 200
+# How many of the files that stop an update are named.
+MAX_UPDATE_LISTED_FILES = 5
 
 # How many answers the concurrency probe times on each side, and the total below which it cannot say.
 CONCURRENCY_PROBE_REQUESTS = 16

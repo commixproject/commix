@@ -973,8 +973,8 @@ def run():
         from src.core.parse import openapi
         openapi.openapi_parser()
 
-      # Check if ".git" exists and check for updated version!
-      if os.path.isdir("./.git") and settings.CHECK_FOR_UPDATES_ON_START:
+      # Say whether a newer version exists; applying it is left to '--update'.
+      if settings.CHECK_FOR_UPDATES_ON_START:
         update.check_for_update()
 
       # Check if option is "--url" for single url test.
