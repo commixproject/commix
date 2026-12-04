@@ -148,16 +148,22 @@ and 'adjust_parameter'/'adjust_header' would leave it untouched anyway, so there
 a fresh token to be fetched for.
 """
 def _carries_token(request):
-  name = re.escape(settings.CSRF_TOKEN)
+  # Already escaped where it was settled, or the expression the user gave.
+  name = settings.CSRF_TOKEN
   parts = request.full_url.split("?", 1)
   if len(parts) == 2 and re.search(r"(?i)\b" + name + r"\s*=", parts[1]):
     return True
-  if request.data and re.search(r"(?i)\b" + name + r"\s*=", request.data.decode(settings.DEFAULT_CODEC, errors="replace")):
+  # A JSON body names it as a quoted key, the way 'adjust_parameter' writes it back.
+  if request.data and re.search(r"(?i)\b(?:" + name + r")\s*=|[\"'](?:" + name + r")[\"']\s*:", request.data.decode(settings.DEFAULT_CODEC, errors="replace")):
     return True
   if menu.options.cookie and re.search(r"(?i)(?:\A|;\s*)[^=;\s]*" + name + r"[^=;\s]*=", menu.options.cookie):
     return True
   for header_name in list(request.headers) + list(request.unredirected_hdrs):
-    if header_name.lower() == settings.CSRF_TOKEN.lower():
+    if re.match(r"(?i)(?:" + name + r")\Z", header_name):
+      return True
+  # A header of the user's own is written onto the request only after the token is applied.
+  for raw in (menu.options.header, menu.options.headers, settings.RAW_HTTP_HEADERS):
+    if raw and re.search(r"(?i)(?:\A|[\r\n]|\\n)\s*(?:" + name + r")\s*:", raw):
       return True
   return False
 

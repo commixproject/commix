@@ -86,7 +86,8 @@ def resolve_marker_component(default_value, marker_char):
   # Asked of the component being resolved rather than of the one that comes before it: a marker at
   # the very start of a value leaves nothing in front of it, and the text behind it is the suffix
   # all the same - read off the part in front, that text was dropped from the suffix entirely.
-  if settings.CUSTOM_INJECTION_MARKER and len(marker_char) != 0:
+  # Nothing in front of a marker is nothing in front of the payload, rather than the whole value.
+  if settings.CUSTOM_INJECTION_MARKER:
     return marker_char
   if (settings.LOAD_SESSION and not any((settings.COOKIE_INJECTION, settings.USER_AGENT_INJECTION,
                                          settings.REFERER_INJECTION, settings.HOST_INJECTION,
@@ -897,6 +898,24 @@ def handle_multiple_post_parameters(parameter, multi_parameters, http_request_me
   return parameter
 
 """
+The attribute values of an XML body, each a candidate of its own; a namespace declaration is not a value.
+"""
+def xml_attribute_candidates(body):
+  candidates = []
+  for element in re.finditer(r"<([^\s/>!?]+)([^>]*)>", body):
+    for attribute in re.finditer(r"\s([\w:.\-]+)\s*=\s*(\"[^\"]*\"|'[^']*')", element.group(2)):
+      name, value = attribute.group(1), attribute.group(2)[1:-1]
+      if name.lower() == "xmlns" or name.lower().startswith("xmlns:"):
+        continue
+      pair = name + "=" + value
+      if (menu.options.skip_empty and not value) or checks.ignore_anticsrf_parameter(pair) or \
+         checks.ignore_stateful_parameter(pair) or checks.ignore_randomized_parameter(pair):
+        continue
+      end = element.start(2) + attribute.end(2) - 1
+      candidates.append(body[:end] + settings.INJECT_TAG + body[end:])
+  return candidates
+
+"""
 Check if the 'INJECT_HERE' tag, is specified on POST Requests.
 """
 def do_POST_check(parameter, http_request_method):
@@ -927,15 +946,23 @@ def do_POST_check(parameter, http_request_method):
     return candidates
 
   multi_parameters, parameter = split_post_parameters(parameter)
+  # The body the element candidates are built on, read before any of them is tagged.
+  untagged = settings.POST_DATA_PARAM_DELIMITER.join(multi_parameters).replace(settings.RANDOM_TAG, "")
 
   single = []
   single.append(parameter)
   parameter = ''.join(checks.check_similarities(single))
   # Check if single parameter is supplied.
   if len(multi_parameters) == 1:
-    return handle_single_post_parameter(parameter, multi_parameters, http_request_method)
+    found = handle_single_post_parameter(parameter, multi_parameters, http_request_method)
   else:
-    return handle_multiple_post_parameters(parameter, multi_parameters, http_request_method)
+    found = handle_multiple_post_parameters(parameter, multi_parameters, http_request_method)
+  # An attribute value is tested after the elements, named 'element@attribute'.
+  if settings.IS_XML and not settings.CUSTOM_INJECTION_MARKER and settings.INJECT_TAG not in untagged:
+    attributes = xml_attribute_candidates(untagged)
+    if attributes:
+      found = ([found] if isinstance(found, str) else list(found)) + attributes
+  return found
 
 """
 Define the vulnerable POST parameter.
@@ -1005,6 +1032,12 @@ def vuln_POST_param(parameter, url):
 
   # XML data format.
   elif settings.IS_XML:
+    # A tag inside a start tag is an attribute's value, named by its element and attribute.
+    attribute = re.search(r"<([^\s/>!?]+)[^<>]*\s([\w:.\-]+)\s*=\s*[\"']([^\"'<>]*)\Z", parameter.split(settings.INJECT_TAG)[0])
+    if attribute and settings.INJECT_TAG in parameter:
+      vuln_parameter = attribute.group(1) + "@" + attribute.group(2)
+      settings.TESTABLE_VALUE = attribute.group(3)
+      return vuln_parameter
     # Shield leaf elements before splitting into lines below.
     shielded_parameter, _shielded = shield_xml_leaves(parameter)
     # Split on element boundaries, but not inside "...]]></tag>".

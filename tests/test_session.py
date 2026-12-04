@@ -50,6 +50,8 @@ class SessionFixture(unittest.TestCase):
     menu.options.flush_session = False
 
   def tearDown(self):
+    # What a replayed finding set is put back, as the run does after each parameter.
+    checks.put_back_replayed_state()
     (settings.SESSION_FILE, settings.TESTABLE_VALUE, settings.TESTABLE_VALUE_OPTIMIZED,
      menu.options.data, menu.options.prefix, menu.options.ignore_session,
      menu.options.flush_session, settings.REPLAY_NOTICES_SAID) = self._state
@@ -424,6 +426,12 @@ class ADiscardedFindingIsNotResumed(SessionFixture):
     session_handler.discard_injection_points(self.URL, "GET", [self._point(settings.INJECTION_TECHNIQUE.TIME_BASED)])
     self.assertEqual([settings.INJECTION_TECHNIQUE.RESULTS_BASED], self._techniques())
 
+  def test_a_run_that_ignores_the_session_still_takes_back_what_it_wrote(self):
+    menu.options.ignore_session = True
+    self._store(settings.INJECTION_TECHNIQUE.TIME_BASED)
+    session_handler.discard_injection_points(self.URL, "GET", [self._point(settings.INJECTION_TECHNIQUE.TIME_BASED)])
+    self.assertEqual([], self._techniques())
+
   def test_another_parameter_and_another_method_are_left_alone(self):
     self._store(settings.INJECTION_TECHNIQUE.TIME_BASED, "addr")
     self._store(settings.INJECTION_TECHNIQUE.TIME_BASED, "other")
@@ -484,6 +492,35 @@ class AStoredCookieThatIsPutBackIsSaid(SessionFixture):
     session_handler.apply_stored_technique(self.row)
     session_handler.apply_stored_technique(self.row)
     self.assertEqual(1, len([_ for _ in self.said if "from stored session" in _]))
+
+  def test_the_next_parameter_is_given_back_the_cookie_the_run_was_given(self):
+    settings.USER_APPLIED_COOKIE = None
+    tech, menu.options.tech = menu.options.tech, ""
+    try:
+      session_handler.check_stored_injection_points(self.URL, "addr", "GET")
+      self.assertEqual(self.LONG, menu.options.cookie)
+      session_handler.apply_stored_technique(self.row)
+      checks.put_back_replayed_state()
+    finally:
+      menu.options.tech = tech
+    self.assertIsNone(menu.options.cookie)
+
+  def test_a_cookie_marked_for_injection_is_taken_back_with_its_switch(self):
+    settings.USER_APPLIED_COOKIE = None
+    menu.options.cookie = "id=1" + settings.INJECT_TAG
+    session_handler.import_injection_points(
+      self.URL, settings.INJECTION_TECHNIQUE.RESULTS_BASED, settings.INJECTION_TYPE.RESULTS_BASED_CI,
+      "", ";", True, "addr", "", "", "TAG", False, "127.0.0.1;echo TAG;", "GET", 0, 0, 0, 0, "1")
+    menu.options.cookie = None
+    tech, menu.options.tech = menu.options.tech, ""
+    injection, settings.COOKIE_INJECTION = settings.COOKIE_INJECTION, None
+    try:
+      session_handler.check_stored_injection_points(self.URL, "addr", "GET")
+      self.assertTrue(settings.COOKIE_INJECTION)
+      checks.put_back_replayed_state()
+      self.assertEqual((None, None), (menu.options.cookie, settings.COOKIE_INJECTION))
+    finally:
+      menu.options.tech, settings.COOKIE_INJECTION = tech, injection
 
 class AFindingIsReplayedWithTheValueAsItWasMade(SessionFixture):
   """

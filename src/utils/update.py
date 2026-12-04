@@ -273,7 +273,8 @@ def updater():
 Check for new version of commix: said, never applied - applying is what '--update' is asked for.
 """
 def check_for_update():
-  if not os.path.exists(os.path.join(_install_path(), ".git")):
+  # Asked before the run reads '--offline' into its own settings, so the option itself is read here.
+  if menu.options.offline or not os.path.exists(os.path.join(_install_path(), ".git")):
     return
   latest = _latest_version()
   if latest and _comparable(settings.VERSION_NUM) < _comparable(latest[0]):

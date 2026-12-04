@@ -1339,6 +1339,12 @@ class EmptyTestableValue(unittest.TestCase):
     spliced = checks.process_injectable_value("127.0.0.1;echo Hello", carrier)
     self.assertEqual("addr=127.0.0.1;echo Hello", spliced)
 
+  def test_a_value_that_is_part_of_the_tag_still_carries_the_payload(self):
+    for value in ("N", "E", "T", "HERE", "_"):
+      settings.TESTABLE_VALUE = value
+      carrier = "a=" + value + settings.INJECT_TAG + "&b=2"
+      self.assertEqual("a=" + value + ";echo Hello&b=2", checks.process_injectable_value(value + ";echo Hello", carrier), value)
+
 class TheOutOfBandTechniqueIsAskedForOnItsOwn(unittest.TestCase):
   """
   Out-of-band is reached by '--oob' rather than by a letter of '--technique', and the letter it is
@@ -2080,10 +2086,17 @@ class AnEntityLikeRunIsNotScannedWithoutEnd(unittest.TestCase):
 
 class AListOfParametersIsReadWithoutTheSpacesAroundIt(unittest.TestCase):
   def setUp(self):
-    self._state = (menu.options.test_parameter, menu.options.skip_parameter, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST)
+    self._state = (menu.options.test_parameter, menu.options.skip_parameter, menu.options.param_exclude, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST)
 
   def tearDown(self):
-    (menu.options.test_parameter, menu.options.skip_parameter, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST) = self._state
+    (menu.options.test_parameter, menu.options.skip_parameter, menu.options.param_exclude, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST) = self._state
+
+  def test_a_name_excluded_after_a_comma_and_a_space_is_excluded(self):
+    import re
+    menu.options.test_parameter, menu.options.skip_parameter, menu.options.param_exclude = None, None, "id, name"
+    checks.check_provided_parameters()
+    pattern = re.compile(menu.options.param_exclude)
+    self.assertEqual([True, True, False], [bool(pattern.search(_)) for _ in ("id", "name", "session_id")])
 
   def test_a_name_after_a_comma_and_a_space_is_still_named(self):
     menu.options.test_parameter, menu.options.skip_parameter = "id, name ,  ses", "a, b,"
@@ -3072,3 +3085,139 @@ class ACharacterReadThroughAnInconsistentTargetIsConfirmed(_SettingsSnapshot):
     self.handler._anomaly.seen = False
     self.assertTrue(self.handler._ask(channel, "q"))
     self.assertTrue(self.handler._anomaly.seen and settings.BOOLEAN_JITTER_SEEN)
+
+class AFileReadBackThroughThePageIsNotConfirmedOnAnEcho(unittest.TestCase):
+  """
+  The tempfile technique can confirm a boundary through the page instead of a delay. A page that
+  only echoes the value answered that oracle by the text of the question it repeated, and an
+  echo-only sink was reported injectable - the boolean technique already asks again with other
+  digits, which tells the two apart.
+  """
+  def setUp(self):
+    from src.core.techniques.tempfile_based import tfb_handler
+    from src.core.techniques.boolean_based import bb_injector
+    self.tfb, self.bb = tfb_handler, bb_injector
+    self._saved = (tfb_handler._oracle_shapes, tfb_handler._oracle_payloads, bb_injector.page_of, bb_injector.answer,
+                   checks.calibrate_boolean_oracle, checks.boolean_oracle, settings.BOOLEAN_PRINTED_STATE)
+    class _Payloads(object):
+      def oracle_decision(self, separator, tag, length, output_file, holds=True):
+        return (tag, holds)
+    tfb_handler._oracle_shapes = lambda: (True,)
+    tfb_handler._oracle_payloads = lambda: _Payloads()
+    bb_injector.page_of = lambda payload, prefix, suffix, *args: ("T" if payload[1] else "F", 200, "p", prefix, suffix, payload)
+    checks.calibrate_boolean_oracle = lambda *args: True
+    checks.boolean_oracle = lambda page, code=None: page == "T"
+
+  def tearDown(self):
+    (self.tfb._oracle_shapes, self.tfb._oracle_payloads, self.bb.page_of, self.bb.answer,
+     checks.calibrate_boolean_oracle, checks.boolean_oracle, settings.BOOLEAN_PRINTED_STATE) = self._saved
+
+  def _channel(self, echoes):
+    # An echo answers by the text it is sent: right for the tag it was taught on, the other way for any other.
+    self.bb.answer = lambda payload, prefix, suffix, *args: ((payload[1] if (payload[0] == "TAGX" or not echoes) else not payload[1]), "p")
+    return self.tfb._calibrate_file_oracle(";", "", "", " ", "GET", "http://t/", "p", "/tmp/f", "TAGX")[0]
+
+  def test_an_echo_is_not_a_channel(self):
+    self.assertIsNone(self._channel(echoes=True))
+
+  def test_a_page_that_runs_the_command_still_is(self):
+    self.assertIsNotNone(self._channel(echoes=False))
+
+class OnlyAWholeRegexValueIsOfferedBoundaries(unittest.TestCase):
+  """
+  A value is read as a regular expression only when the whole of it is written '/body/modifiers', and
+  only a code injection test asks about one, with 'no' as the answer under '--batch': a path such as
+  '/var/www/index.php' was rewritten with '/e' and the payload put halfway into it.
+  """
+  def setUp(self):
+    self._state = (menu.options.eval_sink, menu.options.batch, settings.EVAL_BASED_STATE, checks.common.read_input)
+    menu.options.eval_sink, menu.options.batch, settings.EVAL_BASED_STATE = "php", True, None
+    self.asked = []
+    self.answer = None
+    def _read_input(message, default=None, check_batch=True):
+      self.asked.append(message)
+      return self.answer or default
+    checks.common.read_input = _read_input
+
+  def tearDown(self):
+    menu.options.eval_sink, menu.options.batch, settings.EVAL_BASED_STATE, checks.common.read_input = self._state
+
+  def test_a_path_is_not_a_regular_expression(self):
+    for url in ("http://t/?file=/var/www/index.php&b=2", "http://t/?f=C:\\dir\\x", "http://t/?file=/a/b.php"):
+      self.assertEqual(url, checks.value_inside_boundaries(url, "GET"))
+    self.assertEqual([], self.asked)
+
+  def test_a_whole_regular_expression_is_offered_and_left_alone_by_default(self):
+    url = "http://t/?re=/abc/i&b=2"
+    self.assertEqual(url, checks.value_inside_boundaries(url, "GET"))
+    self.assertEqual(2, len(self.asked))
+
+  def test_accepted_it_is_tested_inside_the_boundaries(self):
+    self.answer = "Y"
+    self.assertEqual("http://t/?re=/abc" + settings.CUSTOM_INJECTION_MARKER_CHAR + "/ie&b=2",
+                     checks.value_inside_boundaries("http://t/?re=/abc/i&b=2", "GET"))
+
+  def test_a_command_injection_test_asks_nothing(self):
+    menu.options.eval_sink = None
+    url = "http://t/?re=/abc/i&b=2"
+    self.assertEqual(url, checks.value_inside_boundaries(url, "GET"))
+    self.assertEqual([], self.asked)
+
+
+class AnEscapedNewlineSplitsOnlyAHeaderList(unittest.TestCase):
+  """
+  A '--headers' list is lines joined by an escaped newline, de-duplicated and trimmed as such; a URL,
+  body or cookie that holds one keeps it, where the same treatment changed the value it is part of.
+  """
+  def setUp(self):
+    self._state = (settings.CUSTOM_INJECTION_MARKER, menu.options.test_parameter)
+    settings.CUSTOM_INJECTION_MARKER, menu.options.test_parameter = False, None
+
+  def tearDown(self):
+    settings.CUSTOM_INJECTION_MARKER, menu.options.test_parameter = self._state
+
+  def test_a_body_keeps_its_value(self):
+    body = '{"a":"1","t":"a\\nb\\nb\\n"}'
+    self.assertEqual(body, checks.process_custom_injection_data(body))
+
+  def test_a_url_keeps_its_last_escape(self):
+    url = "http://t/?a=1\\n"
+    self.assertEqual(url, checks.process_custom_injection_data(url))
+
+  def test_a_header_list_is_still_de_duplicated(self):
+    self.assertEqual("A: 1\\nB: 2", checks.process_custom_injection_data("A: 1\\nA: 1\\nB: 2\\n", header_list=True))
+
+class ACookiePayloadIsEncodedWhereTheTargetDecodesIt(unittest.TestCase):
+  """
+  An ASP.NET target reads its cookies without URL-decoding them, so an encoded payload reaches its
+  shell as '%3B' and the like. Asked once, the default being not to encode on an '.aspx' target.
+  """
+  PAYLOAD = ";echo a b"
+
+  def setUp(self):
+    self._state = (settings.COOKIE_URL_ENCODE, settings.ANSWERS, menu.options.url, menu.options.batch, menu.options.skip_urlencode, menu.options.tamper)
+    self._printed = []
+    self._print = settings.print_data_to_stdout
+    settings.print_data_to_stdout = lambda text: self._printed.append(str(text))
+    settings.COOKIE_URL_ENCODE, settings.ANSWERS = None, None
+    menu.options.batch, menu.options.skip_urlencode, menu.options.tamper = True, False, None
+
+  def tearDown(self):
+    settings.print_data_to_stdout = self._print
+    (settings.COOKIE_URL_ENCODE, settings.ANSWERS, menu.options.url, menu.options.batch, menu.options.skip_urlencode, menu.options.tamper) = self._state
+
+  def _sent(self, url):
+    menu.options.url = url
+    return [checks.encode_cookie_payload(self.PAYLOAD) for _ in range(2)]
+
+  def test_an_aspx_target_takes_it_as_written(self):
+    self.assertEqual([self.PAYLOAD] * 2, self._sent("http://t/page.aspx?a=1"))
+    self.assertEqual(1, sum("in the cookie URL-encoded" in _ for _ in self._printed))
+
+  def test_any_other_target_takes_it_encoded(self):
+    self.assertEqual([checks.encode_payload(self.PAYLOAD)] * 2, self._sent("http://t/page.php"))
+    self.assertNotEqual(self.PAYLOAD, checks.encode_payload(self.PAYLOAD))
+
+  def test_an_answer_overrides_the_default(self):
+    settings.ANSWERS = "in the cookie URL-encoded=Y"
+    self.assertEqual([checks.encode_payload(self.PAYLOAD)] * 2, self._sent("http://t/page.aspx"))

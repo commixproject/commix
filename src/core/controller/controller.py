@@ -214,9 +214,7 @@ def heuristic_request(url, http_request_method, check_parameter, payload, whites
   tmp_url = url
   payload, prefix = parameters.prefixes(payload, prefix="")
   payload, suffix = parameters.suffixes(payload, suffix="")
-  payload = checks.tamper_outside_single_quotes(payload, lambda part: part.replace(settings.SINGLE_WHITESPACE, whitespace))
-  if settings.IS_JSON:
-    payload = _urllib.parse.unquote(payload)
+  payload = checks.tamper_outside_single_quotes(payload, lambda part: part.replace(settings.SINGLE_WHITESPACE, settings.whitespace_as_written(whitespace)))
   payload = checks.perform_payload_modification(payload)
   # Written back the way the parameter's own value arrived, as every later request is.
   payload = checks.apply_value_encoding(payload)
@@ -224,16 +222,17 @@ def heuristic_request(url, http_request_method, check_parameter, payload, whites
     settings.print_data_to_stdout(settings.print_payload(payload))
   if menu.options.cookie and settings.INJECT_TAG in menu.options.cookie:
     payload = checks.payload_fixation(payload)
-    # Percent-encode cookie values to safely handle delimiters and special characters.
-    encoded_payload = checks.encode_payload(payload)
+    # Percent-encode cookie values to safely handle delimiters and special characters, where the target decodes them.
+    encoded_payload = checks.encode_cookie_payload(payload)
     cookie = checks.process_injectable_value(encoded_payload, menu.options.cookie).encode(settings.DEFAULT_CODEC)
   else:
     cookie = checks.remove_tags(menu.options.cookie).encode(settings.DEFAULT_CODEC)
 
   if not settings.IGNORE_USER_DEFINED_POST_DATA and menu.options.data and settings.INJECT_TAG in menu.options.data:
     # A structured body escapes for itself; a form-encoded one needs the payload encoded for it.
+    # Escaped for the JSON string it goes into, as the techniques' own requests are.
     if settings.IS_JSON:
-      body_payload = payload
+      body_payload = checks.escape_json_value(payload)
     elif settings.IS_GRAPHQL:
       body_payload = checks.graphql_escape_payload(payload)
     elif settings.IS_XML:
@@ -1247,8 +1246,21 @@ def injection_process(url, check_parameter, http_request_method, filename, times
         info_msg = "Performing heuristic (basic) test on the " + settings.CHECKING_PARAMETER + "."
         settings.print_data_to_stdout(settings.print_info_msg(info_msg))
 
+        # One stage at a time: on Ctrl-C, 'continue' runs the interrupted stage again and 'skip' skips that stage alone.
+        def _heuristic_stage(stage, url):
+          while True:
+            try:
+              return stage(url, http_request_method, check_parameter, place), False
+            except KeyboardInterrupt:
+              try:
+                checks.handle_detection_interrupt(filename, url)
+              except settings.RetryTechniqueException:
+                continue
+              except settings.SkipTechniqueException:
+                return url, True
+
         try:
-          url = command_injection_heuristic_basic(url, http_request_method, check_parameter, place)
+          url, heuristic_interrupted = _heuristic_stage(command_injection_heuristic_basic, url)
 
           # Asked for out-of-band, so probe the channel either way: whether the target can reach it
           # at all, and over which client, is a separate question from whether it is injectable.
@@ -1260,7 +1272,8 @@ def injection_process(url, check_parameter, http_request_method, filename, times
           # is what offers it.
           if not settings.IDENTIFIED_COMMAND_INJECTION:
             # Check for identified warnings
-            url = code_injections_heuristic_basic(url, http_request_method, check_parameter, place)
+            url, skipped = _heuristic_stage(code_injections_heuristic_basic, url)
+            heuristic_interrupted = heuristic_interrupted or skipped
         except KeyboardInterrupt:
           try:
             checks.handle_detection_interrupt(filename, url)
@@ -1270,6 +1283,9 @@ def injection_process(url, check_parameter, http_request_method, filename, times
           except settings.EndDetectionPhaseException:
             settings.END_DETECTION = True
             break
+        except settings.EndDetectionPhaseException:
+          settings.END_DETECTION = True
+          break
 
         # Asked last and only where nothing else could answer, "no" still being a fair answer.
         settle_unknown_os(os_targets)
@@ -1517,7 +1533,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
       # firing twice, or where it was asked for by name.
       if not end_detection and checks.injection_techniques_status() is False and \
             _may_adopt_tamper() and "space2ifs" not in settings.MULTI_ENCODED_PAYLOAD and \
-            _accepts_whitespace_retry():
+            not checks.tamper_dep_eval_incompatible("space2ifs") and _accepts_whitespace_retry():
         settings.AUTO_TAMPER.append("space2ifs")
         checks.tamper_scripts(stored_tamper_scripts=False)
         _reset_web_root_detection()
@@ -1633,8 +1649,8 @@ def injection_process(url, check_parameter, http_request_method, filename, times
             checks.resumed_injection_points_summary(rows)
           checks.suggest_os_shell()
           checks.quit(filename, url, hard_exit=False)
-        elif settings.CONFIRMED_INJECTION_POINTS and not settings.ASKED_KEEP_TESTING:
-          settings.ASKED_KEEP_TESTING = True
+        # Asked after each pass that found something new, not once per target.
+        elif len(settings.CONFIRMED_INJECTION_POINTS) > confirmed_before:
           if checks.prompt_keep_testing(url):
             checks.quit(filename, url, hard_exit=False)
 
@@ -1822,6 +1838,7 @@ def do_injection(found, data_type, url, http_request_method, filename, timesec):
 
   check_parameters = []
   param_mapping = {}
+  occurrences = {}
 
   # Filter and validate parameters to prepare for injection tests
   for param in found:
@@ -1835,6 +1852,7 @@ def do_injection(found, data_type, url, http_request_method, filename, timesec):
       continue
     check_parameters.append(check_param)
     param_mapping[check_param] = param
+    occurrences[check_param] = occurrences.get(check_param, 0) + 1
 
   # Prepare testable parameters
   filtered_testable_parameters()
@@ -1869,6 +1887,10 @@ def do_injection(found, data_type, url, http_request_method, filename, timesec):
       continue
 
     if check_param in custom_params or checks.is_parameter_testable(check_param):
+      # The same name given more than once is tested at its last occurrence only, as said once.
+      if occurrences.pop(check_param, 1) > 1:
+        warn_msg = "Parameter '" + check_param + "' appears more than once; only its last occurrence is tested."
+        settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
       try:
         injection_call(url, check_param)
       except settings.NextParameterException:
@@ -1899,6 +1921,15 @@ def post_request(url, http_request_method, filename, timesec):
   if any((settings.IS_JSON, settings.IS_XML, settings.IS_MULTIPART)):
     # Remove junk data
     found_parameter = [x for x in found_parameter if settings.INJECT_TAG in x]
+
+  # The form keeps its type under '--skip-urlencode', so its parser reads the payload as written.
+  if menu.options.skip_urlencode and not settings.SKIP_URLENCODE_WARNED and \
+     not any((settings.IS_JSON, settings.IS_XML, settings.IS_MULTIPART, settings.IS_GRAPHQL)) and \
+     headers.form_encoded_request(url, http_request_method):
+    settings.SKIP_URLENCODE_WARNED = True
+    warn_msg = "The POST data is sent as a URL-encoded form with the payloads in it unencoded ('--skip-urlencode'), "
+    warn_msg += "so the target's form parser reads any '&', '+' or '%' of a payload as its own."
+    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
 
   do_injection(found_parameter, settings.HTTPMETHOD.POST, url, http_request_method, filename, timesec)
 

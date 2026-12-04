@@ -95,3 +95,36 @@ if __name__ == '__main__':
   unittest.main()
 
 # eof
+
+class AHarEntryGivenAsFieldsKeepsItsBody(unittest.TestCase):
+  """
+  HAR allows a form's body as 'postData.params' with no 'text'; read as 'text' alone, the request
+  went out empty and the run ended on "No parameter(s) found".
+  """
+  def _entry(self, post_data):
+    import json
+    return json.dumps({"log": {"entries": [{"request": {"method": "POST", "url": "http://t/a.php", "headers": [], "postData": post_data}}]}})
+
+  def setUp(self):
+    self._out = settings.print_data_to_stdout
+    self.said = []
+    settings.print_data_to_stdout = self.said.append
+
+  def tearDown(self):
+    settings.print_data_to_stdout = self._out
+
+  def test_the_fields_are_encoded_back_into_a_body(self):
+    from src.core.parse import request
+    parsed = request._parse_har(self._entry({"mimeType": "application/x-www-form-urlencoded", "params": [{"name": "a", "value": "1 2"}, {"name": "b&c", "value": "x=y"}]}))
+    self.assertTrue(parsed[0].endswith("\n\na=1+2&b%26c=x%3Dy"))
+
+  def test_text_still_wins(self):
+    from src.core.parse import request
+    parsed = request._parse_har(self._entry({"text": "z=9", "params": [{"name": "a", "value": "1"}]}))
+    self.assertTrue(parsed[0].endswith("\n\nz=9"))
+
+  def test_a_multipart_body_given_as_fields_is_said_and_left_empty(self):
+    from src.core.parse import request
+    parsed = request._parse_har(self._entry({"mimeType": "multipart/form-data; boundary=B", "params": [{"name": "a", "value": "1"}]}))
+    self.assertTrue(parsed[0].endswith("\n\n"))
+    self.assertEqual(1, len(self.said))

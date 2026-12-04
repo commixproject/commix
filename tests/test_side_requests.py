@@ -83,12 +83,10 @@ class TheAnswerToADigestChallengeIsPartOfTheRequestItInterrupted(unittest.TestCa
     from src.core.requests import headers
     self.menu, self.headers = menu, headers
     self._options = (menu.options.auth_type, menu.options.auth_cred, menu.options.url)
-    self._realm = settings.DIGEST_AUTH_REALM
     stability.expect_challenge_answer(False)
 
   def tearDown(self):
     self.menu.options.auth_type, self.menu.options.auth_cred, self.menu.options.url = self._options
-    settings.DIGEST_AUTH_REALM = self._realm
     stability.expect_challenge_answer(False)
 
   def _answer(self, resend):
@@ -142,7 +140,6 @@ class TheAnswerToADigestChallengeIsPartOfTheRequestItInterrupted(unittest.TestCa
 
   def test_a_run_given_digest_credentials_answers_through_it(self):
     self.menu.options.auth_type, self.menu.options.auth_cred, self.menu.options.url = "digest", "tester:secret", self.URL
-    settings.DIGEST_AUTH_REALM = "r"
     self.assertTrue([_ for _ in self.headers.authentication_handlers() if isinstance(_, self.headers.DigestAuthHandler)])
 
 if __name__ == '__main__':

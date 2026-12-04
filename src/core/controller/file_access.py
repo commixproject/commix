@@ -13,6 +13,7 @@ the Free Software Foundation, either version 3 of the License, or
 For more see the file 'readme/COPYING' for copying permission.
 """
 
+import os
 from src.core.parse import cmdline as menu
 from src.utils import settings
 from src.utils import session_handler
@@ -52,7 +53,7 @@ def file_write(separator, maxlen, TAG, cmd, prefix, suffix, whitespace, timesec,
     elif technique == settings.INJECTION_TECHNIQUE.FILE_BASED:
       cmd = cmd + settings.SINGLE_WHITESPACE + settings.COMMENT
     shell = fire(cmd)
-  cmd = checks.check_file(dest_to_write)
+  cmd = checks.check_file_size(dest_to_write)
   if settings.TIME_RELATED_ATTACK:
     # Whether the file arrived is asked either way. Verbosity decides whether a blank line is
     # printed first, not whether the check runs - reported unverified, a write that succeeded was
@@ -67,7 +68,7 @@ def file_write(separator, maxlen, TAG, cmd, prefix, suffix, whitespace, timesec,
   if settings.TIME_RELATED_ATTACK:
     if settings.VERBOSITY_LEVEL == 0:
       settings.print_data_to_stdout(settings.SINGLE_WHITESPACE)
-  written = checks.file_write_status(shell, dest_to_write)
+  written = checks.file_write_status(shell, dest_to_write, os.path.getsize(file_to_write))
   # Done right away, not deferred to quit() - 'fire' reads live technique state that moves on as
   # the run keeps probing, so replaying it later is replaying it under the wrong technique.
   if written and menu.options.cleanup:

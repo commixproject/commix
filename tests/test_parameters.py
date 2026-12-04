@@ -19,6 +19,7 @@ string work, done before anything is sent - and getting it wrong moves the injec
 than failing outright, which is the kind of mistake a scan reports as 'not injectable'.
 """
 
+import re
 import unittest
 
 from src.core.requests import parameters
@@ -757,11 +758,38 @@ class APathMarkerIsAPlaceOfItsOwn(unittest.TestCase):
     menu.options.tamper, menu.options.skip_urlencode = "space2ifs", False
     path, query = "http://t/api/127.0.0.1" + settings.INJECT_TAG, "http://t/api?a=1" + settings.INJECT_TAG
     self.assertEqual("printf%20%25s%09x", checks.encode_payload("printf %s%09x", path))
-    # Where the server does not decode the payload itself, a tamper's own '%' is still left as written.
-    self.assertEqual("printf%20%s%09x", checks.encode_payload("printf %s%09x", query))
-    self.assertEqual("printf%20%s%09x", checks.encode_payload("printf %s%09x"))
+    self.assertEqual("printf%20%25s%09x", checks.encode_payload("printf %s%09x", query))
+    self.assertEqual("printf%20%25s%09x", checks.encode_payload("printf %s%09x"))
     menu.options.tamper = None
     self.assertEqual("printf%20%25s", checks.encode_payload("printf %s", query))
+
+class AStrayPerCentSignIsEscapedWhateverTheTampers(unittest.TestCase):
+  """
+  A '%' with no two hex digits behind it is a per-cent sign, not an escape, and a strict server
+  refuses it - so it goes as '%25' with a tamper script named as without one; no script writes it
+  as an escape of its own.
+  """
+  def setUp(self):
+    self._options = dict((name, getattr(menu.options, name)) for name in ("tamper", "skip_urlencode"))
+    menu.options.skip_urlencode = False
+
+  def tearDown(self):
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+
+  def test_a_per_cent_sign_a_tamper_wrote_is_escaped_in_the_query(self):
+    from src.core.controller import checks
+    query = "http://t/api?a=1" + settings.INJECT_TAG
+    for tamper in ("slash2env", "space2ifs", "dashlesstest,space2htab"):
+      menu.options.tamper = tamper
+      encoded = checks.encode_payload("${PATH%%u*} %d", query)
+      self.assertEqual([], re.findall(r"%(?![0-9a-fA-F]{2})", encoded), tamper)
+      self.assertEqual(3, encoded.count("%25"), tamper)
+
+  def test_an_escape_the_payload_wrote_is_left_as_it_is(self):
+    from src.core.controller import checks
+    menu.options.tamper = "space2ifs"
+    self.assertEqual("a%0ab%09c", checks.encode_payload("a%0ab%09c"))
 
 class AGraphQLArgumentIsItsOwnValue(unittest.TestCase):
   """
@@ -798,3 +826,71 @@ class AGraphQLArgumentIsItsOwnValue(unittest.TestCase):
 
   def test_a_plain_value_holding_a_quote_is_left_whole(self):
     self.assertEqual(['say "hi"'], self._values('{"msg":"say \\"hi\\""}'))
+
+class AMarkerAtTheStartOfAValue(unittest.TestCase):
+  """
+  '?a=*abc': nothing stands in front of the payload, and the text behind the marker is sent once -
+  it went out three times, glued in front as the value, behind as the suffix and left in place.
+  """
+  def setUp(self):
+    self._state = (settings.CUSTOM_INJECTION_MARKER, settings.PRE_CUSTOM_INJECTION_MARKER_CHAR,
+                   settings.POST_CUSTOM_INJECTION_MARKER_CHAR, settings.TESTABLE_VALUE, settings.LOAD_SESSION)
+    settings.CUSTOM_INJECTION_MARKER, settings.LOAD_SESSION = True, False
+
+  def tearDown(self):
+    (settings.CUSTOM_INJECTION_MARKER, settings.PRE_CUSTOM_INJECTION_MARKER_CHAR,
+     settings.POST_CUSTOM_INJECTION_MARKER_CHAR, settings.TESTABLE_VALUE, settings.LOAD_SESSION) = self._state
+
+  def test_nothing_in_front_of_the_marker_is_nothing_in_front_of_the_payload(self):
+    self.assertEqual("", parameters.resolve_marker_component("abc", ""))
+    self.assertEqual("ab", parameters.resolve_marker_component("abc", "ab"))
+
+  def test_the_text_behind_the_marker_is_not_left_beside_the_payload(self):
+    from src.core.controller import checks
+    settings.TESTABLE_VALUE = "abc"
+    self.assertEqual("a=P&b=2", checks.process_injectable_value("P", "a=" + settings.INJECT_TAG + "abc&b=2"))
+    self.assertEqual("a=P&b=2", checks.process_injectable_value("P", "a=abc" + settings.INJECT_TAG + "&b=2"))
+
+class AnXmlAttributeValueIsAParameterOfItsOwn(unittest.TestCase):
+  """
+  An attribute's value is read by the target as any element's text is, so it is tested too, named by
+  its element and attribute; a namespace declaration names a schema, not a value, and is left alone.
+  """
+  def setUp(self):
+    import copy
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = dict((name, getattr(menu.options, name)) for name in ("batch", "skip_empty", "data", "test_parameter", "skip_xmlencode"))
+    menu.options.batch, menu.options.skip_empty, menu.options.test_parameter, menu.options.skip_xmlencode = True, False, None, False
+    settings.TESTABLE_PARAMETERS_LIST, settings.RANDOMIZE_PARAMETERS_LIST = [], []
+    settings.CUSTOM_INJECTION_MARKER = False
+
+  def tearDown(self):
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+
+  def _candidates(self, body):
+    import io, contextlib
+    settings.USER_DEFINED_POST_DATA = menu.options.data = body
+    with contextlib.redirect_stdout(io.StringIO()):
+      found = parameters.do_POST_check(body, "POST")
+      found = [_ for _ in ([found] if isinstance(found, str) else found) if settings.INJECT_TAG in _]
+      return [(parameters.vuln_POST_param(_, "http://t/"), _) for _ in found]
+
+  def test_an_attribute_is_named_by_its_element(self):
+    self.assertEqual(["item", "item@id"], [name for name, _ in self._candidates('<root><item id="7">x</item></root>')])
+
+  def test_a_namespace_declaration_is_not_a_value(self):
+    body = '<root xmlns="urn:a" xmlns:s="urn:s"><item s:id=\'7\'>x</item></root>'
+    self.assertEqual(["item", "item@s:id"], [name for name, _ in self._candidates(body)])
+
+  def test_a_quote_in_the_payload_keeps_the_document_well_formed(self):
+    import xml.etree.ElementTree as ElementTree
+    from src.core.controller import checks
+    name, candidate = self._candidates('<root><item id="7">x</item></root>')[1]
+    self.assertEqual("7", settings.TESTABLE_VALUE)
+    sent = checks.process_injectable_value(checks.xml_encode_payload("7\";echo <b>&"), candidate)
+    item = ElementTree.fromstring(sent).find("item")
+    self.assertEqual(("7\";echo <b>&", "x"), (item.get("id"), item.text))

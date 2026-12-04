@@ -60,6 +60,94 @@ class WhatIsRecordedIsThePayloadNotTheRequest(unittest.TestCase):
     self.assertNotEqual(self.PAYLOAD, self.sent[0])
     self.assertIn("${", self.sent[0])
 
+class APlusStandsForASpaceOnlyWhereTheCarrierDecodesIt(unittest.TestCase):
+  """
+  A '+' is a space only to a carrier that form-decodes it, so a gap goes as '+' there and the
+  payload's own '+' as '%2B'; a header, an encoded value or a path never turns '+' into a space, so
+  there the gap is a plain space and the payload's own '+' is left to mean itself.
+  """
+  def setUp(self):
+    from src.core.controller import checks
+    self.checks = checks
+    self._state = (list(settings.MULTI_ENCODED_PAYLOAD), settings.TARGET_OS, list(settings.WHITESPACES),
+                   settings.USER_AGENT_INJECTION, settings.VALUE_ENCODING, requests.init_injection, requests.user_agent_injection)
+    self._options = dict((name, getattr(menu.options, name)) for name in ("agent", "cookie", "referer", "host", "skip_urlencode", "tamper"))
+    menu.options.agent = menu.options.cookie = menu.options.referer = menu.options.host = menu.options.tamper = None
+    menu.options.skip_urlencode = False
+    settings.MULTI_ENCODED_PAYLOAD, settings.TARGET_OS, settings.WHITESPACES = [], settings.OS.UNIX, ["+"]
+    settings.USER_AGENT_INJECTION, settings.VALUE_ENCODING = None, None
+    self.sent = []
+    requests.init_injection = lambda payload, method, url: (self.sent.append(payload), (0.0, "a"))[1]
+    requests.user_agent_injection = lambda url, payload, method: (self.sent.append(payload), 0.0)[1]
+
+  def tearDown(self):
+    (settings.MULTI_ENCODED_PAYLOAD, settings.TARGET_OS, settings.WHITESPACES, settings.USER_AGENT_INJECTION,
+     settings.VALUE_ENCODING, requests.init_injection, requests.user_agent_injection) = self._state
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+
+  def _sent(self, payload):
+    requests.perform_injection("", "", "+", payload, "a", settings.HTTPMETHOD.GET, "http://t/a.php?a=1")
+    return self.sent[-1]
+
+  def test_a_gap_is_a_plus_and_a_literal_plus_is_escaped_on_a_form_decoding_carrier(self):
+    query = "http://t/a.php?a=1" + settings.INJECT_TAG
+    self.assertEqual("echo+1%2B2", self.checks.encode_payload("echo 1+2", query))
+    self.assertEqual("echo+1%2B2", self.checks.encode_payload("echo 1+2"))
+    self.assertEqual("echo 1+2", _urllib.parse.unquote_plus(self.checks.encode_payload(self._sent("echo 1+2"), query)))
+
+  def test_a_path_never_reads_a_plus_as_a_space(self):
+    path = "http://t/api/1" + settings.INJECT_TAG
+    self.assertEqual("echo%201%2B2", self.checks.encode_payload("echo 1+2", path))
+
+  def test_a_header_gets_a_plain_space(self):
+    settings.USER_AGENT_INJECTION = True
+    self.assertEqual("echo 1+2", self._sent("echo 1+2"))
+
+  def test_an_encoded_value_holds_spaces_and_its_own_plus_is_escaped(self):
+    import base64
+    settings.VALUE_ENCODING = {"codec": "base64", "padded": True}
+    encoded = self._sent("echo ~~~")
+    self.assertEqual("echo ~~~", base64.b64decode(encoded).decode())
+    self.assertIn("+", encoded)
+    wire = self.checks.encode_payload(encoded, "http://t/a.php?a=1" + settings.INJECT_TAG)
+    self.assertNotIn("+", wire)
+    self.assertEqual(encoded, _urllib.parse.unquote_plus(wire))
+
+class AHeaderValueIsSentAsUtf8AndWithoutLineBreaks(unittest.TestCase):
+  """
+  A character latin-1 has no byte for ended the run when it was put in a header; it goes out as its
+  UTF-8 bytes instead. And a header value cannot carry a line break, so a boundary built on one would
+  reach the target as the three characters '%0a' - it is not sent in a header at all.
+  """
+  def setUp(self):
+    self._state = (settings.USER_AGENT_INJECTION, settings.TARGET_OS, settings.TIME_RELATED_ATTACK, headers.send_request)
+    settings.USER_AGENT_INJECTION, settings.TARGET_OS, settings.TIME_RELATED_ATTACK = None, settings.OS.UNIX, False
+    self.sent = []
+    headers.send_request = lambda request: (self.sent.append(request), False)[1]
+
+  def tearDown(self):
+    (settings.USER_AGENT_INJECTION, settings.TARGET_OS, settings.TIME_RELATED_ATTACK, headers.send_request) = self._state
+
+  def test_a_character_latin_1_cannot_carry_goes_as_utf_8(self):
+    value = "curl" + chr(0xff07) + "x"
+    requests.user_agent_injection("http://t/a.php", value, settings.HTTPMETHOD.GET)
+    self.assertEqual(1, len(self.sent))
+    self.assertEqual(value.encode("utf-8"), self.sent[0].get_header(settings.USER_AGENT.capitalize()).encode("latin-1"))
+
+  def test_a_latin_1_value_is_sent_as_it_was(self):
+    requests.user_agent_injection("http://t/a.php", "curl;id", settings.HTTPMETHOD.GET)
+    self.assertEqual("curl;id", self.sent[0].get_header(settings.USER_AGENT.capitalize()))
+
+  def test_no_line_break_boundary_is_tested_in_a_header(self):
+    from src.core.controller import handler
+    def _breaks():
+      boundaries = handler._boundary_combinations([" "], ["", "\n"], [""], settings.SEPARATORS_LVL1)
+      return sum(1 for _, prefix, suffix, separator in boundaries if "\n" in prefix + separator + suffix or "\r" in prefix + separator + suffix)
+    self.assertGreater(_breaks(), 0)
+    settings.USER_AGENT_INJECTION = True
+    self.assertEqual(0, _breaks())
+
 class ResponseTimeSample(unittest.TestCase):
   """
   Which answers count as one, when the model that times them is being filled.

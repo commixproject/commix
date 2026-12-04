@@ -326,6 +326,13 @@ class TheStartOfRunCheckOnlySays(_UpdaterCase):
     update.check_for_update()
     self.assertEqual("", self.written())
 
+  def test_an_offline_run_is_not_checked(self):
+    menu.options.offline = True
+    asked = []
+    update._latest_version = lambda: asked.append(True)
+    update.check_for_update()
+    self.assertEqual([], asked)
+
   def test_a_copy_that_is_not_a_clone_is_not_checked(self):
     shutil.rmtree(os.path.join(self.install, ".git"))
     asked = []

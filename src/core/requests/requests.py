@@ -54,6 +54,10 @@ def capture_original_page(response):
     return None
   response.read = (lambda _b: lambda *a, **kw: _b)(raw_body)
   settings.ORIGINAL_PAGE = checks.decode_page_body(raw_body, response)
+  try:
+    settings.ORIGINAL_CODE = response.getcode()
+  except Exception:
+    settings.ORIGINAL_CODE = None
   return raw_body
 
 """
@@ -1005,11 +1009,6 @@ def init_injection(payload, http_request_method, url):
 
   headers.do_check(request)
   response = get_request_response(request)
-  # Sent before the clock is stopped: a delay asked for by the payload is paid on the request
-  # above, and what is read below is the page it shows up on.
-  second_order = second_order_response(payload)
-  if second_order is not None:
-    response = second_order
 
   if settings.TIME_RELATED_ATTACK:
     failed_attempts = 0
@@ -1019,6 +1018,14 @@ def init_injection(payload, http_request_method, url):
       start = time.time()
       skipped = stability.excluded_seconds()
       response = get_request_response(request)
+
+  # Not where the injected request never reached the target; a redirect or error status still stored it.
+  if response is not None and (response is not False or stability.answered_with_http_error()):
+    second_order = second_order_response(payload)
+    if second_order is not None:
+      response = second_order
+
+  if settings.TIME_RELATED_ATTACK:
     # Given up on without an answer is not read as a delay - the time it took is the timeout's own, not the target's.
     if response is False and stability.gave_up_on_timeout():
       response = None
@@ -1043,6 +1050,14 @@ def header_injection(url, payload, http_request_method, set_header):
     request = _urllib.request.Request(url, data, method=http_request_method)
     payload = checks.normalize_newlines(payload)
     set_header(request, payload)
+    # A value latin-1 cannot carry goes out as its UTF-8 bytes, which http.client writes byte for byte.
+    for name, value in list(request.headers.items()):
+      try:
+        value.encode("latin-1")
+      except UnicodeEncodeError:
+        request.headers[name] = value.encode(settings.DEFAULT_CODEC).decode("latin-1")
+      except AttributeError:
+        pass
     try:
       return with_retry_on(request, headers.send_request(request))
     except ValueError:
@@ -1087,7 +1102,7 @@ def cookie_injection(url, payload, http_request_method):
   # Put the payload into the cookie, in place of the marker that says where it goes.
   def set_cookie(request, payload):
     if settings.INJECT_TAG in menu.options.cookie:
-      encoded_payload = checks.encode_payload(payload)
+      encoded_payload = checks.encode_cookie_payload(payload)
       cookie = checks.process_injectable_value(encoded_payload, menu.options.cookie)
       request.add_header(settings.COOKIE, cookie)
   return header_injection(url, payload, http_request_method, set_cookie)
@@ -1182,8 +1197,10 @@ def encoding_detection(response):
 Identify the target application's type based on the URL extension.
 """
 def application_identification(url, response=None):
-  root, application_extension = splitext(_urllib.parse.urlparse(url).path)
-  settings.TARGET_APPLICATION = application_extension[1:].upper()
+  root, application_extension = splitext(_urllib.parse.urlparse(url).path.replace(settings.INJECT_TAG, ""))
+  # Only an extension that names server-side code; a REST segment such as '127.0.0.1' names nothing.
+  application_extension = application_extension[1:].lower()
+  settings.TARGET_APPLICATION = application_extension.upper() if application_extension in settings.WEB_APPLICATION_EXTENSIONS else ""
 
   x_powered_by = response.info().get(settings.X_POWERED_BY, "") if response is not None else ""
   if not settings.TARGET_APPLICATION and x_powered_by:
@@ -1415,6 +1432,7 @@ def _perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http
   text rather than the gap it stands for; one the target decodes first arrives there as the space
   itself and is written in as before. Nothing is rewritten at all where neither applies.
   """
+  whitespace = settings.whitespace_as_written(whitespace)
   if whitespace != settings.SINGLE_WHITESPACE:
     rewrite = (checks.tamper_outside_single_quotes if whitespace in settings.DECODED_WHITESPACES
                else checks.tamper_outside_quoted_text)

@@ -100,12 +100,14 @@ def reply(handler, body, code=200, content_type="text/html", headers=()):
     handler.wfile.write(data)
 
 
-def run_commix(arguments, before="", timeout=180, extra_env=None):
+def run_commix(arguments, before="", timeout=180, extra_env=None, output_dir=None):
   """
   Commix in a process of its own, as a user runs it. 'before' is Python run first in that process,
-  which is where a fault is put in (the entry point is called after it).
+  which is where a fault is put in (the entry point is called after it). An 'output_dir' given is the
+  caller's to keep, so a second run can resume from the first.
   """
-  output_dir = tempfile.mkdtemp(prefix="commix-synthetic-")
+  kept = output_dir is not None
+  output_dir = output_dir or tempfile.mkdtemp(prefix="commix-synthetic-")
   code = "import sys, os\nsys.path.insert(0, os.getcwd())\n" + before + "\nimport src.core.main as _m\nsys.argv = ['commix.py'] + sys.argv[1:]\n_m.entry_point()\n"
   environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", **(extra_env or {}))
   try:
@@ -118,7 +120,8 @@ def run_commix(arguments, before="", timeout=180, extra_env=None):
       out, _ = process.communicate()
       out += b"\n[synthetic test timeout]"
   finally:
-    shutil.rmtree(output_dir, ignore_errors=True)
+    if not kept:
+      shutil.rmtree(output_dir, ignore_errors=True)
   return ANSI.sub("", out.decode("utf-8", errors="replace"))
 
 
@@ -812,3 +815,495 @@ class RL_ThroughAPooledConnectionToo(RL_ARequestIsPutAgainOnlyWhereThatHelpsAndA
   cut off a second time of its own accord, below every count and handler.
   """
   KEEP_ALIVE = True
+
+
+# The boolean technique's questions written as two plain words, so a target can answer them with no shell behind it.
+MARKED_QUESTIONS = (
+  "from src.core.controller import checks as _checks\n"
+  "class _Questions(object):\n"
+  "  @staticmethod\n"
+  "  def decision(separator, tag, length, holds=True):\n"
+  "    return ('qqyes' if holds else 'qqno') + tag\n"
+  "  def __getattr__(self, name):\n"
+  "    return lambda *args, **kwargs: ''\n"
+  "_checks.boolean_based_payloads = lambda: _Questions()\n"
+)
+
+
+def answering_target(normal_code=200, true_code=200, parameters=("addr",)):
+  """
+  A target that answers the marked questions on each of 'parameters': 'up' for a true one and for the
+  parameter's own value, 'down' for a false one, with the given status codes.
+  """
+  def respond(handler, number):
+    from urllib.parse import urlparse, parse_qs
+    query = parse_qs(urlparse(handler.path).query)
+    values = [(query.get(name) or [""])[0] for name in parameters]
+    if any("qqno" in value for value in values):
+      reply(handler, "<html><body><b>down</b></body></html>", code=200)
+    elif any("qqyes" in value for value in values):
+      reply(handler, "<html><body><b>up</b></body></html>", code=true_code)
+    else:
+      reply(handler, "<html><body><b>up</b></body></html>", code=normal_code)
+  return Server(respond)
+
+
+class ATargetWhosePageIsAnErrorIsNotTakenForAProtection(unittest.TestCase):
+  """
+  A true answer served blocked while the false one is served is read as a protection talking. Where
+  the parameter's own page already comes back with that status, the true answer is that page - and a
+  target whose normal answer is a 403 was refused on every boundary, with nothing recorded to tell.
+  """
+  ARGUMENTS = ["--technique=b", "--os=unix", "--skip-heuristics", "--skip-waf", "--flush-session", "--ignore-code=403"]
+
+  def test_a_page_served_as_403_is_found_when_its_true_answer_is_too(self):
+    with answering_target(normal_code=403, true_code=403) as server:
+      output = run_commix(["-u", server.url("/s.php?addr=1")] + self.ARGUMENTS, before=MARKED_QUESTIONS, timeout=120)
+    self.assertIn("appears to be injectable", output)
+    self.assertNotIn("reads as a protection rather than an injection", output)
+
+  def test_a_true_answer_blocked_on_a_page_served_as_200_is_still_refused(self):
+    with answering_target(normal_code=200, true_code=403) as server:
+      output = run_commix(["-u", server.url("/s.php?addr=1")] + self.ARGUMENTS, before=MARKED_QUESTIONS, timeout=120)
+    self.assertNotIn("appears to be injectable", output)
+    self.assertIn("reads as a protection rather than an injection", output)
+
+
+class TheKeepTestingQuestionFollowsEachFinding(unittest.TestCase):
+  """
+  Asked once per target: a user who said yes after the first finding was never asked again, and a
+  'no' meant for the second one had nowhere to go - every parameter after it was tested as well.
+  """
+  # Yes after the first finding, no after the second; every question asked is written down.
+  ANSWERS = (
+    "import src.utils.common as _common\n"
+    "_answers = ['Y', 'N']\n"
+    "_read = _common.read_input\n"
+    "def _answer(message, default=None, check_batch=True):\n"
+    "  if 'keep testing' in message:\n"
+    "    print('KEEP-TESTING-ASKED')\n"
+    "    return _answers.pop(0)\n"
+    "  return _read(message, default=default, check_batch=check_batch)\n"
+    "_common.read_input = _answer\n"
+  )
+
+  def test_a_no_after_the_second_finding_leaves_the_third_parameter_untested(self):
+    with answering_target(parameters=("a", "b", "c")) as server:
+      output = run_commix(["-u", server.url("/s.php?a=1&b=2&c=3"), "--technique=b", "--os=unix", "--skip-heuristics", "--skip-waf", "--flush-session"],
+                          before=MARKED_QUESTIONS + self.ANSWERS, timeout=120)
+      tested_c = [entry for entry in server.requests if "qq" in entry["path"].split("c=", 1)[-1]]
+    self.assertEqual(2, output.count("KEEP-TESTING-ASKED"))
+    self.assertEqual([], tested_c)
+
+
+class APageThatMovesOnItsOwnIsMeasuredForTheBooleanTechnique(unittest.TestCase):
+  """
+  The second sample of the target's page, and the regions it marks as moving on their own, were taken
+  only under '--skip-static' - so the boolean technique, which reads its answers by comparing pages,
+  met a page carrying a fresh token on every answer with nothing learned about it.
+  """
+  def _token_target(self):
+    def respond(handler, number):
+      import random
+      from urllib.parse import urlparse, parse_qs
+      value = (parse_qs(urlparse(handler.path).query).get("addr") or [""])[0]
+      token = "".join(random.choice("0123456789abcdef") for _ in range(32))
+      state = "down" if "qqno" in value else "up"
+      reply(handler, "<html><body><form><input type=\"hidden\" name=\"t\" value=\"" + token + "\"></form><p>The address you gave was checked.</p><b>" + state + "</b></body></html>")
+    return Server(respond)
+
+  def _run(self, *extra):
+    with self._token_target() as server:
+      return run_commix(["-u", server.url("/s.php?addr=1"), "--os=unix", "--skip-heuristics", "--skip-waf", "--flush-session"] + list(extra),
+                        before=MARKED_QUESTIONS, timeout=120)
+
+  def test_the_page_is_measured_where_the_boolean_technique_is_selected(self):
+    output = self._run("--technique=b")
+    self.assertIn("Target URL content is not stable", output)
+    self.assertIn("appears to be injectable", output)
+
+  def test_a_named_true_answer_needs_no_measuring(self):
+    self.assertNotIn("Target URL content is not stable", self._run("--technique=b", "--string=up"))
+
+  def test_a_run_without_the_boolean_technique_is_not_measured(self):
+    self.assertNotIn("Target URL content is not stable", self._run("--technique=t", "--time-sec=1", "--skip-calc"))
+
+
+class AProbeRefusedWithAnErrorOfItsOwnIsReadAgainstTheOrdinaryAnswer(unittest.TestCase):
+  """
+  A probe refused with a status that is not a block - a '500' - fell back to the ordinary request and
+  said nothing more, whatever the refusal looked like. Where the ordinary request answers and the
+  refusal is a page unlike it, that is the protection's page; where it reads like the target's own,
+  it is not.
+  """
+  ORDINARY = "<html><body>" + ("the page this target answers with, " * 40) + "</body></html>"
+
+  def _target(self, refusal):
+    def respond(handler, number):
+      from urllib.parse import urlparse, parse_qs
+      probe = len(parse_qs(urlparse(handler.path).query)) > 1
+      reply(handler, refusal if probe else self.ORDINARY, code=500 if probe else 200)
+    return Server(respond)
+
+  def _run(self, refusal):
+    with self._target(refusal) as server:
+      return run_commix(["-u", server.url("/s.php?addr=1"), "--technique=r", "--os=unix", "--skip-heuristics", "--flush-session"], timeout=120)
+
+  def test_a_refusal_unlike_the_page_is_a_protection(self):
+    output = self._run("Request rejected.")
+    self.assertIn("It seems some kind of WAF/IPS is protecting the target", output)
+    self.assertNotIn("Unable to establish a connection", output)
+    self.assertIn("Setting GET parameter 'addr' for tests.", output)
+
+  def test_a_refusal_that_reads_like_the_page_is_not(self):
+    output = self._run(self.ORDINARY.replace("</body>", "<p>error</p></body>"))
+    self.assertNotIn("It seems some kind of WAF/IPS is protecting the target", output)
+    self.assertIn("Setting GET parameter 'addr' for tests.", output)
+
+
+class AnInterruptedHeuristicStageIsTheOnlyOneTheAnswerIsAbout(unittest.TestCase):
+  """
+  Ctrl-C during the heuristic took both 'continue' and 'skip' to mean the rest of it: the interrupted
+  probe was not asked again and the code-injection heuristic, the one place an evaluation sink is
+  offered, was never run.
+  """
+  # The first command-injection probe is interrupted and the prompt answered with the given choice.
+  INTERRUPT = (
+    "from src.core.controller import controller as _controller\n"
+    "from src.utils import common as _common, settings as _settings\n"
+    "_command, _code, _read = _controller.command_injection_heuristic_basic, _controller.code_injections_heuristic_basic, _common.read_input\n"
+    "_calls = []\n"
+    "def _command_stage(*args, **kwargs):\n"
+    "  if 'backticks' not in _settings.AUTO_TAMPER:\n"
+    "    _calls.append(1)\n"
+    "    print('COMMAND-STAGE-RUN')\n"
+    "    if len(_calls) == 1:\n"
+    "      raise KeyboardInterrupt()\n"
+    "  return _command(*args, **kwargs)\n"
+    "def _code_stage(*args, **kwargs):\n"
+    "  print('CODE-STAGE-RUN')\n"
+    "  return _code(*args, **kwargs)\n"
+    "def _answer(message, default=None, check_batch=True):\n"
+    "  if 'How do you want to proceed' in message:\n"
+    "    return os.environ['INTERRUPT_CHOICE']\n"
+    "  return _read(message, default, check_batch)\n"
+    "_controller.command_injection_heuristic_basic, _controller.code_injections_heuristic_basic, _common.read_input = _command_stage, _code_stage, _answer\n"
+  )
+
+  def _run(self, choice):
+    with Server(lambda handler, number: reply(handler, "<html><body>static</body></html>")) as server:
+      return run_commix(["-u", server.url("/x.php?addr=1"), "--technique=r", "--os=unix", "--skip-waf", "--flush-session"],
+                        before=self.INTERRUPT, timeout=120, extra_env={"INTERRUPT_CHOICE": choice})
+
+  def test_continue_asks_the_interrupted_stage_again_and_goes_on(self):
+    output = self._run("c")
+    self.assertEqual(2, output.count("COMMAND-STAGE-RUN"))
+    self.assertEqual(1, output.count("CODE-STAGE-RUN"))
+    self.assertIn("might not be injectable", output)
+
+  def test_skip_skips_the_interrupted_stage_alone(self):
+    output = self._run("s")
+    self.assertEqual(1, output.count("COMMAND-STAGE-RUN"))
+    self.assertEqual(1, output.count("CODE-STAGE-RUN"))
+    self.assertNotIn("might not be injectable", output)
+
+
+
+class RequestThroughTheRunsOwnPath(unittest.TestCase):
+  """
+  One request sent the way every request of a run is, to a local target, with what it reads put back afterwards.
+  """
+  NAMES = ("TIMEOUT", "MAX_RETRIES", "INIT_TEST", "TIME_RELATED_ATTACK", "TOTAL_OF_REQUESTS", "FOLLOW_REDIRECT",
+           "MULTI_TARGETS", "USER_APPLIED_RETRIES", "VALID_URL", "SCHEME", "VERBOSITY_LEVEL", "CONNECTION_ERROR_RETRIES",
+           "KEEP_ALIVE", "ABORT_CODE", "REDIRECT_CODE", "WAF_ENABLED", "HTTP_ERROR_CODES_SUM", "VISIBLE_CONNECTION_ERRORS")
+  OPTIONS = ("retries", "retry_on", "ignore_timeouts", "batch", "chunked", "proxy", "ignore_proxy", "tor", "cookie", "time_limit", "skip_waf")
+
+  def setUp(self):
+    from src.core.parse import cmdline as menu
+    self.menu = menu
+    self._settings = dict((name, getattr(settings, name, None)) for name in self.NAMES)
+    self._options = dict((name, getattr(menu.options, name)) for name in self.OPTIONS)
+    for name, value in (("retries", 2), ("retry_on", None), ("ignore_timeouts", False), ("batch", True), ("chunked", False), ("proxy", None),
+                        ("ignore_proxy", False), ("tor", False), ("cookie", None), ("time_limit", None), ("skip_waf", True)):
+      setattr(menu.options, name, value)
+    settings.TIMEOUT, settings.MAX_RETRIES, settings.INIT_TEST, settings.TIME_RELATED_ATTACK = 0.3, 3, False, False
+    settings.TOTAL_OF_REQUESTS, settings.FOLLOW_REDIRECT, settings.MULTI_TARGETS, settings.USER_APPLIED_RETRIES = 5, True, False, True
+    settings.VALID_URL, settings.SCHEME, settings.VERBOSITY_LEVEL, settings.CONNECTION_ERROR_RETRIES = True, "http", 0, 0
+    settings.KEEP_ALIVE, settings.ABORT_CODE, settings.REDIRECT_CODE, settings.WAF_ENABLED = False, [], "", False
+    settings.HTTP_ERROR_CODES_SUM, settings.VISIBLE_CONNECTION_ERRORS = [], 0
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    for name, value in self._options.items():
+      setattr(self.menu.options, name, value)
+
+  def _sent(self, respond, path="/x.php?addr=1"):
+    import io, contextlib
+    from src.core.requests import headers, requests, stability
+    from src.thirdparty.six.moves import urllib as _urllib
+    stability.clear_gave_up_on_timeout()
+    with Server(respond) as server, contextlib.redirect_stdout(io.StringIO()) as said:
+      request = _urllib.request.Request(server.url(path))
+      headers.do_check(request)
+      try:
+        response = requests.get_request_response(request)
+        answer = response if response is None or isinstance(response, bool) else (response.getcode(), response.read())
+      except SystemExit:
+        answer = "SystemExit"
+    return answer, len(server.requests), said.getvalue()
+
+  @staticmethod
+  def _redirecting(handler, number):
+    if handler.path.startswith("/login"):
+      reply(handler, "login page")
+    else:
+      reply(handler, "moved", code=302, headers=(("Location", "/login"),))
+
+
+class AnAbortCodeIsReadOnTheRedirectToo(RequestThroughTheRunsOwnPath):
+  """
+  '--abort-code' was read off the final answer only, so a session that had expired and was sent to the
+  login page answered 200 there, and the run went on testing the login page.
+  """
+  def test_a_redirect_named_by_abort_code_ends_the_run(self):
+    settings.ABORT_CODE = [302]
+    answer, hits, said = self._sent(self._redirecting)
+    self.assertEqual("SystemExit", answer)
+    self.assertIn("Aborting due to detected HTTP code '302'", said)
+
+  def test_a_redirect_not_named_leaves_the_answer_alone(self):
+    settings.ABORT_CODE = [500]
+    answer, hits, said = self._sent(self._redirecting)
+    self.assertEqual(((200, b"login page"), 2), (answer, hits))
+
+
+class ARedirectNotFollowedIsTheAnswer(RequestThroughTheRunsOwnPath):
+  """
+  A redirect the run was told not to follow ('--ignore-redirects', or the question answered no) was
+  dropped as a failure: the connection test ended the run, and output written into its body was never read.
+  """
+  def test_the_redirect_and_its_body_come_back_as_the_answer(self):
+    settings.FOLLOW_REDIRECT = False
+    answer, hits, said = self._sent(self._redirecting)
+    self.assertEqual(((302, b"moved"), 1), (answer, hits))
+
+  def test_a_followed_redirect_is_still_followed(self):
+    answer, hits, said = self._sent(self._redirecting)
+    self.assertEqual(((200, b"login page"), 2), (answer, hits))
+
+
+class RetryOnReadsAnErrorPageToo(RequestThroughTheRunsOwnPath):
+  """
+  '--retry-on' was matched only on pages served as a success, so the interstitial it exists for - a
+  "try again" page sent with a 403 or a 429 - was never asked for again.
+  """
+  @staticmethod
+  def _once(code):
+    return lambda handler, number: reply(handler, "slow down", code=code) if number == 0 else reply(handler, "fine")
+
+  def test_an_error_page_it_names_is_asked_for_again(self):
+    self.menu.options.retry_on = "slow down"
+    answer, hits, said = self._sent(self._once(403))
+    self.assertEqual(((200, b"fine"), 2), (answer, hits))
+    self.assertIn("Forced retry of the request", said)
+
+  def test_it_stops_where_the_retries_do(self):
+    self.menu.options.retry_on = "slow down"
+    answer, hits, said = self._sent(lambda handler, number: reply(handler, "slow down", code=403))
+    self.assertEqual(3, hits)
+
+  def test_an_error_page_it_does_not_name_is_not_asked_for_again(self):
+    self.menu.options.retry_on = "something else"
+    answer, hits, said = self._sent(self._once(403))
+    self.assertEqual(1, hits)
+
+
+class AConnectionErrorIsNamedTheSameWayEitherWay(RequestThroughTheRunsOwnPath):
+  """
+  A timeout through a kept-alive connection was named in the wrapper it was raised in - "<urlopen error
+  timed out>" - where the same timeout without one read "timed out".
+  """
+  @staticmethod
+  def _slow(handler, number):
+    import time
+    time.sleep(0.8)
+    try:
+      reply(handler, "late")
+    except Exception:
+      pass
+
+  def _said(self, keep_alive):
+    settings.KEEP_ALIVE = keep_alive
+    return [_ for _ in self._sent(self._slow)[2].splitlines() if "retrying request" in _]
+
+  def test_the_same_timeout_reads_the_same_through_a_pooled_connection(self):
+    pooled, plain = self._said(True), self._said(False)
+    self.assertTrue(pooled)
+    self.assertEqual([ANSI.sub("", _).split("] ", 2)[-1] for _ in plain], [ANSI.sub("", _).split("] ", 2)[-1] for _ in pooled])
+    self.assertNotIn("urlopen error", " ".join(pooled))
+
+
+class OneFailureIsSaidOnce(RequestThroughTheRunsOwnPath):
+  """
+  A connection dropped on the first request was announced twice - "reconnecting (1/5)" and then
+  "retrying request (1/3)" - which reads as two failures for the one that happened.
+  """
+  def test_a_dropped_first_request_is_said_once_and_sent_again(self):
+    settings.TOTAL_OF_REQUESTS = 0
+    def respond(handler, number):
+      if number == 0:
+        handler.close_connection = True
+        handler.connection.close()
+      else:
+        reply(handler, "fine")
+    answer, hits, said = self._sent(respond)
+    self.assertEqual(((200, b"fine"), 2), (answer, hits))
+    self.assertEqual(1, len([_ for _ in said.splitlines() if "reconnecting" in _ or "retrying request" in _]))
+
+
+class DigestCredentialsAnswerWhateverRealmIsNamed(RequestThroughTheRunsOwnPath):
+  """
+  The realm was read once, off a request of its own, and only that realm was ever answered: where that
+  one request went unanswered, every challenge after it was refused, and the run ended "Not authorized".
+  """
+  OPTIONS = RequestThroughTheRunsOwnPath.OPTIONS + ("auth_type", "auth_cred", "url")
+
+  @staticmethod
+  def _respond(handler, number):
+    import hashlib
+    # The address the run was given goes unanswered for now; the page under it does not.
+    if handler.path == "/":
+      handler.close_connection = True
+      handler.connection.close()
+      return
+    fields = dict(re.findall(r'(\w+)="?([^",]+)"?', handler.headers.get("Authorization") or ""))
+    md5 = lambda text: hashlib.md5(text.encode()).hexdigest()
+    expected = md5(md5("tester:Realm Two:secret") + ":" + fields.get("nonce", "") + ":" + fields.get("nc", "") + ":" + fields.get("cnonce", "") + ":" + fields.get("qop", "") + ":" + md5(handler.command + ":" + fields.get("uri", "")))
+    if fields.get("response") == expected:
+      reply(handler, "welcome")
+    else:
+      reply(handler, "who are you", code=401, headers=(("WWW-Authenticate", 'Digest realm="Realm Two", nonce="n1", qop="auth"'),))
+
+  def test_the_challenge_is_answered_though_nothing_was_learned_beforehand(self):
+    import io, contextlib
+    from src.core.requests import headers
+    from src.thirdparty.six.moves import urllib as _urllib
+    with Server(self._respond) as server, contextlib.redirect_stdout(io.StringIO()):
+      self.menu.options.auth_type, self.menu.options.auth_cred, self.menu.options.url = "digest", "tester:secret", server.url("/")
+      try:
+        answer = headers.send_raw(_urllib.request.Request(server.url("/a.php"))).read()
+      except _urllib.error.HTTPError as err:
+        answer = err.code
+    self.assertEqual(b"welcome", answer)
+
+
+class AHostThatDoesNotResolveIsSaidToBeOne(unittest.TestCase):
+  """
+  The name was resolved only after the first request had been sent, so a host that does not exist was
+  first reported as a dropped connection being reconnected.
+  """
+  def test_it_is_named_before_anything_is_sent(self):
+    before = ("import socket\n_real = socket.getaddrinfo\n"
+              "def _fake(host, *args, **kwargs):\n"
+              "  if str(host).endswith('.test'):\n"
+              "    raise socket.gaierror(8, 'nodename nor servname provided, or not known')\n"
+              "  return _real(host, *args, **kwargs)\n"
+              "socket.getaddrinfo = _fake\n")
+    out = run_commix(["-u", "http://nowhere.test/a.php?addr=1", "--technique=c"], before=before, timeout=60)
+    self.assertIn("Host 'nowhere.test' does not exist", out)
+    self.assertNotIn("reconnecting", out)
+
+
+class TheFirstRequestGoesTheWayEveryOtherDoes(unittest.TestCase):
+  """
+  The first request of a run, the one its ordinary page is read from, went out past the path every
+  other request takes: a '--preprocess' script never saw it, it was not counted, and the HAR file did not have it.
+  """
+  def test_the_hook_and_the_har_file_see_every_request_the_target_does(self):
+    work = tempfile.mkdtemp(prefix="commix-first-request-")
+    try:
+      hook, har = os.path.join(work, "hook.py"), os.path.join(work, "traffic.har")
+      with open(hook, "w") as script:
+        script.write("def preprocess(request):\n  request.add_header('X-Signed', 'yes')\n")
+      with Server(lambda handler, number: reply(handler, "<html><body>static page</body></html>")) as server:
+        run_commix(["-u", server.url("/a.php?addr=1"), "--technique=c", "--preprocess=" + hook, "--har=" + har], timeout=150)
+        sent = list(server.requests)
+      with open(har) as stored:
+        entries = json.load(stored)["log"]["entries"]
+    finally:
+      shutil.rmtree(work, ignore_errors=True)
+    self.assertTrue(sent)
+    self.assertEqual([], [_["path"] for _ in sent if _["headers"].get("x-signed") != "yes"])
+    self.assertEqual(len(sent), len(entries))
+
+
+class AProtectionAlreadyLookedForIsNotLookedForAgain(unittest.TestCase):
+  """
+  Every run sent the protection check's probe again, and asked again whether to bypass what it found:
+  the finding was written where the session would be before the session existed, so nothing was kept.
+  """
+  @staticmethod
+  def _respond(blocking):
+    def respond(handler, number):
+      from src.thirdparty.six.moves import urllib as _urllib
+      if blocking and settings.WAF_CHECK_PAYLOAD in _urllib.parse.unquote(handler.path):
+        reply(handler, "<html><body>Request blocked.</body></html>")
+      else:
+        reply(handler, "<html><body>" + "An ordinary page with enough text to be told apart. " * 20 + "</body></html>")
+    return respond
+
+  def _twice(self, blocking):
+    from src.thirdparty.six.moves import urllib as _urllib
+    work = tempfile.mkdtemp(prefix="commix-resumed-")
+    probes, outs = [], []
+    try:
+      with Server(self._respond(blocking)) as server:
+        for extra in (["--flush-session"], []):
+          before = len(server.requests)
+          outs.append(run_commix(["-u", server.url("/a.php?addr=1"), "--technique=c"] + extra, timeout=150, output_dir=work))
+          probes.append(len([_ for _ in server.requests[before:] if settings.WAF_CHECK_PAYLOAD in _urllib.parse.unquote(_["path"])]))
+    finally:
+      shutil.rmtree(work, ignore_errors=True)
+    return probes, outs
+
+  def test_a_protection_found_is_not_probed_for_or_asked_about_again(self):
+    probes, outs = self._twice(blocking=True)
+    self.assertEqual([1, 0], probes)
+    self.assertEqual([1, 0], [_.count("try bypassing it?") for _ in outs])
+    self.assertIn("Previous session heuristics detected", outs[1])
+
+  def test_no_protection_found_is_not_probed_for_again(self):
+    probes, outs = self._twice(blocking=False)
+    self.assertEqual([1, 0], probes)
+
+
+class AProxyListOutlivesADeadEntry(unittest.TestCase):
+  """
+  A proxy of '--proxy-file' that could not be reached ended the run, the other proxies of the list notwithstanding.
+  """
+  def test_the_next_proxy_carries_the_request(self):
+    import socket
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    dead = closed.getsockname()[1]
+    closed.close()
+    before = ("import socket\n_real = socket.getaddrinfo\n"
+              "def _fake(host, *args, **kwargs):\n"
+              "  if str(host).endswith('.test'):\n"
+              "    raise socket.gaierror(8, 'nodename nor servname provided, or not known')\n"
+              "  return _real(host, *args, **kwargs)\n"
+              "socket.getaddrinfo = _fake\n")
+    work = tempfile.mkdtemp(prefix="commix-proxies-")
+    try:
+      with Server(lambda handler, number: reply(handler, "<html><body>static page</body></html>")) as server:
+        proxies = os.path.join(work, "proxies.txt")
+        with open(proxies, "w") as listed:
+          listed.write("http://127.0.0.1:" + str(dead) + "\nhttp://127.0.0.1:" + str(server.port) + "\n")
+        out = run_commix(["-u", "http://target.test/a.php?addr=1", "--technique=c", "--proxy-file=" + proxies], before=before, timeout=150)
+        carried = len([_ for _ in server.requests if _["path"].startswith("http://target.test/")])
+    finally:
+      shutil.rmtree(work, ignore_errors=True)
+    self.assertNotIn("Unable to connect", out)
+    self.assertIn("Changing the proxy", out)
+    self.assertTrue(carried)

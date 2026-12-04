@@ -151,13 +151,14 @@ def read_command_output(send, technique, cmd):
   return shell or ""
 
 """
-Build an execute_cmd(cmd) -> (output, fresh) callback around the injector model, with session caching - the shared logic behind every enumeration.py check.
+Build an execute_cmd(cmd) -> (output, fresh) callback around the injector model, with session caching unless 'resume' is off - the shared logic behind every enumeration.py check.
 """
-def make_execute_cmd(injector, separator, maxlen, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, url_time_response, technique, OUTPUT_TEXTFILE, postprocess=lambda shell: shell, postprocess_time=lambda shell: shell, catch_time_error=False):
+def make_execute_cmd(injector, separator, maxlen, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, url_time_response, technique, OUTPUT_TEXTFILE, postprocess=lambda shell: shell, postprocess_time=lambda shell: shell, catch_time_error=False, resume=True):
   fire = make_simple_execute_cmd(injector, separator, maxlen, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, url_time_response, technique, OUTPUT_TEXTFILE, postprocess_time, catch_time_error)
+  said = []
   # Run one command, reusing a stored answer where the session already holds one.
   def execute_cmd(cmd):
-    stored = session_handler.export_stored_cmd(url, cmd, vuln_parameter)
+    stored = session_handler.export_stored_cmd(url, cmd, vuln_parameter) if resume else None
     fresh = not checks.usable_stored_cmd(stored) or menu.options.ignore_session
     if fresh:
       shell = fire(cmd)
@@ -168,6 +169,11 @@ def make_execute_cmd(injector, separator, maxlen, TAG, prefix, suffix, whitespac
         session_handler.store_cmd(url, cmd, shell, vuln_parameter)
     else:
       shell = stored
+      # Said once per check, so an answer read back from the session is not taken for one just fetched.
+      if not said:
+        said.append(True)
+        info_msg = "Resumed from the session file of an earlier run (use '--ignore-session' to fetch it again)."
+        settings.print_data_to_stdout(settings.print_info_msg(info_msg))
     return shell, fresh
   return execute_cmd
 

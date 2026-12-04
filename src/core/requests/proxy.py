@@ -20,6 +20,7 @@ from src.core.parse import cmdline as menu
 from src.utils import settings
 from src.core.requests import requests
 from src.core.requests import redirection
+from src.core.requests import stability
 from src.thirdparty.six.moves import urllib as _urllib
 from src.thirdparty.six.moves import http_client as _http_client
 from src.thirdparty.socks import socks
@@ -76,6 +77,26 @@ def rotate_proxy():
   apply_proxy_from_list()
   warn_msg = "Changing the proxy to '" + settings.PROXY_SCHEME + "://" + menu.options.proxy + "'."
   settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+
+"""
+Move a request the proxy in use could not reach on to the next proxy of the list, while one is left
+untried and the request has an attempt left - not after a timeout, which may have reached the target.
+"""
+def failover(request, err_msg):
+  if len(settings.PROXY_LIST) < 2 or not re.search(r"(connection\s*refused|no\s*route|unreachable|tunnel)", str(err_msg), re.IGNORECASE):
+    return False
+  tried = getattr(request, "proxies_tried", 1)
+  if tried >= len(settings.PROXY_LIST) or not stability.retries_left():
+    return False
+  request.proxies_tried = tried + 1
+  rotate_proxy()
+  # A tunnelled request keeps its tunnel and changes only the proxy it is opened through.
+  if getattr(request, "_tunnel_host", None):
+    request.host = menu.options.proxy
+  else:
+    apply_to_request(request)
+  stability.note_attempt()
+  return True
 
 """
 Whether the proxy in use speaks SOCKS, which is carried at the socket rather than by a handler.

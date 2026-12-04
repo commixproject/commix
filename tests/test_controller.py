@@ -225,6 +225,71 @@ class AnUnknownSystemIsAskedAboutWhereTheHeuristicWasSkipped(unittest.TestCase):
     source = inspect.getsource(controller.do_injection if hasattr(controller, "do_injection") else controller)
     self.assertIn("settle_unknown_os(os_targets)", inspect.getsource(controller))
 
+class AStoredOutputIsServedOnlyWhereItIsSaidToBe(unittest.TestCase):
+  """
+  A command the user gave was answered out of the session on a later run - the output it had then,
+  printed as if it had just run, and a command that changes something never run at all. What the
+  run asks for itself is still read back from the session, and said to be.
+  """
+  def setUp(self):
+    from src.core.controller import checks, execution, enumeration, handler, proof
+    from src.core.techniques.boolean_based import bb_injector
+    from src.utils import session_handler, logs
+    self.modules = (checks, execution, enumeration, handler, proof, bb_injector, session_handler, logs)
+    self._saved = (session_handler.export_stored_cmd, session_handler.store_cmd, execution.make_simple_execute_cmd, execution.select_injector,
+                   execution.read_command_output, handler.pseudo_terminal_shell_generic, proof.register, bb_injector.injection,
+                   settings.print_data_to_stdout, menu.options.ignore_session, menu.options.os_cmd, settings.TIME_RELATED_ATTACK, settings.INCOMPLETE_OUTPUT,
+                   logs.executed_command)
+    self.said, self.sent = [], []
+    logs.executed_command = lambda *args: None
+    session_handler.export_stored_cmd = lambda url, cmd, vuln_parameter: "stored"
+    session_handler.store_cmd = lambda *args: None
+    execution.make_simple_execute_cmd = lambda *args, **kwargs: (lambda cmd: self.sent.append(cmd) or "fresh")
+    execution.select_injector = lambda technique: None
+    execution.read_command_output = lambda send, technique, cmd: self.sent.append(cmd) or "fresh"
+    proof.register = lambda *args, **kwargs: None
+    bb_injector.injection = lambda separator, cmd, *args: self.sent.append(cmd) or "fresh"
+    settings.print_data_to_stdout = self.said.append
+    menu.options.ignore_session = False
+    menu.options.os_cmd = "id"
+    settings.TIME_RELATED_ATTACK = False
+    settings.INCOMPLETE_OUTPUT = False
+
+  def tearDown(self):
+    checks, execution, enumeration, handler, proof, bb_injector, session_handler, logs = self.modules
+    (session_handler.export_stored_cmd, session_handler.store_cmd, execution.make_simple_execute_cmd, execution.select_injector,
+     execution.read_command_output, handler.pseudo_terminal_shell_generic, proof.register, bb_injector.injection,
+     settings.print_data_to_stdout, menu.options.ignore_session, menu.options.os_cmd, settings.TIME_RELATED_ATTACK, settings.INCOMPLETE_OUTPUT,
+     logs.executed_command) = self._saved
+
+  def _shell(self, open_shell):
+    handler = self.modules[3]
+    captured = []
+    handler.pseudo_terminal_shell_generic = lambda url, filename, technique, no_result, execute_cmd, *args, **kwargs: captured.append(execute_cmd)
+    open_shell(handler)
+    return captured[0]
+
+  def test_os_cmd_is_run_again(self):
+    enumeration = self.modules[2]
+    enumeration.single_os_cmd_exec(";", 0, "TAG", "id", "", "", " ", 1, "GET", "http://t/?a=1", "a", "", "", None, 0, settings.INJECTION_TECHNIQUE.RESULTS_BASED)
+    self.assertEqual(["id"], self.sent)
+    self.assertTrue(any("'fresh'" in str(line) for line in self.said))
+
+  def test_a_command_typed_into_the_shell_is_run_again(self):
+    execute_cmd = self._shell(lambda handler: handler.pseudo_terminal_shell(None, ";", 0, "TAG", "", "", "", " ", "GET", "http://t/?a=1", "a", "", "", settings.INJECTION_TECHNIQUE.RESULTS_BASED, False, 0, "", "", 0))
+    self.assertEqual("fresh", execute_cmd("id"))
+
+  def test_a_command_typed_into_the_boolean_shell_is_run_again(self):
+    execute_cmd = self._shell(lambda handler: handler.boolean_based_pseudo_terminal_shell(";", "", "", " ", "a", "GET", "http://t/?a=1", "", settings.INJECTION_TECHNIQUE.BOOLEAN_BASED))
+    self.assertEqual("fresh", execute_cmd("id"))
+
+  def test_what_the_run_asks_for_itself_is_resumed_and_said_to_be(self):
+    execution = self.modules[1]
+    execute_cmd = execution.make_execute_cmd(None, ";", 0, "TAG", "", "", " ", 1, "GET", "http://t/?a=1", "a", "", "", 0, settings.INJECTION_TECHNIQUE.RESULTS_BASED, "")
+    self.assertEqual(("stored", False), execute_cmd("hostname"))
+    self.assertEqual([], self.sent)
+    self.assertTrue(any("session" in str(line) and "--ignore-session" in str(line) for line in self.said))
+
 if __name__ == "__main__":
   unittest.main()
 
@@ -553,3 +618,131 @@ class AnOutputWithCharactersLeftUnreadIsNotKept(unittest.TestCase):
       ";", "", "", " ", "a", "GET", self.url, self.log, settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, None), "Lin?x", True, asked)
     self._twice(run, "uname")
     self.assertEqual(2, len(asked))
+
+class TheHeuristicEscapesAJsonValueAsTheTechniquesDo(unittest.TestCase):
+  """
+  A payload carrying a quote or a backslash, put into a JSON string unescaped, broke the document -
+  the heuristic, and the code-injection one always, never reached a JSON sink.
+  """
+  NAMES = ("IS_JSON", "IS_XML", "IS_GRAPHQL", "IS_MULTIPART", "IGNORE_USER_DEFINED_POST_DATA", "TESTABLE_VALUE",
+           "USER_DEFINED_POST_DATA", "CUSTOM_INJECTION_MARKER", "TAMPER_SCRIPTS", "VERBOSITY_LEVEL")
+
+  def setUp(self):
+    from src.core.requests import requests, headers
+    self._requests, self._headers = requests, headers
+    self._state = dict((name, copy.deepcopy(getattr(settings, name))) for name in self.NAMES)
+    self._options = (menu.options.data, menu.options.cookie)
+    self._sent = (requests.get_request_response, headers.do_check)
+    self.bodies = []
+    requests.get_request_response = lambda request: self.bodies.append(request.data)
+    headers.do_check = lambda request: None
+    settings.IS_JSON, settings.IS_XML, settings.IS_GRAPHQL, settings.IS_MULTIPART = True, False, False, False
+    settings.IGNORE_USER_DEFINED_POST_DATA, settings.TESTABLE_VALUE, settings.VERBOSITY_LEVEL = False, "1", 0
+    settings.CUSTOM_INJECTION_MARKER = False
+    menu.options.data, menu.options.cookie = '{"a":"1' + settings.INJECT_TAG + '","b":"2"}', None
+
+  def tearDown(self):
+    for name, value in self._state.items():
+      setattr(settings, name, value)
+    menu.options.data, menu.options.cookie = self._options
+    self._requests.get_request_response, self._headers.do_check = self._sent
+
+  def test_a_quote_and_a_backslash_leave_a_document(self):
+    import json
+    payload = '1";echo "a\\b%41'
+    controller.heuristic_request("http://t/", "POST", "a", payload, " ", "POST")
+    document = json.loads(self.bodies[0].decode("utf-8"))
+    self.assertEqual("2", document["b"])
+    self.assertIn('";echo "a\\b%41', document["a"])
+
+class ARepeatedNameIsTestedAtItsLastOccurrenceAndSaysSo(unittest.TestCase):
+  """
+  A name given more than once is tested once, at its last occurrence - which is the one PHP reads,
+  and not the one a Java servlet or Flask reads - so the run says, once, that the earlier ones are not.
+  """
+  def setUp(self):
+    from src.core.requests import parameters
+    self.parameters = parameters
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = (menu.options.data, menu.options.ignore_session, menu.options.test_parameter, menu.options.skip_parameter, menu.options.batch)
+    self._calls = (controller.injection_process, controller.check_for_stored_sessions)
+    self.tested = []
+    controller.injection_process = lambda url, name, *args, **kwargs: self.tested.append((name, menu.options.data))
+    controller.check_for_stored_sessions = lambda url, name, method: (url, name)
+    menu.options.ignore_session = menu.options.batch = True
+    menu.options.test_parameter = menu.options.skip_parameter = None
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    menu.options.data, menu.options.ignore_session, menu.options.test_parameter, menu.options.skip_parameter, menu.options.batch = self._options
+    controller.injection_process, controller.check_for_stored_sessions = self._calls
+
+  def _post(self, body):
+    import io, contextlib
+    for name in ("IS_JSON", "IS_XML", "IS_GRAPHQL"):
+      setattr(settings, name, False)
+    settings.TESTED_PARAMETERS_LIST, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST = [], [], []
+    settings.POST_DATA_PARAM_DELIMITER = "&"
+    menu.options.data = settings.USER_DEFINED_POST_DATA = body
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+      found = self.parameters.do_POST_check(body, settings.HTTPMETHOD.POST)
+      controller.do_injection(found, settings.HTTPMETHOD.POST, "http://t/a.php", settings.HTTPMETHOD.POST, "f", 1)
+    return out.getvalue()
+
+  def test_the_last_occurrence_is_tested_and_the_others_are_said_not_to_be(self):
+    said = self._post("a=FIRST&a=SECOND&b=2")
+    self.assertEqual(["a", "b"], [name for name, _ in self.tested])
+    self.assertIn("a=FIRST&a=SECOND" + settings.INJECT_TAG, self.tested[0][1])
+    self.assertEqual(1, said.count("Parameter 'a' appears more than once"))
+    self.assertNotIn("Parameter 'b' appears", said)
+
+  def test_names_given_once_say_nothing(self):
+    self.assertNotIn("appears more than once", self._post("a=1&b=2"))
+
+
+class AFormSentUnencodedIsSaidOnce(unittest.TestCase):
+  """
+  '--skip-urlencode' keeps the form's own Content-Type, so a form parser still reads the body and a
+  '&', '+' or '%' of a payload is its to split or decode - said once, not left to be found out.
+  """
+  def setUp(self):
+    import copy
+    from src.core.controller import controller
+    from src.core.parse import cmdline as menu
+    self.controller, self.menu = controller, menu
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = dict((name, getattr(menu.options, name)) for name in ("batch", "data", "skip_urlencode", "test_parameter", "skip_empty"))
+    self._do_injection, self._print = controller.do_injection, settings.print_data_to_stdout
+    self._printed = []
+    controller.do_injection = lambda *args, **kwargs: None
+    settings.print_data_to_stdout = lambda text: self._printed.append(str(text))
+    menu.options.batch, menu.options.test_parameter, menu.options.skip_empty = True, None, False
+    settings.TESTABLE_PARAMETERS_LIST, settings.RANDOMIZE_PARAMETERS_LIST = [], []
+    settings.IS_JSON = settings.IS_XML = settings.IS_MULTIPART = settings.IS_GRAPHQL = False
+
+  def tearDown(self):
+    self.controller.do_injection, settings.print_data_to_stdout = self._do_injection, self._print
+    for name, value in self._options.items():
+      setattr(self.menu.options, name, value)
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+
+  def _said(self, body, skip_urlencode=True):
+    self.menu.options.skip_urlencode = skip_urlencode
+    settings.USER_DEFINED_POST_DATA = self.menu.options.data = body
+    for _ in range(2):
+      self.controller.post_request("http://t/x.php", settings.HTTPMETHOD.POST, "", 1)
+    return sum("--skip-urlencode" in _ for _ in self._printed)
+
+  def test_a_form_is_said_once(self):
+    self.assertEqual(1, self._said("a=1&b=2"))
+
+  def test_nothing_is_said_without_the_switch(self):
+    self.assertEqual(0, self._said("a=1&b=2", skip_urlencode=False))
+
+  def test_nothing_is_said_of_a_json_body(self):
+    self.assertEqual(0, self._said('{"a":"1"}'))

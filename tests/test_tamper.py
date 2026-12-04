@@ -946,3 +946,76 @@ class ListedDescriptions(unittest.TestCase):
         unfinished.append(name + " (cut off: ..." + about[-40:] + ")")
     self.assertEqual([], unfinished,
                      "listed description is not a whole sentence: " + ", ".join(unfinished))
+
+class IfsIsNotASeparatorInEvaluatedCode(unittest.TestCase):
+  """
+  '${IFS}' splits words only for a shell; written into the code a code injection evaluates, it is a
+  syntax error or an empty variable - so the script is refused while code injection is in play, and
+  the substitute it already set goes with it.
+  """
+  def setUp(self):
+    from src.core.parse import cmdline as menu
+    self.menu = menu
+    self._state = (menu.options.tamper, menu.options.eval_sink, list(settings.WHITESPACES), list(settings.MULTI_ENCODED_PAYLOAD),
+                   settings.TARGET_OS, settings.EVAL_BASED_STATE, dict(settings.TAMPER_SCRIPTS))
+    settings.TARGET_OS, settings.EVAL_BASED_STATE = settings.OS.UNIX, None
+
+  def tearDown(self):
+    (self.menu.options.tamper, self.menu.options.eval_sink, settings.WHITESPACES, settings.MULTI_ENCODED_PAYLOAD,
+     settings.TARGET_OS, settings.EVAL_BASED_STATE, tampers) = self._state
+    settings.TAMPER_SCRIPTS.clear()
+    settings.TAMPER_SCRIPTS.update(tampers)
+
+  def test_the_script_is_refused_under_eval_and_takes_its_substitute_back(self):
+    from src.tamper.whitespace.posix import space2ifs
+    self.menu.options.eval_sink = "php"
+    settings.WHITESPACES = ["${IFS}"]
+    self.assertIn("--eval", space2ifs.dependencies())
+    self.assertEqual([settings.SINGLE_WHITESPACE], settings.WHITESPACES)
+
+  def test_a_named_script_settles_nothing_in_an_eval_run(self):
+    import io, contextlib
+    from src.core.controller import checks
+    self.menu.options.eval_sink, self.menu.options.tamper = "php", "space2ifs"
+    settings.WHITESPACES, settings.MULTI_ENCODED_PAYLOAD = [settings.SINGLE_WHITESPACE], []
+    with contextlib.redirect_stdout(io.StringIO()):
+      checks.tamper_scripts(stored_tamper_scripts=True)
+    self.assertEqual([settings.SINGLE_WHITESPACE], settings.WHITESPACES)
+    self.assertNotIn("space2ifs", settings.MULTI_ENCODED_PAYLOAD)
+
+  def test_a_command_injection_run_still_takes_it(self):
+    from src.tamper.whitespace.posix import space2ifs
+    self.menu.options.eval_sink = None
+    self.assertFalse(space2ifs.dependencies())
+
+
+class AScriptThatCannotBeImportedEndsTheRun(unittest.TestCase):
+  """
+  A script announced as loaded and then left out, because it failed to import, tests the target
+  without it while the run says otherwise.
+  """
+  def setUp(self):
+    from src.core.parse import cmdline as menu
+    self._menu = menu
+    self._state = (menu.options.tamper, list(settings.MULTI_ENCODED_PAYLOAD), list(settings.AUTO_TAMPER))
+    self._printed = []
+    self._print = settings.print_data_to_stdout
+    settings.print_data_to_stdout = lambda text: self._printed.append(str(text))
+    self._import = importlib.import_module
+
+  def tearDown(self):
+    importlib.import_module = self._import
+    settings.print_data_to_stdout = self._print
+    self._menu.options.tamper, settings.MULTI_ENCODED_PAYLOAD[:], settings.AUTO_TAMPER[:] = self._state
+
+  def test_an_import_error_is_said_and_ends_the_run(self):
+    from src.core.controller import checks
+    def broken(name, *args, **kwargs):
+      if name.startswith("src.tamper."):
+        raise ImportError("No module named 'missing'")
+      return self._import(name, *args, **kwargs)
+    importlib.import_module = broken
+    self._menu.options.tamper = "space2ifs"
+    del settings.AUTO_TAMPER[:]
+    self.assertRaises(SystemExit, checks.tamper_scripts, False)
+    self.assertIn("'space2ifs'", "".join(self._printed))

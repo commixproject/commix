@@ -72,7 +72,7 @@ def tamper(payload):
         written = _mixed_case(name) + separator + arguments
         payload = re.sub(checks.blank_tolerant(settings.USER_APPLIED_CMD), lambda match: written, source)
         if len(settings.WHITESPACES) != 0:
-          payload = payload.replace(settings.SINGLE_WHITESPACE, settings.WHITESPACES[0])
+          payload = payload.replace(settings.SINGLE_WHITESPACE, settings.whitespace_as_written(settings.WHITESPACES[0]))
     return payload
   # An empty 'USER_APPLIED_CMD' is still "in" any string, so the replace below would otherwise
   # insert the obfuscated-empty-string construct between every character of the payload - a
@@ -117,7 +117,7 @@ def tamper(payload):
       written = random_case_cmd + separator + arguments
       payload = re.sub(checks.blank_tolerant(settings.USER_APPLIED_CMD), lambda match: written, source)
       if len(settings.WHITESPACES) != 0:
-        payload = payload.replace(settings.SINGLE_WHITESPACE, settings.WHITESPACES[0])
+        payload = payload.replace(settings.SINGLE_WHITESPACE, settings.whitespace_as_written(settings.WHITESPACES[0]))
   return payload
 
 # eof

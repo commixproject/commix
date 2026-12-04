@@ -35,7 +35,7 @@ True and warns if the connection-error budget allows another attempt; False once
 def should_retry_connection_error(err):
   if settings.CONNECTION_ERROR_RETRIES < settings.MAX_CONNECTION_ERROR_RETRIES:
     settings.CONNECTION_ERROR_RETRIES = settings.CONNECTION_ERROR_RETRIES + 1
-    warn_msg = "Connection dropped (" + str(err) + "), reconnecting (" + str(settings.CONNECTION_ERROR_RETRIES) + "/" + str(settings.MAX_CONNECTION_ERROR_RETRIES) + ")."
+    warn_msg = "Connection dropped (" + str(getattr(err, "reason", err)) + "), reconnecting (" + str(settings.CONNECTION_ERROR_RETRIES) + "/" + str(settings.MAX_CONNECTION_ERROR_RETRIES) + ")."
     settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
     settings.VISIBLE_CONNECTION_ERRORS += 1
     return True

@@ -124,14 +124,25 @@ Read on its own as well as from inside a prompt, so that something about to be a
 """
 def predefined_answer(message):
   if settings.ANSWERS and any(_ in settings.ANSWERS for _ in ",="):
-    for item in settings.ANSWERS.split(','):
-      # Split once: an answer is free to hold "=" of its own, a URL with a query string most of
-      # all, and splitting on every one of them handed back the answer cut at the first.
-      question = item.split('=', 1)[0].strip()
-      answer = item.split('=', 1)[1] if '=' in item else None
+    for question, answer in answer_items():
       if answer and question.lower() in message.lower():
         return answer
   return None
+
+"""
+The '--answers' items as question and answer, an item without '=' continuing the answer before it.
+"""
+def answer_items():
+  items = []
+  for item in settings.ANSWERS.split(','):
+    # Split once: an answer is free to hold "=" of its own, a URL with a query string most of
+    # all, and splitting on every one of them handed back the answer cut at the first.
+    if '=' in item:
+      question, answer = item.split('=', 1)
+      items.append([question.strip(), answer])
+    elif items:
+      items[-1][1] += "," + item
+  return items
 
 def read_input(message, default=None, check_batch=True):
   # Close the spinner line before prompting unless the message is empty.

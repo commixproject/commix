@@ -63,6 +63,7 @@ def _boundary_combinations(whitespaces, prefixes, suffixes, separators, keep_out
   grammar_separators = separators if grammar_separators is None else grammar_separators
   # Asked of the function that puts the terminator there, so the two cannot drift apart.
   self_terminated = dict((separator, checks.terminate_payload("x", separator, keep_output) != "x") for separator in separators)
+  header_place = checks.in_header_place()
   tried = set()
   for whitespace in whitespaces:
     for prefix in prefixes:
@@ -71,6 +72,9 @@ def _boundary_combinations(whitespaces, prefixes, suffixes, separators, keep_out
           if suffix and self_terminated[separator] and suffix in grammar_separators:
             continue
           if suffix in settings.QUOTES and suffix != prefix:
+            continue
+          # A header value cannot carry a line break, so it would reach the target as the text '%0a'.
+          if header_place and re.search(r"[\r\n]", prefix + separator + suffix):
             continue
           # The same rule the payload is built under, so what is compared is what would be sent.
           effective = "" if (prefix + separator) in settings.JUNK_COMBINATION else prefix
@@ -372,43 +376,39 @@ def pseudo_terminal_shell(injector, separator, maxlen, TAG, cmd, prefix, suffix,
   # put the file there, and the shell offer being declined is not a reason to leave it behind.
   cleanup()
 
-  # Run one command through the confirmed injection point, reusing a stored answer where there is one.
+  # Run one command through the confirmed injection point, every time - a command the user gives is never answered out of the session.
   def execute_cmd(cmd):
-    _stored_shell = session_handler.export_stored_cmd(url, cmd, vuln_parameter)
-    if menu.options.ignore_session or not checks.usable_stored_cmd(_stored_shell):
-      shell = None
-      # Tried first, the created file read through whatever already tells this target's pages true
-      # from false - cheaper than the delay below and, unlike it, safe to ask for concurrently.
-      if technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED:
-        from src.core.techniques.tempfile_based import tfb_handler as oracle_handler
-        shell = oracle_handler.oracle_extract(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, TAG, cmd)
-      if shell is None:
-        time.sleep(timesec)
-        # The main command injection exploitation.
-        if settings.TIME_RELATED_ATTACK:
-          if technique == settings.INJECTION_TECHNIQUE.TIME_BASED:
-            check_exec_time, shell = injector.injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, url_time_response, technique)
-          else:
-            check_exec_time, shell = injector.injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter, filename, url_time_response, technique)
-          # Export injection result
-          checks.time_related_export_injection_results(cmd, separator, shell, check_exec_time)
+    shell = None
+    # Tried first, the created file read through whatever already tells this target's pages true
+    # from false - cheaper than the delay below and, unlike it, safe to ask for concurrently.
+    if technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED:
+      from src.core.techniques.tempfile_based import tfb_handler as oracle_handler
+      shell = oracle_handler.oracle_extract(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, TAG, cmd)
+    if shell is None:
+      time.sleep(timesec)
+      # The main command injection exploitation.
+      if settings.TIME_RELATED_ATTACK:
+        if technique == settings.INJECTION_TECHNIQUE.TIME_BASED:
+          check_exec_time, shell = injector.injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, url_time_response, technique)
         else:
-          # Through the same reading every other command takes, so the form settled before the first
-          # one holds in the shell as well, and each command is run once.
-          def send(command):
-            if technique == settings.INJECTION_TECHNIQUE.FILE_BASED:
-              response = injector.injection(separator, TAG, command, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter, filename, technique)
-            else:
-              response = injector.injection(separator, TAG, command, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, interpreter, filename, technique)
-            return injector.injection_results(response, TAG, command, technique, url, OUTPUT_TEXTFILE, timesec)
-          shell = execution.read_command_output(send, technique, cmd)
-      # Update logs with executed cmds and execution results.
-      logs.executed_command(filename, cmd, shell)
-      # Storing a known-incomplete result would serve it back as if it were the real output.
-      if shell and not menu.options.ignore_session and not settings.INCOMPLETE_OUTPUT:
-        session_handler.store_cmd(url, cmd, shell, vuln_parameter)
-    else:
-      shell = _stored_shell
+          check_exec_time, shell = injector.injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter, filename, url_time_response, technique)
+        # Export injection result
+        checks.time_related_export_injection_results(cmd, separator, shell, check_exec_time)
+      else:
+        # Through the same reading every other command takes, so the form settled before the first
+        # one holds in the shell as well, and each command is run once.
+        def send(command):
+          if technique == settings.INJECTION_TECHNIQUE.FILE_BASED:
+            response = injector.injection(separator, TAG, command, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter, filename, technique)
+          else:
+            response = injector.injection(separator, TAG, command, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, interpreter, filename, technique)
+          return injector.injection_results(response, TAG, command, technique, url, OUTPUT_TEXTFILE, timesec)
+        shell = execution.read_command_output(send, technique, cmd)
+    # Update logs with executed cmds and execution results.
+    logs.executed_command(filename, cmd, shell)
+    # Storing a known-incomplete result would serve it back as if it were the real output.
+    if shell and not menu.options.ignore_session and not settings.INCOMPLETE_OUTPUT:
+      session_handler.store_cmd(url, cmd, shell, vuln_parameter)
     return shell
 
   # The executor that reaches this point, kept for '--proof' to run its own experiment at the end.
@@ -832,7 +832,9 @@ def do_boolean_based_process(url, timesec, filename, http_request_method, inject
       return None
     # A true answer that comes back blocked while the false one is served is the protection talking,
     # not the target - a real finding reproduces the page the parameter already returns.
-    if str(code_true) in settings.WAF_BLOCK_HTTP_CODES and str(code_false).isdigit() and int(code_false) < 400:
+    # Not where that page is itself served with an error status: there a blocked-looking true answer is the target's own.
+    if str(code_true) in settings.WAF_BLOCK_HTTP_CODES and str(code_false).isdigit() and int(code_false) < 400 and \
+       not (str(settings.ORIGINAL_CODE).isdigit() and int(settings.ORIGINAL_CODE) >= 400):
       warn_msg = "The true and false answers differ only by a blocked HTTP " + str(code_true)
       warn_msg += " against " + str(code_false) + ", which reads as a protection rather than an injection."
       settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
@@ -956,11 +958,8 @@ An interactive shell over the content oracle, one command at a time.
 def boolean_based_pseudo_terminal_shell(separator, prefix, suffix, whitespace, vuln_parameter, http_request_method, url, filename, technique):
   from src.core.techniques.boolean_based import bb_injector as injector
 
-  # Run one command through the oracle, reusing a stored answer where there is one.
+  # Run one command through the oracle, every time - a command the user gives is never answered out of the session.
   def execute_cmd(cmd):
-    stored = session_handler.export_stored_cmd(url, cmd, vuln_parameter)
-    if not menu.options.ignore_session and checks.usable_stored_cmd(stored):
-      return stored
     shell = injector.injection(separator, cmd, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
     logs.executed_command(filename, cmd, shell)
     # Kept only when every character was read, as the main shell does.

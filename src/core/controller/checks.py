@@ -171,6 +171,31 @@ def detect_waf_in_page(response):
   return True
 
 """
+Whether the probe's refusal, served with an error status that is not a block, is the protection's page.
+
+Read only once the ordinary request has answered, and against the page that request was answered
+with: a refusal that does not read like that page is not the target's own, whatever its status.
+"""
+def detect_waf_in_refusal(err):
+  if settings.WAF_ENABLED or menu.options.skip_waf or settings.HOST_INJECTION or not settings.WAF_CHECK_BASELINE:
+    return False
+  code = str(getattr(err, "code", ""))
+  page = getattr(err, "page_text", None)
+  if not code.isdigit() or int(code) < 400 or code in settings.WAF_BLOCK_HTTP_CODES or page is None:
+    return False
+  if page == settings.WAF_CHECK_BASELINE or page_ratio(settings.WAF_CHECK_BASELINE, page) >= settings.WAF_CHECK_RATIO:
+    return False
+  settings.WAF_IDENTIFIED = identify_waf_in_text(page)
+  if settings.WAF_IDENTIFIED:
+    warn_msg = "'" + settings.WAF_IDENTIFIED + "' is protecting the target."
+  else:
+    warn_msg = "It seems some kind of WAF/IPS is protecting the target, refusing the probe with HTTP '" + code + "'."
+  settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+  settings.WAF_ENABLED = True
+  persist_waf_finding()
+  return True
+
+"""
 Detection of WAF/IPS protection.
 """
 def check_waf(url, http_request_method):
@@ -530,11 +555,13 @@ def process_injectable_value(payload, data, pollute=False):
   random_tag = settings.RANDOM_TAG
   while random_tag in settings.TESTABLE_VALUE or settings.TESTABLE_VALUE in random_tag:
     random_tag = ''.join(random.choice(string.ascii_uppercase + string.digits + string.ascii_lowercase) for _ in range(10))
-  masked = data.replace(settings.TESTABLE_VALUE, random_tag)
+  # Masked everywhere but inside the injection tag, which a one-letter value such as 'N' is part of.
+  masked = settings.INJECT_TAG.join(_.replace(settings.TESTABLE_VALUE, random_tag) for _ in data.split(settings.INJECT_TAG))
   if settings.TESTABLE_VALUE in masked.replace(settings.INJECT_TAG, ""):
     spliced = masked.replace(settings.INJECT_TAG, "").replace(settings.TESTABLE_VALUE, payload).replace(random_tag, settings.TESTABLE_VALUE)
   else:
-    spliced = masked.replace(random_tag + settings.INJECT_TAG, settings.INJECT_TAG).replace(settings.INJECT_TAG, payload).replace(random_tag, settings.TESTABLE_VALUE)
+    # The value goes with the tag on either side of it: a marker at its start leaves it behind the tag.
+    spliced = masked.replace(random_tag + settings.INJECT_TAG, settings.INJECT_TAG).replace(settings.INJECT_TAG + random_tag, settings.INJECT_TAG).replace(settings.INJECT_TAG, payload).replace(random_tag, settings.TESTABLE_VALUE)
   return polluted_parameter(spliced, payload) if pollute else spliced
 
 """
@@ -553,20 +580,23 @@ def remove_tags(data):
 """
 Process data with custom injection marker character ('*')
 """
-def process_custom_injection_data(data):
+def process_custom_injection_data(data, header_list=False):
   if not isinstance(data, str):
     # Safely return empty string if input is not a valid string
     return ""
 
   if settings.CUSTOM_INJECTION_MARKER is not None:
     lines = []
-    for line in data.split(settings.END_LINE.ESCAPED_LF):
+    # Only a '--headers' list is lines joined by an escaped newline; elsewhere one is part of a value.
+    for line in data.split(settings.END_LINE.ESCAPED_LF) if header_list else [data]:
       if not line.startswith(settings.ACCEPT) and settings.CUSTOM_INJECTION_MARKER_CHAR in line:
         if menu.options.test_parameter is not None and settings.CUSTOM_INJECTION_MARKER is False:
           line = remove_tags(line)
         line = line.replace(settings.CUSTOM_INJECTION_MARKER_CHAR, settings.ASTERISK_MARKER)
       lines.append(line)
-    
+    if not header_list:
+      return lines[0]
+
     # Remove duplicates, then rejoin lines
     # Taken off as the sequence it is, not as the set of characters it is written with: rstrip()
     # reads its argument as a set, so a value ending in 'n' or a backslash lost them here.
@@ -1083,14 +1113,15 @@ def connection_exceptions(err_msg):
     settings.print_data_to_stdout(settings.print_critical_msg(error_msg))
     raise SystemExit(settings.EXIT_FAILURE)
   # The attempt was counted when it was opened, so it is not counted again here.
+  shown = settings.VISIBLE_CONNECTION_ERRORS
   requests.request_failed(err_msg)
-  # Said, and waited for, only where the request is actually put again.
+  # Said, and waited for, only where the request is actually put again - and said once, not where the line above already did.
   if settings.MAX_RETRIES > 1 and stability.retries_left() and not stability.request_given_up():
     delay = stability.retry_delay_seconds()
     if delay:
       time.sleep(delay)
-    if not any((settings.MULTI_TARGETS, settings.CRAWLING,settings.REVERSE_TCP,settings.BIND_TCP)):
-      warn_msg = "Connection error (" + str(err_msg) + "), retrying request (" + str(stability.attempts_made()) + "/" + str(stability.request_retries()) + ")."
+    if not any((settings.MULTI_TARGETS, settings.CRAWLING,settings.REVERSE_TCP,settings.BIND_TCP)) and settings.VISIBLE_CONNECTION_ERRORS == shown:
+      warn_msg = "Connection error (" + str(getattr(err_msg, "reason", err_msg)) + "), retrying request (" + str(stability.attempts_made()) + "/" + str(stability.request_retries()) + ")."
       settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
       settings.VISIBLE_CONNECTION_ERRORS += 1
   if not settings.VALID_URL :
@@ -1282,13 +1313,18 @@ def injection_process(injection_type, technique, done=False, i=None, total=None)
 Check value inside boundaries.
 """
 def value_inside_boundaries(parameter, http_request_method):
+  # A regular expression is evaluated code, so only a code injection test asks about one.
+  if not (menu.options.eval_sink or settings.EVAL_BASED_STATE):
+    return parameter
   try:
     if isinstance(parameter, str):
       # Asked whether there are boundaries at all, rather than read off a match that may not be
       # there: a value carrying none raised on the spot, and the handler below took that for the
       # answer - which left it unable to tell a value with no boundaries from a fault in the
       # questions that follow, since both arrived here as the same silence.
-      bounded = re.search(r"=" + settings.VALUE_BOUNDARIES, parameter)
+      # Only a whole value written '/body/modifiers' is one; a path such as '/var/www/x' is not.
+      ends = "|".join(re.escape(_) for _ in set([settings.URL_PARAM_DELIMITER, settings.POST_DATA_PARAM_DELIMITER, "&"]))
+      bounded = re.search(r"=([\\/])(?:(?!" + ends + r").)+?\1[A-Za-z]*(?=" + ends + r"|\Z)", parameter)
       value_inside_boundaries = bounded.group() if bounded else None
       if value_inside_boundaries:
         pcre_mod_value = value_inside_boundaries + settings.PCRE_MODIFIER[1:2]
@@ -1296,8 +1332,8 @@ def value_inside_boundaries(parameter, http_request_method):
           while True:
             message = "It appears that provided value '" + value_inside_boundaries + "' has boundaries."
             message += " Do you want to add the PCRE '" + settings.PCRE_MODIFIER + "'"
-            message += " modifier outside boundaries? ('" + pcre_mod_value + "') [Y/n] "
-            modifier_check = common.read_input(message, default="Y", check_batch=True)
+            message += " modifier outside boundaries? ('" + pcre_mod_value + "') [y/N] "
+            modifier_check = common.read_input(message, default="N", check_batch=True)
             if modifier_check in settings.CHOICE_YES:
               parameter = parameter.replace(value_inside_boundaries, pcre_mod_value)
               value_inside_boundaries = pcre_mod_value
@@ -1316,8 +1352,8 @@ def value_inside_boundaries(parameter, http_request_method):
           value = value_inside_boundaries.replace(value, value + settings.CUSTOM_INJECTION_MARKER_CHAR)
           while True:
             message = "Do you want to inject the provided value '" + value + "' inside boundaries?"
-            message += " ('" + value + "') [Y/n] "
-            procced_option = common.read_input(message, default="Y", check_batch=True)
+            message += " ('" + value + "') [y/N] "
+            procced_option = common.read_input(message, default="N", check_batch=True)
             if procced_option in settings.CHOICE_YES:
               parameter = parameter.replace(value_inside_boundaries, value)
               break
@@ -1367,7 +1403,8 @@ The parameter is skipped for testing either way - what is asked here is whether 
 fetched again before every request, which is what a target that checks it requires.
 """
 def offer_anticsrf_token(parameter):
-  if settings.CSRF_TOKEN or menu.options.batch or settings.LOAD_SESSION:
+  # Asked under '--batch' too, where its default leaves the token alone unless '--answers' says otherwise.
+  if settings.CSRF_TOKEN or settings.LOAD_SESSION:
     return
   name = parameter.split("=")[0].strip()
   if not name or not any(name.lower().count(token) for token in settings.CSRF_TOKEN_PARAMETER_INFIXES):
@@ -1468,8 +1505,13 @@ def decompress_page(body, content_encoding):
   try:
     if content_encoding == "deflate":
       # Raw deflate, read in bounded steps rather than expanded whole and measured afterwards.
-      decompressor = zlib.decompressobj(-15)
-      body = decompressor.decompress(body, cap + 1)
+      # Raw deflate first, then the zlib-wrapped form the specification actually names.
+      try:
+        decompressor = zlib.decompressobj(-15)
+        body = decompressor.decompress(body, cap + 1)
+      except zlib.error:
+        decompressor = zlib.decompressobj(15)
+        body = decompressor.decompress(body, cap + 1)
       if len(body) > cap:
         raise ValueError("size too large")
       body += decompressor.flush()
@@ -2995,19 +3037,33 @@ def encode_payload(payload, url=None):
   per-cent sign: it is not part of a '%XX', the target reads it as the start of one, and a strict
   server answers 400 rather than running anything.
 
-  So a '%' with no two hex digits behind it is made '%25' first - unless a tamper script is in play,
-  since those write escapes of their own and this cannot tell theirs from a stray one. Not so for a
-  payload going into the path of 'url': the server decodes a path itself, and refuses one carrying
-  such a '%' whoever wrote it.
+  So a '%' with no two hex digits behind it is made '%25' first, whoever wrote it: no tamper script
+  writes an escape that is not one, and an escape that is one ('%XX') is left as it is.
   """
   # Sent as written, where the target is one that decodes what it is given a second time - or does
   # not decode it at all.
   if menu.options.skip_urlencode:
     return payload
   in_path = url is not None and settings.INJECT_TAG in re.split(r"[?#]", url, 1)[0]
-  if "%" in payload and (not menu.options.tamper or in_path):
+  if "%" in payload:
     payload = re.sub(r"%(?![0-9a-fA-F]{2})", "%25", payload)
-  return _urllib.parse.quote(payload, safe=settings.payload_safe_chars())
+  encoded = _urllib.parse.quote(payload, safe=settings.SAFE_PAYLOAD)
+  # A '+' gap is the form encoding of a space, so a literal '+' stays '%2B'; a path does not decode '+' at all.
+  if settings.plus_is_whitespace() and not in_path:
+    encoded = encoded.replace("%20", "+")
+  return encoded
+
+"""
+A payload for the cookie, URL-encoded unless the user answers not to: an ASP.NET target reads its cookies undecoded.
+"""
+def encode_cookie_payload(payload):
+  if menu.options.skip_urlencode:
+    return payload
+  if settings.COOKIE_URL_ENCODE is None:
+    aspx = _urllib.parse.urlparse(menu.options.url or "").path.lower().endswith(".aspx")
+    message = "Do you want the payloads put in the cookie URL-encoded? Some targets, ASP.NET among them, read cookie values undecoded. " + ("[y/N] " if aspx else "[Y/n] ")
+    settings.COOKIE_URL_ENCODE = common.read_input(message, default="N" if aspx else "Y", check_batch=True) in settings.CHOICE_YES
+  return encode_payload(payload) if settings.COOKIE_URL_ENCODE else payload
 
 def target_shell_label():
   """
@@ -3173,7 +3229,7 @@ def validate_tamper_scripts():
     return []
   # What '--tamper' named, then whatever this run adopted for the parameter in hand - the two are
   # kept in separate places and only ever read together, here.
-  raw_scripts = re.split(settings.PARAMETER_SPLITTING_REGEX, menu.options.tamper.lower()) if menu.options.tamper else []
+  raw_scripts = option_list(menu.options.tamper.lower()) if menu.options.tamper else []
   raw_scripts = raw_scripts + list(settings.AUTO_TAMPER)
   provided_scripts = list(dict.fromkeys(script.strip() for script in raw_scripts if script.strip()))
   available_scripts = list(tamper_script_paths().keys())
@@ -3894,16 +3950,27 @@ def enable_all_enumeration_options():
   menu.options.passwords = True
 
 """
+The items of a list option, split on any of its separators and stripped.
+"""
+def option_list(raw):
+  return [_.strip() for _ in re.split(settings.OPTION_LIST_SPLITTING_REGEX, raw or "") if _.strip()]
+
+"""
+The parameter names given as a list, split the way the option accepts them.
+"""
+def parse_parameter_list(raw):
+  if raw.startswith("="):
+    raw = raw[1:]
+  return [p.split("=")[0] if "=" in p else p for p in option_list(raw)]
+
+# Whether a parameter is one of the given names, compared as written and URL-decoded.
+def parameter_named(name, names):
+  return name in names or _urllib.parse.unquote(name) in [_urllib.parse.unquote(_) for _ in names]
+
+"""
 Parse -p/--skip into their own lists.
 """
 def check_provided_parameters():
-
-  # The parameter names given as a list, split the way the option accepts them.
-  def parse_parameter_list(raw):
-    if raw.startswith("="):
-      raw = raw[1:]
-    parsed = [p.strip() for p in raw.split(settings.PARAMETER_SPLITTING_REGEX)]
-    return [p.split("=")[0] if "=" in p else p for p in parsed if p]
 
   if menu.options.test_parameter:
     settings.TESTABLE_PARAMETERS_LIST = parse_parameter_list(menu.options.test_parameter)
@@ -3911,11 +3978,18 @@ def check_provided_parameters():
   if menu.options.skip_parameter:
     settings.SKIP_PARAMETERS_LIST = parse_parameter_list(menu.options.skip_parameter)
 
+  if menu.options.test_parameter and menu.options.skip_parameter:
+    if any(parameter_named(_, settings.SKIP_PARAMETERS_LIST) for _ in settings.TESTABLE_PARAMETERS_LIST):
+      err_msg = "The options '-p' and '--skip' cannot be used "
+      err_msg += "simultaneously for the same parameter(s)."
+      settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
+      raise SystemExit(settings.EXIT_FAILURE)
+
   # A plain list of names is accepted in place of an expression, and becomes one that matches those
   # names whole - so '--param-exclude="id,ses"' does not also exclude 'session_id'.
   if menu.options.param_exclude:
     if re.search(r"\A\w+,", menu.options.param_exclude):
-      menu.options.param_exclude = r"\A(" + "|".join(re.escape(_).strip() for _ in menu.options.param_exclude.split(settings.PARAMETER_SPLITTING_REGEX)) + r")\Z"
+      menu.options.param_exclude = r"\A(" + "|".join(re.escape(_.strip()) for _ in menu.options.param_exclude.split(settings.PARAMETER_SPLITTING_REGEX)) + r")\Z"
     try:
       re.compile(menu.options.param_exclude)
     except Exception as err:
@@ -3927,7 +4001,18 @@ def check_provided_parameters():
     settings.PARAM_FILTER_PLACES = [_.strip() for _ in menu.options.param_filter.upper().split(settings.PARAMETER_SPLITTING_REGEX) if _.strip()]
 
   if menu.options.randomize:
-    settings.RANDOMIZE_PARAMETERS_LIST = [_.strip() for _ in parse_parameter_list(menu.options.randomize) if _.strip()]
+    # Given as 'name=v1,v2;name2=...', each name is drawn from the values listed for it.
+    if all(_ in menu.options.randomize for _ in ("=", ",")):
+      settings.RANDOMIZE_PARAMETERS_LIST = []
+      for part in menu.options.randomize.split(";"):
+        name, separator, values = part.partition("=")
+        if not name.strip():
+          continue
+        settings.RANDOMIZE_PARAMETERS_LIST.append(name.strip())
+        if separator:
+          settings.RANDOM_POOL[name.strip()] = tuple(_.strip() for _ in values.split(",") if _.strip())
+    else:
+      settings.RANDOMIZE_PARAMETERS_LIST = parse_parameter_list(menu.options.randomize)
     # A parameter cannot be both the one carrying a new value every request and the one a payload
     # is placed in - the next request would rewrite the payload.
     clash = [_ for _ in settings.RANDOMIZE_PARAMETERS_LIST if _ in settings.TESTABLE_PARAMETERS_LIST]
@@ -3974,9 +4059,9 @@ def any_header_named(names):
 # Whether this parameter is one the run was told to test.
 def is_parameter_testable(name):
   if settings.TESTABLE_PARAMETERS_LIST:
-    return name in settings.TESTABLE_PARAMETERS_LIST
+    return parameter_named(name, settings.TESTABLE_PARAMETERS_LIST)
   if settings.SKIP_PARAMETERS_LIST:
-    return name not in settings.SKIP_PARAMETERS_LIST
+    return not parameter_named(name, settings.SKIP_PARAMETERS_LIST)
   return True
 
 """
@@ -3998,7 +4083,7 @@ Identify and print non-listed/skipped parameters that were provided but not part
 """
 def testable_parameters(url, check_parameters):
   if settings.SKIP_PARAMETERS_LIST:
-    skipped = [p for p in check_parameters if p in settings.SKIP_PARAMETERS_LIST]
+    skipped = [p for p in check_parameters if parameter_named(p, settings.SKIP_PARAMETERS_LIST)]
     if skipped:
       info_msg = "Skipping " + check_http_method(url) + " parameter" + ('', 's')[len(skipped) > 1] + " '" + ", ".join(skipped) + "'."
       settings.print_data_to_stdout(settings.print_info_msg(info_msg))
@@ -4006,10 +4091,10 @@ def testable_parameters(url, check_parameters):
   if settings.TESTABLE_PARAMETERS_LIST:
     settings.TESTABLE_PARAMETERS = bool(
       settings.TESTABLE_PARAMETERS or
-      any(p in check_parameters for p in settings.TESTABLE_PARAMETERS_LIST)
+      any(parameter_named(p, settings.TESTABLE_PARAMETERS_LIST) for p in check_parameters)
     )
 
-    non_listed_params = [p for p in settings.TESTABLE_PARAMETERS_LIST if p not in check_parameters]
+    non_listed_params = [p for p in settings.TESTABLE_PARAMETERS_LIST if not any(parameter_named(_, [p]) for _ in check_parameters)]
     if non_listed_params:
       http_method = check_http_method(url)
       if http_method not in settings.METHODS_WITH_NON_LISTED_PARAMS:
@@ -4739,7 +4824,7 @@ def tamper_rewrite_user_command(payload, tamper_name):
     if len(settings.WHITESPACES) != 0 and settings.WHITESPACES[0] != settings.SINGLE_WHITESPACE:
       rewrite = (tamper_outside_single_quotes if settings.WHITESPACES[0] in settings.DECODED_WHITESPACES
                  else tamper_outside_quoted_text)
-      payload = rewrite(payload, lambda part: tamper_blanks(part, settings.WHITESPACES[0]))
+      payload = rewrite(payload, lambda part: tamper_blanks(part, settings.whitespace_as_written(settings.WHITESPACES[0])))
   return payload
 
 def tamper_word_kept(word, preceding=""):
@@ -4864,6 +4949,7 @@ def waf_evasion_consent():
       return False
     message = "Do you want " + settings.APPLICATION + " to try bypassing it? [Y/n] "
     settings.WAF_EVASION_CONSENT = common.read_input(message, default="Y", check_batch=True).lower() != "n"
+    persist_waf_finding()
   # Answered here or in the run this one was resumed from - either way, what the request says about
   # itself is the first thing to answer, and is answered once.
   if settings.WAF_EVASION_CONSENT:
@@ -5042,8 +5128,10 @@ def tamper_scripts(stored_tamper_scripts):
         settings.print_data_to_stdout(settings.print_info_msg(info_msg))
       try:
         module = importlib.import_module(tamper_module_path(script))
-      except (ImportError, ValueError):
-        continue
+      except Exception as err:
+        err_msg = "Unable to import the tamper module '" + script + "' (" + str(err).strip() + ")."
+        settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
+        raise SystemExit(settings.EXIT_FAILURE)
       if not hasattr(module, "__tamper__"):
         err_msg = "Missing variable '__tamper__' "
         err_msg += "in tamper script '" + script + "'."
@@ -5108,7 +5196,7 @@ Enable a tamper script by name, skipping duplicates.
 def _enable_tamper_script(tamper_name):
   if settings.TAMPER_SCRIPTS[tamper_name]:
     return
-  provided = re.split(settings.PARAMETER_SPLITTING_REGEX, menu.options.tamper.lower()) if menu.options.tamper else []
+  provided = option_list(menu.options.tamper.lower()) if menu.options.tamper else []
   if tamper_name in provided or tamper_name in settings.AUTO_TAMPER:
     return
   settings.AUTO_TAMPER.append(tamper_name)
@@ -5349,7 +5437,7 @@ def absorb_encoding_tampers():
     return
   kept = []
   absorbed = None
-  for script in re.split(settings.PARAMETER_SPLITTING_REGEX, given):
+  for script in option_list(given):
     name = script.strip().lower()
     if name in settings.ENCODING_TAMPER_SCRIPTS:
       absorbed = settings.ENCODING_TAMPER_SCRIPTS[name]
@@ -5489,7 +5577,7 @@ def check_for_stored_tamper(payload):
     check_quotes(payload)
     tamper_scripts(stored_tamper_scripts=True)
     return
-  provided = re.split(settings.PARAMETER_SPLITTING_REGEX, menu.options.tamper.lower()) if menu.options.tamper else []
+  provided = option_list(menu.options.tamper.lower()) if menu.options.tamper else []
   settings.AUTO_TAMPER = [_ for _ in state.get("auto") or [] if _ in settings.TAMPER_SCRIPTS and _ not in provided]
   for name in settings.AUTO_TAMPER:
     settings.TAMPER_SCRIPTS[name] = True
@@ -5661,8 +5749,9 @@ Pretty-print data as valid JSON using 2-space indentation.
 """
 def format_json(data):
   nested_json_msg(data)
-  indent, separators = settings.JSON_FORMATTING
-  return json.dumps(data, indent=indent, ensure_ascii=False, separators=separators)
+  indent, separators, line_ending = settings.JSON_FORMATTING
+  # A newline inside a value is written escaped, so every one left is the layout's.
+  return json.dumps(data, indent=indent, ensure_ascii=False, separators=separators).replace(settings.END_LINE.LF, line_ending)
 
 """
 Put back the whitespace that sat between the XML tags, which the parameter split replaced.
@@ -5681,10 +5770,12 @@ A body that is reflowed no longer matches what the target was given, so keep the
 """
 def json_formatting(data):
   if settings.END_LINE.LF in data.strip():
-    return (2, None)
+    # The indent of the first indented line and the line ending the body is written with.
+    indent = re.search(r"\n([ \t]+)\S", data)
+    return (indent.group(1) if indent else 2, None, settings.END_LINE.CRLF if settings.END_LINE.CRLF in data else settings.END_LINE.LF)
   # Read from the separators alone: a ', ' inside a string is part of a value, not of the layout.
   layout = re.sub(r'"(?:[^"\\]|\\.)*"', '""', data)
-  return (None, (", ", ": ") if ", " in layout else (",", ":"))
+  return (None, (", ", ": ") if ", " in layout else (",", ":"), settings.END_LINE.LF)
 
 """
 A repeated key cannot survive being parsed into an object, so warn rather than drop one quietly.
@@ -7031,6 +7122,7 @@ def escape_file_content(content):
   content = content.replace("`", "\\`")
   content = content.replace("%", "%%")
   content = content.replace(settings.END_LINE.LF, "\\n")
+  content = content.replace(settings.END_LINE.CR, "\\r")
   return content
 
 """
@@ -7113,6 +7205,17 @@ def check_file(remote_file_path):
     cmd = settings.FILE_LIST_WIN + win_powershell_path(remote_file_path)
   else:
     cmd = settings.FILE_LIST + quoted_cmd(remote_file_path)
+    cmd = add_command_substitution(cmd)
+  return cmd
+
+"""
+The size of a file on the target, through the same path helpers as 'check_file()'.
+"""
+def check_file_size(remote_file_path):
+  if settings.TARGET_OS == settings.OS.WINDOWS:
+    cmd = settings.FILE_SIZE_WIN + win_powershell_path(remote_file_path) + ").Length\""
+  else:
+    cmd = settings.FILE_SIZE + quoted_cmd(remote_file_path)
     cmd = add_command_substitution(cmd)
   return cmd
 
@@ -7400,14 +7503,13 @@ def check_file_to_write(file_to_write=None, dest=None):
 
   if os.path.isfile(file_to_write):
     try:
-      with open(file_to_write, 'r', encoding=settings.DEFAULT_CODEC) as content_file:
+      with open(file_to_write, 'r', encoding=settings.DEFAULT_CODEC, newline='') as content_file:
         content = content_file.read()
     except (OSError, UnicodeDecodeError) as err:
       err_msg = "Unable to read the local file '" + file_to_write + "' (" + str(err) + "). "
       err_msg += "Note that '--file-write' does not support binary files."
       settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
       raise SystemExit(settings.EXIT_FAILURE)
-    content = content.replace(settings.END_LINE.CRLF, settings.END_LINE.LF).replace(settings.END_LINE.CR, settings.END_LINE.LF)
     if settings.TARGET_OS == settings.OS.WINDOWS:
       import base64
       content = base64.b64encode(content.encode(settings.DEFAULT_CODEC)).decode()
@@ -7426,18 +7528,24 @@ def check_file_to_write(file_to_write=None, dest=None):
   return file_to_write, dest_to_write, content
 
 """
-Display the result of an attempted file write to the remote target.
+Display the result of an attempted file write to the remote target, read off the size 'check_file_size()' printed.
 """
-def file_write_status(shell, dest_to_write):
+def file_write_status(shell, dest_to_write, local_size):
+  remote_size = str(shell or "").strip()
   if shell and settings.INCOMPLETE_OUTPUT:
     warn_msg = "The write to '" + dest_to_write + "' could not be verified - the confirmation "
     warn_msg += "output came back incomplete."
     settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
     return False
-  elif shell:
+  elif remote_size.isdigit() and int(remote_size) == local_size:
     info_msg = "The file has been successfully created in remote directory: '" + dest_to_write + "'."
     settings.print_data_to_stdout(settings.print_bold_info_msg(info_msg))
     return True
+  elif remote_size.isdigit():
+    warn_msg = "The file '" + dest_to_write + "' on the target is '" + str(int(remote_size)) + "' bytes against '"
+    warn_msg += str(local_size) + "' bytes locally, so it was not written as it is."
+    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+    return False
   else:
     warn_msg = "The file does not appear to exist in the remote directory '" + dest_to_write + "'. "
     warn_msg += "This could mean the write failed, or you do not have permission to write to that directory."
@@ -7472,11 +7580,11 @@ def upload_file(execute_cmd, file_to_write, dest_to_write, content):
     execute_cmd(cmd)
     execute_cmd(win_decode_b64_enc(fname, tmp_fname))
     execute_cmd(delete_tmp(tmp_fname))
-    shell = execute_cmd(check_file(dest_to_write))
+    shell = execute_cmd(check_file_size(dest_to_write))
   else:
     execute_cmd(write_content(content, dest_to_write))
-    shell = execute_cmd(remove_command_substitution(check_file(dest_to_write)))
-  return file_write_status(shell, dest_to_write)
+    shell = execute_cmd(remove_command_substitution(check_file_size(dest_to_write)))
+  return file_write_status(shell, dest_to_write, os.path.getsize(file_to_write))
 
 """
 Read a file from the target, through the given execute_cmd(cmd) -> output callback.
@@ -8317,9 +8425,7 @@ readline-safe prompt handed in as 'prompt'.
 """
 def resolve_menu_choice(full_text, prompt, default):
   if settings.ANSWERS and any(_ in settings.ANSWERS for _ in ",="):
-    for item in settings.ANSWERS.split(','):
-      question = item.split('=', 1)[0].strip()
-      answer = item.split('=', 1)[1] if '=' in item else None
+    for question, answer in common.answer_items():
       if answer and question.lower() in full_text.lower():
         settings.print_data_to_stdout(settings.print_message(prompt + str(answer)))
         return answer
@@ -9016,6 +9122,10 @@ def terminate_payload(payload, separator, keep_output=False):
   if keep_output and separator == settings.PIPE_SEPARATOR:
     return payload
   return payload + separator + (settings.NO_OPERATION if separator in settings.BINARY_SEPARATORS else "")
+
+# Whether the place under test is an HTTP header other than the cookie, whose value nothing URL-decodes.
+def in_header_place():
+  return bool(settings.USER_AGENT_INJECTION or settings.REFERER_INJECTION or settings.HOST_INJECTION or settings.CUSTOM_HEADER_INJECTION)
 
 """
 Rewrite LF characters in a file-based payload for header-based injection modes, or CRLF-normalize for non-Windows targets - the shared "new line fixation" logic in fb_payloads.py.

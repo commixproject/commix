@@ -20,7 +20,6 @@ import base64
 import binascii
 from src.core.parse import cmdline as menu
 from src.utils import settings
-from src.thirdparty.odict import OrderedDict
 from src.core.controller import checks
 from src.thirdparty.six.moves import urllib as _urllib
 
@@ -80,7 +79,15 @@ def _parse_har(content):
     if not host_present:
       lines.append(settings.HOST + ": " + parsed_url.netloc)
 
-    body = ((req.get("postData") or {}).get("text") or "")
+    post_data = req.get("postData") or {}
+    body = post_data.get("text") or ""
+    # HAR may give a form's fields as 'params' alone; they are decoded, so they are encoded back.
+    if not body and post_data.get("params"):
+      if "multipart" in (post_data.get("mimeType") or "").lower():
+        warn_msg = "The multipart body of a HAR entry is given as its fields only, so it cannot be rebuilt."
+        settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+      else:
+        body = "&".join(_urllib.parse.quote_plus(_.get("name") or "") + "=" + _urllib.parse.quote_plus(_.get("value") or "") for _ in post_data["params"])
     requests.append(settings.END_LINE.LF.join(lines) + settings.END_LINE.LF + settings.END_LINE.LF + body)
   return requests
 
@@ -144,30 +151,14 @@ def _target_signature(target):
 """
 Parse a single raw HTTP request into the target it describes.
 """
-"""
-A multipart body as the file holds it. The file is read with its line endings turned into line feeds,
-and a multipart body is cut into parts at CRLF - so where the file holds this one request, its body is
-taken from the file as written, boundaries, part headers and values alike. Any other body, and a
-request out of a file holding several, is left as it was read.
-"""
-def _multipart_body_as_written(request, request_file, body):
-  if not (re.search(settings.MULTIPART_RECOGNITION_REGEX, body) and checks.multipart_boundary(body)):
-    return body
-  try:
-    with open(request_file, encoding=settings.DEFAULT_CODEC, newline="") as file:
-      raw = file.read()
-  except (IOError, OSError, TypeError, ValueError):
-    return body
-  if raw.replace("\r\n", "\n") != request:
-    return body
-  match = re.search(r"\r?\n\r?\n", raw)
-  written = raw[match.end():].rstrip("\r\n") if match else ""
-  return written if written.replace("\r\n", "\n") == body else body
-
 def _parse_request(request, request_file):
-  # Normalize CRLF line endings.
-  request = request.replace(settings.END_LINE.CRLF, settings.END_LINE.LF)
   request = re.sub(r"\A[^\w]+", "", request)
+  # Line endings are normalised in the request line and the headers; the body keeps its own, line by line.
+  match = re.search(r"\r?\n\r?\n", request)
+  if match:
+    request = request[:match.start()].replace(settings.END_LINE.CRLF, settings.END_LINE.LF) + settings.END_LINE.LF * 2 + request[match.end():].rstrip(settings.END_LINE.CRLF)
+  else:
+    request = request.replace(settings.END_LINE.CRLF, settings.END_LINE.LF)
 
   if "HTTP/" not in request:
     return None
@@ -202,27 +193,8 @@ def _parse_request(request, request_file):
     c += 1
   if c < len(request_lines) and len(request_lines[c]) == 0:
     c += 1
-  # A body is line-based (multipart boundaries, XML, form data), so keep its line endings.
+  # A body is sent as the file holds it, whatever its type: its lines keep their own endings.
   target["data"] = settings.END_LINE.LF.join(request_lines[c:]).rstrip(settings.END_LINE.LF) if c < len(request_lines) else ""
-  target["data"] = _multipart_body_as_written(request, request_file, target["data"])
-
-  # Normalize a JSON body right away, so every request (including the first
-  # connectivity check) uses the same pretty-printed form, not the raw file layout.
-  if re.search(settings.JSON_RECOGNITION_REGEX, target["data"]) or re.search(settings.JSON_LIKE_RECOGNITION_REGEX, target["data"]):
-    try:
-      # Left as it was written where a key repeats - read into one, the others would be dropped from what is sent.
-      def _unique_pairs(pairs):
-        if len(set(key for key, _ in pairs)) != len(pairs):
-          raise ValueError("duplicate key")
-        return OrderedDict(pairs)
-      parsed = json.loads(target["data"], object_pairs_hook=_unique_pairs)
-      normalized = json.dumps(parsed, indent=2, ensure_ascii=False)
-      # Left as written where a number would be spelled differently by the one that is sent: '1.10' is not '1.1' to a target that reads the text.
-      as_text = lambda text: json.loads(text, parse_float=str, parse_int=str, object_pairs_hook=_unique_pairs)
-      if as_text(normalized) == as_text(target["data"]):
-        target["data"] = normalized
-    except Exception:
-      pass
   target["raw_headers"] = settings.END_LINE.ESCAPED_LF.join(request_headers)
 
   # Safely determine HTTP method
@@ -359,7 +331,8 @@ def parse_requests(request_file):
   try:
     if os.stat(request_file).st_size == 0:
       _invalid_data(request_file)
-    with open(request_file, encoding=settings.DEFAULT_CODEC) as file:
+    # Read as written: a body's line endings are part of what is sent.
+    with open(request_file, encoding=settings.DEFAULT_CODEC, newline="") as file:
       content = file.read()
   except IOError as err_msg:
     error_msg = "The '" + request_file + "' "
@@ -409,7 +382,8 @@ def parse_single_request(request_file, label):
     settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
     raise SystemExit(settings.EXIT_FAILURE)
   try:
-    with open(request_file, encoding=settings.DEFAULT_CODEC) as file:
+    # Read as written: a body's line endings are part of what is sent.
+    with open(request_file, encoding=settings.DEFAULT_CODEC, newline="") as file:
       content = file.read()
   except IOError as err_msg:
     error_msg = "The '" + request_file + "' " + str(err_msg.args[1]).lower() + "."

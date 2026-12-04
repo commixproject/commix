@@ -13,6 +13,8 @@ the Free Software Foundation, either version 3 of the License, or
 For more see the file 'readme/COPYING' for copying permission.
 """
 
+import random
+import string
 from src.core.parse import cmdline as menu
 from src.utils import common
 from src.utils import settings
@@ -110,6 +112,17 @@ def _calibrate_file_oracle(separator, prefix, suffix, whitespace, http_request_m
     # is what tells a real branch apart from noise the diff ratio alone cannot.
     again, vuln_parameter = bb_injector.answer(payload_true, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
     if again is not True:
+      continue
+    # Both questions again with a tag one character longer: a page that echoes the question answers by its text, not by what ran.
+    fresh_tag = ''.join(random.choice(string.ascii_uppercase) for _ in range(len(TAG) + 1))
+    echoed = False
+    for holds in (True, False):
+      fresh_payload = _oracle_payloads().oracle_decision(separator, fresh_tag, len(fresh_tag), OUTPUT_TEXTFILE, holds=holds)
+      fresh_answer, vuln_parameter = bb_injector.answer(fresh_payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
+      if fresh_answer is not holds:
+        echoed = True
+        break
+    if echoed:
       continue
     return bb_handler.Channel(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter), vuln_parameter, reported_payload_true
 

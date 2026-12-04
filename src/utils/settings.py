@@ -36,21 +36,25 @@ from src.thirdparty.six.moves import reload_module as _reload_module
 
 # argv checks
 def sys_argv_checks():
-  tamper_index = None
+  merged = {}
   for i in xrange(len(sys.argv)):
+    # Leading Unicode dashes, as copied from a page, are the '-' they stand for.
+    sys.argv[i] = re.sub(u"\\A(\u2010|\u2013|\u2212|\u2014|\u4e00|\u1680|\ufe63|\uff0d)+", lambda match: "-" * len(match.group(0)), sys.argv[i])
+    # A first argument that reads as an address is the target.
+    if i == 1 and re.search(r"\A(http|www\.|\w[\w.-]+\.\w{2,})", sys.argv[i]):
+      sys.argv[i] = "--url=" + sys.argv[i]
     # Disable coloring
     if sys.argv[i] == "--disable-coloring":
       from src.utils import colors
       colors.ENABLE_COLORING = False
-    """
-    Dirty hack from sqlmap [1], regarding merging of tamper script arguments (e.g. --tamper A --tamper B -> --tamper=A,B)
-    [1] https://github.com/sqlmapproject/sqlmap/commit/f4a0820dcb5fded8bc4d0363c91276eb9a3445ae
-    """
-    if sys.argv[i].startswith("--tamper"):
-      if tamper_index is None:
-        tamper_index = i if '=' in sys.argv[i] else (i + 1 if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith('-') else None)
+    # Repeated '--tamper', '--ignore-code' and '--skip' are merged into one list (e.g. --skip A --skip B -> --skip=A,B).
+    match = re.search(r"\A--(tamper|ignore-code|skip)(?!-)", sys.argv[i])
+    if match:
+      key = match.group(1)
+      if merged.get(key) is None:
+        merged[key] = i if '=' in sys.argv[i] else (i + 1 if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith('-') else None)
       else:
-        sys.argv[tamper_index] = sys.argv[tamper_index] + "," + (sys.argv[i].split('=')[1] if '=' in sys.argv[i] else (sys.argv[i + 1] if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith('-') else ""))
+        sys.argv[merged[key]] = sys.argv[merged[key]] + "," + (sys.argv[i].split('=')[1] if '=' in sys.argv[i] else (sys.argv[i + 1] if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith('-') else ""))
         sys.argv[i] = ""
 
 # argv checks
@@ -508,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "375"
+REVISION = "376"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -654,6 +658,12 @@ than replace one, and 'multiplespaces' repeats whichever is there - so a run tha
 def plus_is_whitespace():
   return any(substitute and set(substitute) == set("+") for substitute in WHITESPACES)
 
+# A '+' gap is written into the payload as the space it stands for; only a form-decoding carrier's encoding makes it '+'.
+def whitespace_as_written(whitespace):
+  if whitespace and set(whitespace) == set("+"):
+    return SINGLE_WHITESPACE * len(whitespace)
+  return whitespace
+
 """
 Safe query-string characters; allow '+' only when it is a whitespace substitute in use.
 """
@@ -661,14 +671,6 @@ def query_safe_chars():
   if plus_is_whitespace():
     return SAFE_QUERY + "+"
   return SAFE_QUERY
-
-"""
-Safe characters inside a payload, as above.
-"""
-def payload_safe_chars():
-  if plus_is_whitespace():
-    return SAFE_PAYLOAD + "+"
-  return SAFE_PAYLOAD
 
 # Default (windows) target host's python interpreter
 WIN_PYTHON_INTERPRETER = "python.exe"
@@ -1423,6 +1425,9 @@ WIN_FILE_READ = "powershell.exe get-Content "
 # List file
 FILE_LIST = "ls "
 FILE_LIST_WIN = "powershell.exe Test-Path -Path "
+# A file's size in bytes, printed as a number, or nothing where there is no file.
+FILE_SIZE = "wc -c <"
+FILE_SIZE_WIN = "powershell.exe -c \"(Get-Item -ErrorAction SilentlyContinue -LiteralPath "
 
 CERTUTIL_DECODE_CMD = "certutil -decode "
 
@@ -1748,6 +1753,10 @@ DEFAULT_TOR_HTTP_PORTS = (8123, 8118)
 
 # Cookie injection
 COOKIE_INJECTION = None
+# Whether a cookie payload is URL-encoded, asked once per target.
+COOKIE_URL_ENCODE = None
+# Whether '--skip-urlencode' was said to leave a form's payloads unencoded.
+SKIP_URLENCODE_WARNED = False
 
 HTTP_HEADERS_INJECTION = None
 # User-Agent injection
@@ -1802,6 +1811,8 @@ LIVE_COOKIES_TIMEOUT = 120
 
 # Split parameter value
 PARAMETER_SPLITTING_REGEX = ","
+# What separates the names given to '-p', '--skip', '--randomize' and '--tamper'.
+OPTION_LIST_SPLITTING_REGEX = r"[,;|]"
 
 # Delimiter used to separate parameters in POST request body
 POST_DATA_PARAM_DELIMITER = "&"
@@ -1880,6 +1891,8 @@ TARGET_APPLICATION = ""
 TARGET_APPLICATION_VERSION = ""
 # Unsupported target application(s) [1]
 # [1] https://github.com/commixproject/commix/wiki/Target-applications
+WEB_APPLICATION_EXTENSIONS = ("php", "php3", "php4", "php5", "php7", "phtml", "asp", "aspx", "ashx", "asmx", "jsp", "jspx", "do", "action", "cfm", "cgi", "pl", "py", "rb", "js", "lua")
+
 UNSUPPORTED_TARGET_APPLICATION = [
     ""
 ]
@@ -1916,8 +1929,8 @@ FRAGMENT_IGNORED = False
 # Whether repeated JSON keys have already been reported.
 DUPLICATE_JSON_KEYS_WARNED = False
 
-# Indentation and separators of the JSON body as supplied, so it is rebuilt the way it arrived.
-JSON_FORMATTING = (2, None)
+# Indentation, separators and line ending of the JSON body as supplied, so it is rebuilt the way it arrived.
+JSON_FORMATTING = (2, None, "\n")
 
 # Whitespace between the XML tags as supplied, so the body is rebuilt the way it arrived.
 XML_TAG_SEPARATORS = []
@@ -2108,8 +2121,6 @@ PROOF_EXECUTORS = []
 PROOF_DONE = False
 # (prefix, suffix, separator, whitespace) confirmed by one technique, tried first by the others.
 CONFIRMED_BOUNDARY = {}
-# Whether the "keep testing others" prompt already fired for this target.
-ASKED_KEEP_TESTING = False
 # Whether the user ended the detection phase - for the whole target, not for the parameter it was asked on.
 END_DETECTION = False
 # Post-detection actions (enumeration, file access, --os-cmd), deferred until quit().
@@ -2186,9 +2197,6 @@ class AUTH_TYPE(object):
   BEARER = "bearer"
   # Proved by a certificate presented while connecting, rather than by anything sent in a header.
   PKI = "pki"
-
-# Cached digest realm, discovered from the target's WWW-Authenticate challenge.
-DIGEST_AUTH_REALM = None
 
 RAW_HTTP_HEADERS = ""
 
@@ -2772,6 +2780,8 @@ RANDOMIZE_PARAMETERS_LIST = []
 # The target's own first page, and the values its '<select>' menus offer - a parameter that is a
 # menu is randomized by picking one of its own options, rather than by inventing a value.
 ORIGINAL_PAGE = ""
+# The status the target answered its own page with.
+ORIGINAL_CODE = None
 
 # Whether the target's page came back the same twice, and how alike the two samples were.
 PAGE_STABLE = None
@@ -3202,6 +3212,8 @@ PAGE_COMPRESSION = True
 # The most a page is decompressed into: a small response can name a very large one, and reading it
 # whole is how a target with nothing to hide empties this machine's memory.
 MAX_PAGE_SIZE = 100 * 1024 * 1024
+# Whether a page cut at that size has been said once.
+LARGE_PAGE_WARNED = False
 
 # The web server named by the 'Server' header, and the ones that are recognised.
 SERVER_BANNER = ""

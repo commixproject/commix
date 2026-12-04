@@ -278,7 +278,8 @@ Only those rows: an address answering to several parameters or techniques keeps 
 The stand-in recorded for a parameter goes with its last finding, as it is recorded with its first.
 """
 def discard_injection_points(url, http_request_method, points):
-  if menu.options.ignore_session or not os.path.isfile(settings.SESSION_FILE):
+  # A run that ignores the session still writes its findings there, so it takes back what it rejects.
+  if not os.path.isfile(settings.SESSION_FILE):
     return
   emptied = []
   try:
@@ -636,7 +637,10 @@ def check_stored_injection_points(url, check_parameter, http_request_method):
 
           cookie = restore_option(session[20] if len(session) > 20 else None, settings.USER_APPLIED_COOKIE, "cookie")
           if cookie:
+            # Remembered before it is replaced, so the next parameter is given back what this run was given.
+            checks.remember_before_replay(menu.options, "cookie")
             if settings.INJECT_TAG in cookie:
+              checks.remember_before_replay(settings, "COOKIE_INJECTION")
               settings.COOKIE_INJECTION = True
             menu.options.cookie = cookie
 
@@ -1001,40 +1005,60 @@ def import_waf_status(url, waf_enabled):
     with _session_connection() as conn:
       table = table_name(url) + "_waf"
       conn.execute("CREATE TABLE IF NOT EXISTS \"" + table + "\" (waf_enabled VARCHAR);")
+      # Whether the user agreed to answer it, kept with it, so a resumed run is not asked again.
+      _ensure_columns(conn, table, (("evasion_consent", "VARCHAR"),))
       conn.execute("DELETE FROM \"" + table + "\";")
-      conn.execute("INSERT INTO \"" + table + "\" (waf_enabled) VALUES (?)", (str(waf_enabled),))
+      conn.execute("INSERT INTO \"" + table + "\" (waf_enabled, evasion_consent) VALUES (?, ?)", (str(waf_enabled), str(settings.WAF_EVASION_CONSENT)))
       conn.commit()
   except (sqlite3.OperationalError, sqlite3.DatabaseError):
     pass
 
 """
-Retrieve a previously stored WAF/IPS detection result for the given target.
-Returns None if nothing is stored yet.
+Retrieve a previously stored WAF/IPS detection result for the given target, with the evasion consent
+stored beside it. Returns None if nothing is stored yet.
 """
-def check_stored_waf_status(url):
+def check_stored_waf_status(url, session_file=None):
+  # Read before the run has a session of its own, so a file that is not there is not made by asking.
+  if session_file is not None and not os.path.isfile(session_file):
+    return None
   try:
-    with _session_connection() as conn:
+    with _session_connection(session_file) as conn:
       table = table_name(url) + "_waf"
       if not table_exists(conn, table):
         return None
-      row = conn.execute("SELECT waf_enabled FROM \"" + table + "\" LIMIT 1;").fetchone()
-      return row[0] == "True" if row else None
+      _ensure_columns(conn, table, (("evasion_consent", "VARCHAR"),))
+      row = conn.execute("SELECT waf_enabled, evasion_consent FROM \"" + table + "\" LIMIT 1;").fetchone()
+      return (row[0] == "True", {"True": True, "False": False}.get(row[1])) if row else None
   except (sqlite3.OperationalError, sqlite3.DatabaseError):
     return None
 
 """
-Restore a WAF/IPS finding from a previous session, before testing starts.
+Restore a WAF/IPS finding from a previous session, before testing starts. True where one was stored.
 """
-def restore_waf_status(url):
+def restore_waf_status(url, session_file=None):
   # A run that asked for no heuristics gets none, cached or otherwise: what is restored here was
   # learned by a heuristic probe, and it goes on to decide how the tamper scripts behave.
   if menu.options.skip_waf or menu.options.ignore_session or menu.options.flush_session \
      or menu.options.skip_heuristics:
-    return
-  if not settings.WAF_ENABLED and check_stored_waf_status(url):
+    return False
+  stored = check_stored_waf_status(url, session_file)
+  if stored is None:
+    return False
+  if not settings.WAF_ENABLED and stored[0]:
     settings.WAF_ENABLED = True
     info_msg = "Previous session heuristics detected that the target is protected by some kind of WAF/IPS."
     settings.print_data_to_stdout(settings.print_info_msg(info_msg))
+  if settings.WAF_EVASION_CONSENT is None:
+    settings.WAF_EVASION_CONSENT = stored[1]
+  return True
+
+"""
+Keep what the protection check of this run found, so a later run against the target need not send it again.
+"""
+def store_waf_status(url):
+  if menu.options.skip_waf or menu.options.ignore_session:
+    return
+  import_waf_status(url, settings.WAF_ENABLED)
 
 """
 Store the operating system the target answered as, so a later run against it does not have to work

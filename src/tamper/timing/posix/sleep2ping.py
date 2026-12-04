@@ -24,7 +24,7 @@ Reference: https://man7.org/linux/man-pages/man8/ping.8.html
 """
 
 __tamper__ = "sleep2ping"
-__priority__ = settings.PRIORITY.NORMAL
+__priority__ = settings.PRIORITY.HIGHER
 
 # Why this script cannot be applied to the target at hand, or nothing where it can.
 def dependencies():

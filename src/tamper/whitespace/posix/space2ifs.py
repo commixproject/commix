@@ -32,7 +32,13 @@ space2ifs = "${IFS}"
 
 # Why this script cannot be applied to the target at hand, or nothing where it can.
 def dependencies():
-  return checks.tamper_dep_unix_only(__tamper__)
+  incompatible = checks.tamper_dep_eval_incompatible(__tamper__)
+  # Refused once code injection is in play, the substitute it already set is taken back with it.
+  if incompatible and space2ifs in settings.WHITESPACES:
+    settings.WHITESPACES.remove(space2ifs)
+    if len(settings.WHITESPACES) == 0:
+      settings.WHITESPACES.append(settings.SINGLE_WHITESPACE)
+  return incompatible or checks.tamper_dep_unix_only(__tamper__)
 
 if not settings.TAMPER_SCRIPTS[__tamper__]:
   settings.TAMPER_SCRIPTS[__tamper__] = True

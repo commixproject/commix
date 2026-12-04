@@ -15,6 +15,8 @@ For more see the file 'readme/COPYING' for copying permission.
 
 import os
 import sys
+import json
+import collections
 import socket
 import shutil
 import tempfile
@@ -201,9 +203,8 @@ class LogfileTarget(_OfflineRequests):
 
 class AMultipartBodyIsSentAsTheFileHoldsIt(_OfflineRequests):
   """
-  A captured file is read with its line endings turned into line feeds, and a multipart body is cut
-  into parts at CRLF. A multipart body is taken from the file as written - its boundaries, its part
-  headers and every value, a file's own line feeds included; any other body is read as before.
+  A multipart body is cut into parts at CRLF, so it is taken from the file as written - its
+  boundaries, its part headers and every value, a file's own line feeds included.
   """
   BODY = ('--BB\r\nContent-Disposition: form-data; name="host"\r\n\r\n127.0.0.1\r\n'
           '--BB\r\nContent-Disposition: form-data; name="note"\r\n\r\nline one\r\nline two\r\n'
@@ -229,9 +230,79 @@ class AMultipartBodyIsSentAsTheFileHoldsIt(_OfflineRequests):
     body = self.BODY.replace("\r\n", "\n")
     self.assertEqual(body, self._data(self._request(body, "multipart/form-data; boundary=BB", newline="\n")))
 
-  def test_any_other_body_is_read_as_before(self):
+class EveryBodyIsSentAsTheFileHoldsIt(_OfflineRequests):
+  """
+  Any other body kept its lines but lost their carriage returns, and a JSON one was laid out again
+  with an indent of its own - bytes and a length other than those the request was captured with.
+  """
+  _request = AMultipartBodyIsSentAsTheFileHoldsIt._request
+  _data = AMultipartBodyIsSentAsTheFileHoldsIt._data
+
+  def test_an_xml_body_keeps_its_line_endings(self):
     xml = "<root>\r\n  <host>127.0.0.1</host>\r\n</root>"
-    self.assertEqual(xml.replace("\r\n", "\n"), self._data(self._request(xml, "application/xml")))
+    self.assertEqual(xml, self._data(self._request(xml, "application/xml")))
+
+  def test_a_compact_json_body_is_left_compact(self):
+    body = '{"a":"1","b":"2"}'
+    self.assertEqual(body, self._data(self._request(body, "application/json")))
+
+  def test_a_json_body_keeps_its_indent_and_line_endings(self):
+    body = '{\r\n    "a": "1",\r\n    "b": "2"\r\n}'
+    self.assertEqual(body, self._data(self._request(body, "application/json")))
+
+  def test_a_json_body_rebuilt_with_a_payload_is_laid_out_alike(self):
+    from src.core.controller import checks
+    body = '{\r\n    "a": "1",\r\n    "b": [\r\n        2\r\n    ]\r\n}'
+    state = settings.JSON_FORMATTING
+    try:
+      settings.JSON_FORMATTING = checks.json_formatting(body)
+      self.assertEqual(body, checks.format_json(json.loads(body, object_pairs_hook=collections.OrderedDict)))
+    finally:
+      settings.JSON_FORMATTING = state
 
 if __name__ == "__main__":
   unittest.main()
+
+class ARandomizedFieldIsRefreshedInEveryBodyFormat(unittest.TestCase):
+  """
+  '--randomize' read 'name=value' alone, so a JSON, XML or multipart field kept the first value it
+  was given in every request - the stale nonce the option exists to avoid.
+  """
+  def setUp(self):
+    from src.utils import settings
+    from src.core.parse import cmdline as menu
+    self.settings, self.menu = settings, menu
+    self._state = (settings.RANDOMIZE_PARAMETERS_LIST, menu.options.cookie)
+    settings.RANDOMIZE_PARAMETERS_LIST, menu.options.cookie = ["r"], None
+
+  def tearDown(self):
+    self.settings.RANDOMIZE_PARAMETERS_LIST, self.menu.options.cookie = self._state
+
+  def _sent(self, body):
+    from src.thirdparty.six.moves import urllib as _urllib
+    from src.core.requests import headers
+    request = _urllib.request.Request("http://t/x", body.encode("utf-8"), method="POST")
+    return headers.randomize_parameters(request).data.decode("utf-8")
+
+  def test_a_json_field(self):
+    import json
+    sent = json.loads(self._sent('{"r":"12345","a":"12345"}'))
+    self.assertNotEqual("12345", sent["r"])
+    self.assertEqual("12345", sent["a"])
+
+  def test_an_xml_element(self):
+    sent = self._sent("<x><r>12345</r><a>12345</a></x>")
+    self.assertNotIn("<r>12345</r>", sent)
+    self.assertIn("<a>12345</a>", sent)
+    self.assertRegex(sent, r"\A<x><r>\w+</r><a>12345</a></x>\Z")
+
+  def test_a_multipart_field(self):
+    body = '--BB\r\nContent-Disposition: form-data; name="r"\r\n\r\n12345\r\n--BB\r\nContent-Disposition: form-data; name="a"\r\n\r\n12345\r\n--BB--\r\n'
+    sent = self._sent(body)
+    self.assertNotIn('name="r"\r\n\r\n12345\r\n', sent)
+    self.assertIn('name="a"\r\n\r\n12345\r\n', sent)
+
+  def test_a_form_field_as_before(self):
+    sent = self._sent("r=12345&a=12345")
+    self.assertNotIn("r=12345", sent)
+    self.assertIn("a=12345", sent)

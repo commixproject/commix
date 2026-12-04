@@ -249,3 +249,33 @@ class AFileThatHoldsSecretsIsTheOwnersAlone(unittest.TestCase):
     finally:
       settings.print_data_to_stdout = out
     self.assertEqual(0o600, stat.S_IMODE(os.stat(path).st_mode))
+
+class TheParameterDelimiterSplitsTheQueryAndTheBodyAlike(unittest.TestCase):
+  """
+  Named with '--param-del', the character splits every place it appears in - a query given beside
+  a body included, whose second parameter was otherwise never one of its own.
+  """
+  def setUp(self):
+    self._state = (menu.options.pdel, menu.options.data, settings.CRAWLING, settings.URL_PARAM_DELIMITER, settings.POST_DATA_PARAM_DELIMITER)
+
+  def tearDown(self):
+    (menu.options.pdel, menu.options.data, settings.CRAWLING, settings.URL_PARAM_DELIMITER, settings.POST_DATA_PARAM_DELIMITER) = self._state
+
+  def _delimiters(self, url, data):
+    from src.core import main
+    menu.options.pdel, menu.options.data, settings.CRAWLING = ";", data, False
+    settings.URL_PARAM_DELIMITER = settings.POST_DATA_PARAM_DELIMITER = "&"
+    main.set_parameter_delimiters(url)
+    return settings.URL_PARAM_DELIMITER, settings.POST_DATA_PARAM_DELIMITER
+
+  def test_the_query_beside_a_body(self):
+    self.assertEqual((";", "&"), self._delimiters("http://t/?a=1;b=2", "c=3"))
+
+  def test_both(self):
+    self.assertEqual((";", ";"), self._delimiters("http://t/?a=1;b=2", "c=3;d=4"))
+
+  def test_the_query_alone(self):
+    self.assertEqual((";", "&"), self._delimiters("http://t/?a=1;b=2", None))
+
+  def test_where_it_is_not_found_nothing_changes(self):
+    self.assertEqual(("&", ";"), self._delimiters("http://t/?a=1&b=2", "c=3;d=4"))

@@ -248,6 +248,8 @@ def init_request(url, http_request_method):
      (settings.MULTI_TARGETS or settings.CRAWLING or menu.options.requestfile or menu.options.logfile):
     menu.options.cookie = cookies.load_cookies(url, strict=False)
   defined_http_headers(url)
+  # Before anything is sent to it: a name that does not resolve is said to be one, not a dropped connection.
+  checks.check_connection(url)
 
   try:
     if settings.VERBOSITY_LEVEL != 0:
@@ -260,11 +262,10 @@ def init_request(url, http_request_method):
       if not proxy.is_socks():
         probe_handlers.append(_urllib.request.ProxyHandler({settings.SCHEME: menu.options.proxy}))
     if menu.options.auth_cred and menu.options.auth_type and menu.options.auth_type.lower() == settings.AUTH_TYPE.DIGEST:
-      if settings.DIGEST_AUTH_REALM is None:
-        settings.DIGEST_AUTH_REALM = headers.discover_digest_realm(url)
-      digest_handler = _urllib.request.HTTPDigestAuthHandler()
+      # Whatever realm the target names is answered, so nothing has to be asked of it beforehand.
+      digest_handler = _urllib.request.HTTPDigestAuthHandler(_urllib.request.HTTPPasswordMgrWithDefaultRealm())
       username, _sep, password = menu.options.auth_cred.partition(":")
-      digest_handler.add_password(settings.DIGEST_AUTH_REALM, url, username, password)
+      digest_handler.add_password(None, url, username, password)
       probe_handlers.append(digest_handler)
     probe_handlers.append(_urllib.request.HTTPSHandler(context=settings.unverified_context()))
     opener = _urllib.request.build_opener(*probe_handlers)
@@ -274,17 +275,22 @@ def init_request(url, http_request_method):
     # part of the value, and left in it changes what the target answers - which the check then reads
     # as a protection answering in place of the page.
     probe_request = build_request(url, http_request_method, unmarked=True)
-    if menu.options.proxy and not menu.options.tor and not menu.options.ignore_proxy:
-      proxy.apply_to_request(probe_request)
-    response = opener.open(probe_request, timeout=settings.TIMEOUT)
+    # Through the path every request takes, so it is counted, paced, handed to the hooks and logged like
+    # the rest - while the first connection is still what the run is testing.
+    init_test = settings.INIT_TEST
+    response = headers.check_http_traffic(probe_request)
+    settings.INIT_TEST = init_test
+    if response is None:
+      response = headers.resend(probe_request)
     # What an ordinary request is answered with, kept for the protection check further on - which
     # reads an obvious attack's answer against this one rather than against its status code. Read
     # through the same helper every other reader of a page goes through, so the body stays
     # available to whatever reads this response next.
-    requests.capture_original_page(response)
-    settings.WAF_CHECK_BASELINE = settings.ORIGINAL_PAGE
-    if response.geturl() != checks.remove_tags(url):
-      redirect_url = response.geturl()
+    if response:
+      requests.capture_original_page(response)
+      settings.WAF_CHECK_BASELINE = settings.ORIGINAL_PAGE
+      if response.geturl() != checks.remove_tags(url):
+        redirect_url = response.geturl()
 
   except _urllib.error.HTTPError as e:
     from_http_error = True
@@ -310,7 +316,6 @@ def init_request(url, http_request_method):
   if menu.options.check_internet:
     check_internet(url)
 
-  checks.check_connection(url)
   settings.CUSTOM_INJECTION_MARKER = checks.custom_injection_marker_character(url, http_request_method)
 
   return request, url
@@ -327,6 +332,11 @@ def url_response(url, http_request_method):
 
   # Check if http / https
   url = checks.check_http_s(url)
+  # Before the connection below rather than after it: the retry budget this target is given is read
+  # against this count, and the last target's traffic would have spent all of it before a request.
+  if settings.MULTI_TARGETS or settings.CRAWLING:
+    # initiate total of requests
+    settings.TOTAL_OF_REQUESTS = 0
   request, url = init_request(url, http_request_method)
   # Set early so WAF detection can persist the finding.
   settings.TARGET_URL = _urllib.parse.urlparse(url).hostname
@@ -334,14 +344,15 @@ def url_response(url, http_request_method):
   settings.INIT_CONNECTION_TIME = None
   settings.INIT_CONNECTION_FETCH_TIME = None
   settings.INIT_CONNECTION_URL = None
-  # Before the connection below rather than after it: the retry budget this target is given is read
-  # against this count, and the last target's traffic would have spent all of it before a request.
-  if settings.MULTI_TARGETS or settings.CRAWLING:
-    # initiate total of requests
-    settings.TOTAL_OF_REQUESTS = 0
 
   conn_request, conn_url = request, url
   do_waf = not menu.options.skip_waf
+  # A protection an earlier run against this target already looked for is not looked for again.
+  if do_waf and session_handler.restore_waf_status(url, session_handler.compute_expected_session_file(url)):
+    do_waf = False
+    if settings.WAF_ENABLED and checks.waf_evasion_consent():
+      checks.apply_waf_transport_evasion()
+      conn_request = request = build_request(url, http_request_method)
   if do_waf:
     settings.COOKIE_INJECTION = None
     conn_request, conn_url = checks.check_waf(url, http_request_method)
@@ -354,17 +365,24 @@ def url_response(url, http_request_method):
     checks.detect_waf_in_page(response)
     # The probe being blocked is the detection doing its job, not the target being unreachable:
     # answer the protection and reconnect with the request that was asked for.
-    if response is False and settings.WAF_ENABLED:
+    # Any refusal of the probe, not only a block-like status: the ordinary request still decides whether the target answers.
+    if response is False and not settings.TARGET_UNUSABLE:
+      # What the probe was refused with, read against the ordinary answer once there is one.
+      probe_error = stability.last_http_error()
       # Asked before the request is sent again, and whether or not there is a body to frame as
       # chunks: what the request says about itself is read before anything it carries is.
-      checks.waf_evasion_consent()
-      checks.apply_waf_transport_evasion()
+      if settings.WAF_ENABLED:
+        checks.waf_evasion_consent()
+        checks.apply_waf_transport_evasion()
       # Built again rather than sent again: what the evasion settles - the headers the request
       # names itself with, and whether its body goes as chunks - is put on a request as it is
       # built, and this one was built before any of it was known.
       request = build_request(url, http_request_method)
       _conn_start = time.time()
       response = examine_request(request, url)
+      if response is not False and response is not None and checks.detect_waf_in_refusal(probe_error):
+        checks.waf_evasion_consent()
+        checks.apply_waf_transport_evasion()
   # Found unusable rather than merely unanswered, so the phases behind this are not spent on it.
   if settings.TARGET_UNUSABLE:
     return False, url
@@ -397,7 +415,6 @@ def init_injection(url):
   # Reset injection checker and technique flags
   settings.PENDING_FILE_CLEANUPS = {}
   settings.CONFIRMED_INJECTION_POINTS = []
-  settings.ASKED_KEEP_TESTING = False
   settings.PENDING_POST_DETECTION_ACTIONS = []
   settings.ORACLE_STATES = {}
   settings.OS_CMD_DONE = False
@@ -634,6 +651,7 @@ def main(filename, url, http_request_method):
 
     if menu.options.flush_session:
       session_handler.flush()
+    session_handler.store_waf_status(url)
 
     url = check_value_inside_boundaries(url, http_request_method)
 
@@ -651,13 +669,9 @@ def main(filename, url, http_request_method):
 
     # -p naming a header/cookie needs a higher level than the default - bump it automatically.
     if not menu.options.level and menu.options.test_parameter:
-      test_names = [p.split("=")[0].strip().lower() for p in menu.options.test_parameter.split(settings.PARAMETER_SPLITTING_REGEX)]
-      raw_headers = menu.options.headers or menu.options.header
-      custom_header_names = [h.split(":", 1)[0].strip().lower() for h in raw_headers.split(settings.END_LINE.ESCAPED_LF) if ":" in h] if raw_headers else []
-      if any(name in ("user-agent", "referer", "host") for name in test_names) or any(name in custom_header_names for name in test_names):
-        settings.INJECTION_LEVEL = settings.USER_APPLIED_LEVEL = settings.HTTP_HEADER_INJECTION_LEVEL
-      elif "cookie" in test_names:
-        settings.INJECTION_LEVEL = settings.USER_APPLIED_LEVEL = settings.COOKIE_INJECTION_LEVEL
+      level = level_named_by_test_parameter()
+      if level:
+        settings.INJECTION_LEVEL = settings.USER_APPLIED_LEVEL = level
 
     # A marker placed in a header or a cookie picks the injection point out the same way '-p' does,
     # so it calls for the same level - and without it the place is tested with boundaries that
@@ -677,15 +691,6 @@ def main(filename, url, http_request_method):
       err_msg += "must be an integer value from range [1, 3]."
       settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
       raise SystemExit(settings.EXIT_FAILURE)
-
-    if menu.options.test_parameter and menu.options.skip_parameter:
-      test_names = {p.split("=")[0] for p in menu.options.test_parameter.split(settings.PARAMETER_SPLITTING_REGEX)}
-      skip_names = {p.split("=")[0] for p in menu.options.skip_parameter.split(settings.PARAMETER_SPLITTING_REGEX)}
-      if test_names & skip_names:
-        err_msg = "The options '-p' and '--skip' cannot be used "
-        err_msg += "simultaneously for the same parameter(s)."
-        settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
-        raise SystemExit(settings.EXIT_FAILURE)
 
     if menu.options.ignore_session:
       # Ignore session
@@ -807,13 +812,15 @@ def main(filename, url, http_request_method):
           requests.capture_original_page(response)
           """
           The second sample, and the regions it marks as moving on their own, are what a parameter
-          is compared against - so they are worth a request only where something compares one.
-          Nothing in the detection does: a technique reads its own output back out of the response,
-          and the comparison serves the dynamism check alone, which only decides anything under
-          '--skip-static'.
+          is compared against - so they are worth a request only where something compares one: the
+          boolean technique, which reads its answers by comparing pages unless '--string',
+          '--not-string', '--regexp' or '--code' names what an answer looks like, and the dynamism
+          check, which decides anything only under '--skip-static'.
           """
-          if not settings.LIKELY_RESUME and menu.options.skip_static:
+          if not settings.LIKELY_RESUME and (menu.options.skip_static or \
+             (checks.technique_selected("b", eval_sink=bool(menu.options.eval_sink)) and not checks.boolean_oracle_given())):
             requests.is_url_content_stable(settings.INIT_CONNECTION_URL or url, response, settings.INIT_CONNECTION_FETCH_TIME, http_request_method)
+          if not settings.LIKELY_RESUME and menu.options.skip_static:
             info_msg = "Performing heuristic (passive) test on the target URL."
             settings.print_data_to_stdout(settings.print_info_msg(info_msg))
           # Webpage encoding detection.
@@ -907,6 +914,31 @@ Everything a run does before it has a target, and the dispatch that finds them.
 Called rather than executed on import: what the module does on the way in is otherwise the
 program itself, and nothing above can be reached without running all of it.
 """
+"""
+The level a '-p' list calls for: a header named by any of its names, or a cookie or one of its parameters.
+"""
+def level_named_by_test_parameter():
+  test_names = [_.lower() for _ in checks.parse_parameter_list(menu.options.test_parameter or "")]
+  raw_headers = menu.options.headers or menu.options.header
+  custom_header_names = [h.split(":", 1)[0].strip().lower() for h in raw_headers.split(settings.END_LINE.ESCAPED_LF) if ":" in h] if raw_headers else []
+  cookie_names = [c.split("=", 1)[0].strip().lower() for c in (menu.options.cookie or "").split(menu.options.cdel or settings.COOKIE_PARAM_DELIMITER) if "=" in c]
+  if checks.any_header_named(test_names) or any(name in custom_header_names for name in test_names):
+    return settings.HTTP_HEADER_INJECTION_LEVEL
+  if "cookie" in test_names or any(name in cookie_names for name in test_names):
+    return settings.COOKIE_INJECTION_LEVEL
+  return None
+
+"""
+The character '--param-del' names splits the query and the body alike, wherever it is found.
+"""
+def set_parameter_delimiters(url):
+  if not menu.options.pdel:
+    return
+  if menu.options.data and not settings.CRAWLING and menu.options.pdel in menu.options.data:
+    settings.POST_DATA_PARAM_DELIMITER = menu.options.pdel
+  if url and menu.options.pdel in url:
+    settings.URL_PARAM_DELIMITER = menu.options.pdel
+
 def run():
   # Bound here and read back by scan_parsed_targets(), which walks a list of targets in turn.
   global response, url, filename
@@ -985,14 +1017,8 @@ def run():
 
       if menu.options.data and not settings.CRAWLING:
         settings.USER_DEFINED_POST_DATA = menu.options.data
-        # Check if defined character used for splitting parameter values.
-        if menu.options.pdel and menu.options.pdel in settings.USER_DEFINED_POST_DATA:
-          settings.POST_DATA_PARAM_DELIMITER = menu.options.pdel
-      else:
-        # Check if defined character used for splitting parameter values.
-        if menu.options.pdel and menu.options.pdel in url:
-          settings.URL_PARAM_DELIMITER = menu.options.pdel
-        
+      set_parameter_delimiters(url)
+
       http_request_method  = checks.check_http_method(url)
       # A request / proxy log file holding more than one request is tested target by target.
       if len(settings.MULTI_REQUEST_TARGETS) > 1 and not settings.CRAWLING:

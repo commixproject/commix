@@ -111,6 +111,9 @@ Print HTTP response headers / Body.
 """
 def print_http_response(response_headers, code, page):
   try:
+    # A redirect this answer was reached through is checked as well as the answer itself.
+    if settings.REDIRECT_CODE and int(settings.REDIRECT_CODE) in settings.ABORT_CODE:
+      code = settings.REDIRECT_CODE
     if int(code) in settings.ABORT_CODE:
       err_msg = "Aborting due to detected HTTP code '" + str(code) + "'. "
       settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
@@ -152,20 +155,6 @@ def realm_of(authline):
   return match.group(1) if match.group(1) is not None else match.group(2)
 
 """
-Probe once to read the realm off the target's own WWW-Authenticate challenge.
-"""
-def discover_digest_realm(url):
-  try:
-    _urllib.request.urlopen(url, timeout=settings.TIMEOUT)
-  except _urllib.error.HTTPError as e:
-    realm = realm_of(e.headers.get('www-authenticate', ''))
-    if realm is not None:
-      return realm
-  except Exception:
-    pass
-  return ""
-
-"""
 A fresh value for a parameter named with '--randomize', shaped like the one it replaces - digits
 stay digits and letters keep their case, so a target that validates the format still accepts it.
 """
@@ -178,13 +167,16 @@ def random_pool():
   """
   if not settings.RANDOM_POOL_READ:
     settings.RANDOM_POOL_READ = True
+    given, read = set(settings.RANDOM_POOL), []
     for match in re.finditer(r"(?si)<select[^>]+\bname\s*=\s*[\"']?([^\"'\s>]+)[\"']?(.+?)</select>", settings.ORIGINAL_PAGE or ""):
       name, body = match.groups()
       options = tuple(re.findall(r"(?i)<option[^>]+\bvalue\s*=\s*[\"']?([^\"'\s>]*)", body))
-      if options:
+      # The values listed with '--randomize' are the user's, and the page does not replace them.
+      if options and name not in given:
         settings.RANDOM_POOL[name] = options
-    if settings.RANDOM_POOL and settings.VERBOSITY_LEVEL >= 2:
-      debug_msg = "Read the values offered for " + ", ".join("'" + _ + "'" for _ in sorted(settings.RANDOM_POOL)) + " from the target's own page."
+        read.append(name)
+    if read and settings.VERBOSITY_LEVEL >= 2:
+      debug_msg = "Read the values offered for " + ", ".join("'" + _ + "'" for _ in sorted(set(read))) + " from the target's own page."
       settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
   return settings.RANDOM_POOL
 
@@ -236,8 +228,14 @@ def randomize_parameters(request):
   path = "/".join(_rewrite(segment) for segment in parts[0].split("/"))
   request.full_url = path + ("?" + _rewrite(parts[1]) if len(parts) == 2 and parts[1] else "")
   if request.data:
-    body = request.data.decode(settings.DEFAULT_CODEC, errors="replace")
-    request.data = _rewrite(body).encode(settings.DEFAULT_CODEC)
+    body = _rewrite(request.data.decode(settings.DEFAULT_CODEC, errors="replace"))
+    # A JSON, XML or multipart body writes no 'name=value': its value is the word after the name.
+    for name in settings.RANDOMIZE_PARAMETERS_LIST:
+      if not re.search(r"(?:\A|[&;?])\s*" + re.escape(name) + "=", body):
+        match = re.search(r"(\A|\b)(" + re.escape(name) + r"\b[^\w]+)(?P<value>\w+)", body)
+        if match:
+          body = body.replace(match.group(0), match.group(1) + match.group(2) + randomized_value(match.group("value"), name), 1)
+    request.data = body.encode(settings.DEFAULT_CODEC)
   # The cookie is added further down from the option it was given in, so it is randomized there.
   if menu.options.cookie:
     menu.options.cookie = _rewrite(menu.options.cookie)
@@ -360,11 +358,10 @@ Basic/Bearer's static header.
 def authentication_handlers():
   handlers = []
   if menu.options.auth_cred and menu.options.auth_type and menu.options.auth_type.lower() == settings.AUTH_TYPE.DIGEST:
-    if settings.DIGEST_AUTH_REALM is None:
-      settings.DIGEST_AUTH_REALM = discover_digest_realm(menu.options.url)
-    digest_handler = DigestAuthHandler()
+    # Whatever realm the target names is answered, so nothing has to be asked of it beforehand.
+    digest_handler = DigestAuthHandler(_urllib.request.HTTPPasswordMgrWithDefaultRealm())
     username, _, password = menu.options.auth_cred.partition(":")
-    digest_handler.add_password(settings.DIGEST_AUTH_REALM, menu.options.url, username, password)
+    digest_handler.add_password(None, menu.options.url, username, password)
     handlers.append(digest_handler)
   return handlers
 
@@ -486,6 +483,9 @@ def check_http_traffic(request):
         self.print_http_response()
         return self.do_open(connection, req)
       except (SocketError, _urllib.error.HTTPError, _urllib.error.URLError, _http_client.BadStatusLine, _http_client.RemoteDisconnected, _http_client.IncompleteRead, _http_client.InvalidURL, Exception) as err_msg:
+        # A proxy of the list that cannot be reached is not the target failing: the next one is tried.
+        if proxy.failover(req, err_msg):
+          return self.http_open(req)
         stability.note_transport_error(err_msg)
         checks.connection_exceptions(err_msg)
 
@@ -495,6 +495,8 @@ def check_http_traffic(request):
         self.print_http_response()
         return self.do_open(connection, req, context=self._context)
       except (SocketError, _urllib.error.HTTPError, _urllib.error.URLError, _http_client.BadStatusLine, _http_client.RemoteDisconnected, _http_client.IncompleteRead, _http_client.InvalidURL, Exception) as err_msg:
+        if proxy.failover(req, err_msg):
+          return self.https_open(req)
         stability.note_transport_error(err_msg)
         checks.connection_exceptions(err_msg)
 
@@ -612,7 +614,21 @@ def check_http_traffic(request):
           raise stability.take_transport_error() or err
       # Make .read() idempotent so callers can safely reuse this response.
       try:
-        _raw_body = response.read()
+        # Read no further than a page may reach; the rest is left unread and the connection closed.
+        _raw_body = response.read(settings.MAX_PAGE_SIZE + 1)
+        # A bounded read returns a cut-short page without complaint; it is still one.
+        if len(_raw_body) <= settings.MAX_PAGE_SIZE and isinstance(getattr(response, "length", None), int) and response.length > 0:
+          raise _http_client.IncompleteRead(_raw_body, response.length)
+        if len(_raw_body) > settings.MAX_PAGE_SIZE:
+          _raw_body = _raw_body[:settings.MAX_PAGE_SIZE]
+          try:
+            response.close()
+          except Exception:
+            pass
+          if not settings.LARGE_PAGE_WARNED:
+            settings.LARGE_PAGE_WARNED = True
+            warn_msg = "The page is larger than " + str(settings.MAX_PAGE_SIZE) + " bytes, so only that much of it is read."
+            settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
       except _http_client.IncompleteRead as err:
         # The command ran, and the part of the page that arrived is its answer: sent again, it would run again.
         _raw_body = err.partial
@@ -666,6 +682,8 @@ def check_http_traffic(request):
       # likely to arrive with one.
       if settings.POSTPROCESS_FUNCTIONS:
         page, response_headers, code = hooks.postprocess(page, response_headers, code)
+      # Kept on the error for a reader after this one, the body itself being readable once.
+      err.page_text = page
       print_http_response(response_headers, code, page)
       # WAF/CAPTCHA/block pages are usually served as error codes - check the body here too.
       checks.captcha_check(page)
@@ -692,12 +710,19 @@ def check_http_traffic(request):
         # Except where the run was told to ignore this code: then it is the target's answer rather
         # than a failure, and the body of it is where the result of a payload would be. Read back
         # from what was already taken off it, since the body itself is only readable once.
-        if checks.ignored_http_error_code(err.code):
+        # So is a redirect the run does not follow: what it carries is the answer to this request.
+        if checks.ignored_http_error_code(err.code) or (not settings.FOLLOW_REDIRECT and err.code in (301, 302, 303, 307, 308)):
           err.read = (lambda _b: lambda *a, **kw: _b)(page.encode(settings.DEFAULT_CODEC, errors="replace"))
           return err
         # A gateway's own error says nothing about the request, so it is put again while this request has
         # an attempt left; not during a delay measurement, whose answer that error may well be.
         if str(err.code) in settings.TRANSIENT_HTTP_ERROR_CODES and not settings.TIME_RELATED_ATTACK and stability.retries_left():
+          response, pending_error = False, None
+          continue
+        # A page '--retry-on' names is asked for again whatever status it came with, within the same retries.
+        if menu.options.retry_on and stability.retries_left() and re.search(menu.options.retry_on, page, re.I):
+          warn_msg = "Forced retry of the request, because of undesired page content."
+          settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
           response, pending_error = False, None
           continue
         if settings.VERBOSITY_LEVEL >= 2:
@@ -882,9 +907,9 @@ def do_check(request, safe=False):
       menu.options.headers = settings.RAW_HTTP_HEADERS
     # Do replacement with the 'INJECT_HERE' tag, if the custom injection marker character is provided.
     if menu.options.headers:
-      extra_headers = checks.process_custom_injection_data(menu.options.headers)
+      extra_headers = checks.process_custom_injection_data(menu.options.headers, header_list=True)
     elif menu.options.header:
-      extra_headers = checks.process_custom_injection_data(menu.options.header)
+      extra_headers = checks.process_custom_injection_data(menu.options.header, header_list=True)
 
     extra_headers = extra_headers.replace(":",": ")
     if ": //" in extra_headers:
