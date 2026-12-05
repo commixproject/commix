@@ -4056,6 +4056,14 @@ Whether any standard header was asked for by name.
 def any_header_named(names):
   return any(header_named(header, names) for header in settings.HTTP_HEADER_ALIASES)
 
+# Whether '-p' names another place a marker sets in the same value or path ('a#2'), and not this one; a header's in any case.
+def another_point_named(name, ignore_case=False):
+  named = parse_parameter_list(menu.options.test_parameter) if menu.options.test_parameter else []
+  if ignore_case:
+    name, named = name.lower(), [_.lower() for _ in named]
+  point = re.search(r"#\d+\Z", name)
+  return bool(point) and not parameter_named(name, named) and any(re.match(re.escape(name[:point.start()]) + r"#\d+\Z", _) for _ in named)
+
 # Whether this parameter is one the run was told to test.
 def is_parameter_testable(name):
   if settings.TESTABLE_PARAMETERS_LIST:
@@ -4094,7 +4102,10 @@ def testable_parameters(url, check_parameters):
       any(parameter_named(p, settings.TESTABLE_PARAMETERS_LIST) for p in check_parameters)
     )
 
-    non_listed_params = [p for p in settings.TESTABLE_PARAMETERS_LIST if not any(parameter_named(_, [p]) for _ in check_parameters)]
+    # A place a marker set is one the request carries, whichever pass tests it, and a value's places ('a#1') are that value ('a').
+    carried = list(check_parameters) + settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST
+    carried = carried + [re.sub(r"#\d+\Z", "", _) for _ in carried]
+    non_listed_params = [p for p in settings.TESTABLE_PARAMETERS_LIST if not any(parameter_named(_, [p]) for _ in carried)]
     if non_listed_params:
       http_method = check_http_method(url)
       if http_method not in settings.METHODS_WITH_NON_LISTED_PARAMS:

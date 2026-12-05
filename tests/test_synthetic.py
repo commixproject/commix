@@ -1119,6 +1119,41 @@ class RetryOnReadsAnErrorPageToo(RequestThroughTheRunsOwnPath):
     self.assertEqual(1, hits)
 
 
+class ARateLimitedRequestIsWaitedForAndPutAgain(RequestThroughTheRunsOwnPath):
+  """
+  A '429', or a '503' naming its own wait, was not asked again: the payload it answered was lost, and
+  the request was read as a protection's block - the target was only asking to be paced.
+  """
+  def setUp(self):
+    RequestThroughTheRunsOwnPath.setUp(self)
+    self._pace = (settings.ADAPTIVE_DELAY, settings.RATE_LIMIT_DEFAULT_DELAY)
+    settings.RATE_LIMIT_DEFAULT_DELAY = 0
+
+  def tearDown(self):
+    settings.ADAPTIVE_DELAY, settings.RATE_LIMIT_DEFAULT_DELAY = self._pace
+    RequestThroughTheRunsOwnPath.tearDown(self)
+
+  @staticmethod
+  def _once(code, wait=None):
+    headers = (("Retry-After", wait),) if wait is not None else ()
+    return lambda handler, number: reply(handler, "slow down", code=code, headers=headers) if number == 0 else reply(handler, "fine")
+
+  def test_a_429_is_waited_for_and_asked_again(self):
+    answer, hits, said = self._sent(self._once(429))
+    self.assertEqual(((200, b"fine"), 2), (answer, hits))
+
+  def test_a_503_naming_its_wait_is_waited_for_as_long_as_it_says(self):
+    import time
+    settings.ADAPTIVE_DELAY = 0
+    start = time.time()
+    answer, hits, said = self._sent(self._once(503, "1"))
+    self.assertEqual(((200, b"fine"), 2), (answer, hits))
+    self.assertGreaterEqual(time.time() - start, 1.0)
+
+  def test_it_stops_where_the_retries_do(self):
+    answer, hits, said = self._sent(lambda handler, number: reply(handler, "slow down", code=429))
+    self.assertEqual(3, hits)
+
 class AConnectionErrorIsNamedTheSameWayEitherWay(RequestThroughTheRunsOwnPath):
   """
   A timeout through a kept-alive connection was named in the wrapper it was raised in - "<urlopen error

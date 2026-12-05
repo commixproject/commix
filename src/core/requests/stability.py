@@ -14,6 +14,8 @@ For more see the file 'readme/COPYING' for copying permission.
 """
 
 import time
+import calendar
+import email.utils
 import threading
 import contextlib
 from src.utils import settings
@@ -50,6 +52,45 @@ def connection_error_budget_exhausted():
 """
 Retry delay in seconds; 0 during timing attacks to avoid inflating exec_time.
 """
+"""
+Seconds to wait, read from a 'Retry-After' header given either as a number of them or as a date.
+None where the target sent no such header, or sent one that cannot be read.
+"""
+def retry_after_seconds(err):
+  try:
+    value = (err.headers.get("Retry-After") or "").strip()
+  except Exception:
+    return None
+  if not value:
+    return None
+  if value.isdigit():
+    return float(value)
+  try:
+    parsed = email.utils.parsedate(value)
+    return max(0.0, calendar.timegm(parsed) - time.time()) if parsed else None
+  except Exception:
+    return None
+
+"""
+Whether the target is asking to be paced: a '429', or a '503' that names its own wait.
+"""
+def rate_limited(err):
+  code = str(getattr(err, "code", None))
+  return code == settings.TOO_MANY_REQUESTS or (code == settings.SERVICE_UNAVAILABLE and retry_after_seconds(err) is not None)
+
+"""
+Pace the run and wait before the request is put again: the wait the target named, capped, or a short one
+where it named none.
+"""
+def wait_rate_limit(err):
+  adapt_delay(blocked=True)
+  requested = retry_after_seconds(err)
+  waited = min(requested if requested is not None else settings.RATE_LIMIT_DEFAULT_DELAY, settings.RATE_LIMIT_MAX_DELAY)
+  if settings.VERBOSITY_LEVEL != 0:
+    debug_msg = "Waiting " + str(round(waited, 1)) + " second" + "s"[waited == 1:] + " before the request is put again."
+    settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
+  time.sleep(waited)
+
 """
 Back off when the target answers as if it has had enough of us, and creep back once it stops.
 A time-related technique measures the very delay this changes, so it is left alone while one runs.

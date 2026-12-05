@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "376"
+REVISION = "377"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -797,6 +797,8 @@ CUSTOM_INJECTION_MARKER_CHAR = "*"
 CUSTOM_INJECTION_MARKER = False
 # The name of each place a marker sets in a URL path ('#1' first), by the path it is tagged in.
 PATH_INJECTION_POINTS = {}
+# The same for a value that carries more than one marker, by the candidate it is tagged in.
+VALUE_INJECTION_POINTS = {}
 ASTERISK_MARKER = "__ASTERISK__"
 CUSTOM_INJECTION_MARKER_PARAMETERS_LIST = []
 PRE_CUSTOM_INJECTION_MARKER_CHAR = ""
@@ -2544,6 +2546,8 @@ UNSTABLE_PROMPTED = False
 
 # Where honouring a 'Retry-After' stops, so a target naming an hour cannot park the run for one.
 RATE_LIMIT_MAX_DELAY = 60.0
+# The wait before a rate-limited request is put again, where the target names none.
+RATE_LIMIT_DEFAULT_DELAY = 1.0
 # Turned off for the run once the target answers that it will not read a chunked body.
 CHUNKED_UNSUPPORTED = False
 

@@ -16,8 +16,6 @@ For more see the file 'readme/COPYING' for copying permission.
 import io
 import re
 import time
-import calendar
-import email.utils
 import threading
 import statistics
 from socket import error as SocketError
@@ -524,25 +522,6 @@ def _finish_response_time_estimate(diff, timesec):
   return timesec, url_time_response
 
 """
-Seconds to wait, read from a 'Retry-After' header given either as a number of them or as a date.
-None where the target sent no such header, or sent one that cannot be read.
-"""
-def retry_after_seconds(err):
-  try:
-    value = (err.headers.get("Retry-After") or "").strip()
-  except Exception:
-    return None
-  if not value:
-    return None
-  if value.isdigit():
-    return float(value)
-  try:
-    parsed = email.utils.parsedate(value)
-    return max(0.0, calendar.timegm(parsed) - time.time()) if parsed else None
-  except Exception:
-    return None
-
-"""
 What a status says about the target rather than about the request. Returns what request_failed()
 should answer, or None where the status is nothing more than the interference it warns about.
 """
@@ -616,7 +595,7 @@ def request_failed(err_msg):
   # schedule - counting it here too would race the two against each other over the same signal.
   # Only a '429', or a '503' that names its own wait, is the target actually asking to be paced.
   code = str(getattr(err_msg, "code", None))
-  requested = retry_after_seconds(err_msg)
+  requested = stability.retry_after_seconds(err_msg)
   if code == settings.TOO_MANY_REQUESTS or (code == settings.SERVICE_UNAVAILABLE and requested is not None):
     stability.adapt_delay(blocked=True)
     # Where the target said how long to wait, that beats guessing at it - waited out once here,
@@ -1458,22 +1437,22 @@ def _perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http
   # Check if defined custom header with "INJECT_HERE" tag
   elif settings.CUSTOM_HEADER_INJECTION:
     if not vuln_parameter:
-      vuln_parameter = parameters.specify_custom_header_parameter(settings.CUSTOM_HEADER_NAME.lower())
+      vuln_parameter = parameters.specify_custom_header_parameter(parameters.header_point_name(settings.CUSTOM_HEADER_NAME.lower(), settings.CUSTOM_HEADER_VALUE))
     exec_time = custom_header_injection(url, payload, http_request_method)
   # Check if defined user-agent with "INJECT_HERE" tag
   elif (menu.options.agent and settings.INJECT_TAG in menu.options.agent) or settings.USER_AGENT_INJECTION:
     if not vuln_parameter:
-      vuln_parameter = parameters.specify_user_agent_parameter(settings.USER_AGENT.lower())
+      vuln_parameter = parameters.specify_user_agent_parameter(parameters.header_point_name(settings.USER_AGENT.lower(), menu.options.agent))
     exec_time = user_agent_injection(url, payload, http_request_method)
   # Check if defined referer with "INJECT_HERE" tag
   elif (menu.options.referer and settings.INJECT_TAG in menu.options.referer) or settings.REFERER_INJECTION:
     if not vuln_parameter:
-      vuln_parameter = parameters.specify_referer_parameter(settings.REFERER.lower())
+      vuln_parameter = parameters.specify_referer_parameter(parameters.header_point_name(settings.REFERER.lower(), menu.options.referer))
     exec_time = referer_injection(url, payload, http_request_method)
   # Check if defined host with "INJECT_HERE" tag
   elif (menu.options.host and settings.INJECT_TAG in menu.options.host) or settings.HOST_INJECTION:
     if not vuln_parameter:
-      vuln_parameter = parameters.specify_host_parameter(settings.HOST.lower())
+      vuln_parameter = parameters.specify_host_parameter(parameters.header_point_name(settings.HOST.lower(), menu.options.host))
     exec_time = host_injection(url, payload, http_request_method)
   else:
     exec_time, vuln_parameter = init_injection(payload, http_request_method, url)

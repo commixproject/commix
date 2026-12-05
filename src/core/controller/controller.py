@@ -261,7 +261,8 @@ def heuristic_request(url, http_request_method, check_parameter, payload, whites
   # The payload is carried by the header itself here - 'headers.do_check' leaves the header alone
   # while its injection flag is set, so that this is the only value it is given.
   if check_parameter_in_http_header(check_parameter, place):
-    settings.CUSTOM_HEADER_NAME = check_parameter.title()
+    # Named after the header itself, not after the place in its value ('user-agent#2').
+    settings.CUSTOM_HEADER_NAME = (settings.CUSTOM_HEADER_NAME if place == settings.CUSTOM_HEADER_PLACE else place).title()
     if settings.INJECT_TAG in settings.CUSTOM_HEADER_VALUE:
       # The payload goes where the marker is, so whatever static text the header carries stays with
       # it - searched for the value as it stood, the marker having just been taken out of it, the
@@ -1684,25 +1685,31 @@ def http_headers_injection(url, http_request_method, filename, timesec):
     # Save the original value of the option (to restore later)
     original_value = getattr(menu.options, option_attr)
 
-    # Enable the corresponding injection flag
-    setattr(settings, injection_flag_attr, True)
+    # A value with more than one marker is one place per marker, each tested in a pass of its own.
+    for value in parameters.header_injection_points(original_value):
+      setattr(menu.options, option_attr, value)
 
-    # Get the header name (e.g. "user-agent", "referer", "host")
-    header_name = getattr(settings, header_attr).lower()
-    settings.HTTP_HEADER = check_parameter = header_name
+      # Get the header name (e.g. "user-agent", "referer", "host") and the place in its value (e.g. "user-agent#2")
+      header_name = parameters.header_point_name(getattr(settings, header_attr).lower(), value)
+      if checks.another_point_named(header_name, ignore_case=True):
+        continue
 
-    # Check if the session has stored data for this header
-    new_url, check_parameter = check_for_stored_sessions(url, check_parameter, http_request_method)
+      # Enable the corresponding injection flag
+      setattr(settings, injection_flag_attr, True)
+      settings.HTTP_HEADER = check_parameter = header_name
 
-    # If the header was replaced or injection failed, reset the injection flag
-    reset_flag = check_parameter != header_name
-    if not reset_flag:
-      try:
-        reset_flag = not injection_process(new_url, check_parameter, http_request_method, filename, timesec, getattr(settings, header_attr))
-      except settings.NextParameterException:
-        reset_flag = True
-    if reset_flag:
-      setattr(settings, injection_flag_attr, None)
+      # Check if the session has stored data for this header
+      new_url, check_parameter = check_for_stored_sessions(url, check_parameter, http_request_method)
+
+      # If the header was replaced or injection failed, reset the injection flag
+      reset_flag = check_parameter != header_name
+      if not reset_flag:
+        try:
+          reset_flag = not injection_process(new_url, check_parameter, http_request_method, filename, timesec, getattr(settings, header_attr))
+        except settings.NextParameterException:
+          reset_flag = True
+      if reset_flag:
+        setattr(settings, injection_flag_attr, None)
 
     # Restore the original option value
     setattr(menu.options, option_attr, original_value)
@@ -1839,6 +1846,7 @@ def do_injection(found, data_type, url, http_request_method, filename, timesec):
   check_parameters = []
   param_mapping = {}
   occurrences = {}
+  found = parameters.value_injection_points(found)
 
   # Filter and validate parameters to prepare for injection tests
   for param in found:
@@ -1886,6 +1894,8 @@ def do_injection(found, data_type, url, http_request_method, filename, timesec):
     except (KeyError, ValueError):
       continue
 
+    if checks.another_point_named(check_param):
+      continue
     if check_param in custom_params or checks.is_parameter_testable(check_param):
       # The same name given more than once is tested at its last occurrence only, as said once.
       if occurrences.pop(check_param, 1) > 1:
@@ -1977,17 +1987,22 @@ def custom_headers_checks(url, http_request_method, filename, timesec):
     if settings.ASTERISK_MARKER in settings.CUSTOM_HEADERS_NAMES[name].split(": ")[1] and not settings.CUSTOM_INJECTION_MARKER:
       settings.CUSTOM_HEADER_INJECTION = False
     else:
-      settings.CUSTOM_HEADER_INJECTION = True
       settings.CUSTOM_HEADER_NAME = settings.CUSTOM_HEADERS_NAMES[name].split(": ")[0]
-      settings.HTTP_HEADER = check_parameter = header_name = settings.CUSTOM_HEADER_NAME.lower()
-      settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST.append(check_parameter) if check_parameter not in settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST else settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST
-      settings.CUSTOM_HEADER_VALUE = settings.CUSTOM_HEADERS_NAMES[name].split(": ")[1].replace(settings.ASTERISK_MARKER, settings.INJECT_TAG)
-      url, check_parameter = check_for_stored_sessions(url, check_parameter, http_request_method)
-      try:
-        if check_parameter != header_name or not injection_process(url, check_parameter, http_request_method, filename, timesec, settings.CUSTOM_HEADER_PLACE):
+      # A value with more than one marker is one place per marker, each tested in a pass of its own.
+      for value in parameters.header_injection_points(settings.CUSTOM_HEADERS_NAMES[name].split(": ")[1].replace(settings.ASTERISK_MARKER, settings.INJECT_TAG)):
+        header_name = parameters.header_point_name(settings.CUSTOM_HEADER_NAME.lower(), value)
+        if checks.another_point_named(header_name, ignore_case=True):
+          continue
+        settings.CUSTOM_HEADER_INJECTION = True
+        settings.HTTP_HEADER = check_parameter = header_name
+        settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST.append(check_parameter) if check_parameter not in settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST else settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST
+        settings.CUSTOM_HEADER_VALUE = value
+        url, check_parameter = check_for_stored_sessions(url, check_parameter, http_request_method)
+        try:
+          if check_parameter != header_name or not injection_process(url, check_parameter, http_request_method, filename, timesec, settings.CUSTOM_HEADER_PLACE):
+            settings.CUSTOM_HEADER_INJECTION = False
+        except settings.NextParameterException:
           settings.CUSTOM_HEADER_INJECTION = False
-      except settings.NextParameterException:
-        settings.CUSTOM_HEADER_INJECTION = False
       settings.CUSTOM_HEADERS_NAMES[name] = checks.remove_tags(settings.CUSTOM_HEADERS_NAMES[name])
   settings.CUSTOM_HEADER_INJECTION = False
 

@@ -746,3 +746,367 @@ class AFormSentUnencodedIsSaidOnce(unittest.TestCase):
 
   def test_nothing_is_said_of_a_json_body(self):
     self.assertEqual(0, self._said('{"a":"1"}'))
+
+
+class AValueWithSeveralMarkersIsOnePlacePerMarker(unittest.TestCase):
+  """
+  Each marker in a value is a place of its own, as each one in a path is: tested in a pass of its
+  own with its tag alone and the other markers taken out, the text around them kept, and named by
+  its place among them ('a#1' first) - in the query, the body of every format and a cookie alike.
+  A value with one marker is tested and named as it always was, and '-p' can name one place alone.
+  """
+  def setUp(self):
+    from src.core.requests import parameters
+    from src.core.controller import checks
+    self.parameters, self.checks = parameters, checks
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._names = ("data", "cookie", "ignore_session", "test_parameter", "skip_parameter", "batch", "skip_empty", "shellshock", "prefix", "suffix")
+    self._options = dict((name, getattr(menu.options, name)) for name in self._names)
+    self._calls = (controller.injection_process, controller.check_for_stored_sessions)
+    controller.injection_process = self._record
+    controller.check_for_stored_sessions = lambda url, name, method: self.looked_up.append(name) or (url, name)
+    self._fresh()
+
+  def _fresh(self):
+    self.tested, self.looked_up = [], []
+    menu.options.ignore_session = menu.options.batch = True
+    menu.options.test_parameter = menu.options.skip_parameter = menu.options.prefix = menu.options.suffix = None
+    menu.options.skip_empty = menu.options.shellshock = False
+    for name in ("IS_JSON", "IS_XML", "IS_MULTIPART", "IS_GRAPHQL", "COOKIE_INJECTION"):
+      setattr(settings, name, False)
+    settings.TESTED_PARAMETERS_LIST, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST = [], [], []
+    settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST, settings.USER_DEFINED_POST_DATA = [], None
+    settings.CUSTOM_INJECTION_MARKER, settings.POST_DATA_PARAM_DELIMITER = True, "&"
+    settings.VALUE_INJECTION_POINTS, settings.PATH_INJECTION_POINTS = {}, {}
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    controller.injection_process, controller.check_for_stored_sessions = self._calls
+
+  def _record(self, url, name, *args, **kwargs):
+    carrier = menu.options.cookie if settings.COOKIE_INJECTION else menu.options.data if args[0] == settings.HTTPMETHOD.POST and "?" not in url else url
+    payload, _ = self.parameters.prefixes("<P>", "")
+    payload, _ = self.parameters.suffixes(payload, "")
+    self.tested.append((name, carrier.count(settings.INJECT_TAG), self.checks.process_injectable_value(payload, carrier)))
+
+  def _run(self, place, given, test_parameter=None):
+    import io, contextlib
+    if test_parameter:
+      menu.options.test_parameter = test_parameter
+      settings.TESTABLE_PARAMETERS_LIST = self.checks.parse_parameter_list(test_parameter)
+    with contextlib.redirect_stdout(io.StringIO()):
+      if place == settings.HTTPMETHOD.GET:
+        found = self.parameters.do_GET_check(given, place)
+      elif place == settings.COOKIE:
+        settings.COOKIE_INJECTION = True
+        menu.options.cookie = given
+        found = self.parameters.do_cookie_check(given)
+      else:
+        menu.options.data = settings.USER_DEFINED_POST_DATA = given
+        found = self.parameters.do_POST_check(given, place)
+      found = [found] if isinstance(found, str) else [_ for _ in found if settings.INJECT_TAG in _]
+      controller.do_injection(found, place, "http://t/a.php", place, "f", 1)
+    return [name for name, _, _ in self.tested]
+
+  def test_each_marker_in_a_query_value_is_tested_in_a_pass_of_its_own(self):
+    self.assertEqual(["a#1", "a#2"], self._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=*x*&b=2"))
+    self.assertEqual([1, 1], [tags for _, tags, _ in self.tested])
+    self.assertEqual(["?a=<P>x&b=2", "?a=x<P>&b=2"], [sent[sent.index("?"):] for _, _, sent in self.tested])
+
+  def test_a_marker_after_text_and_one_at_the_end_are_two_places(self):
+    self.assertEqual(["a#1", "a#2"], self._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=1*2*&b=2"))
+    self.assertEqual(["?a=1<P>2&b=2", "?a=12<P>&b=2"], [sent[sent.index("?"):] for _, _, sent in self.tested])
+
+  def test_a_value_with_one_marker_is_named_and_sent_as_before(self):
+    self.assertEqual(["a"], self._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=x*&b=2"))
+    self.assertEqual("?a=x<P>&b=2", self.tested[0][2][self.tested[0][2].index("?"):])
+
+  def test_markers_side_by_side_are_one_place(self):
+    self.assertEqual(["a"], self._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=**&b=2"))
+    self.assertEqual(1, self.tested[0][1])
+
+  def test_every_body_format_and_a_cookie_take_one_place_per_marker(self):
+    post = settings.HTTPMETHOD.POST
+    for place, given in ((post, "a=*x*&b=2"), (post, '{"a":"*x*","b":"2"}'), (post, "<r><a>*x*</a><b>2</b></r>"),
+                         (post, "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n*x*\r\n--B--\r\n"),
+                         (post, 'query { q(a: "*x*", b: "2") { id } }'), (settings.COOKIE, "a=*x*; b=2")):
+      self._fresh()
+      self.assertEqual(["a#1", "a#2"], self._run(place, given), given)
+      self.assertEqual([1, 1], [sent.count("<P>") for _, _, sent in self.tested], given)
+
+  def test_the_request_names_a_body_place_the_way_the_test_did(self):
+    self._run(settings.HTTPMETHOD.POST, '{"a":"*x*","b":"2"}')
+    menu.options.data = [_ for _ in settings.VALUE_INJECTION_POINTS.items() if _[1] == "#2"][0][0]
+    found = self.parameters.do_POST_check(menu.options.data, settings.HTTPMETHOD.POST)
+    self.assertEqual("a#2", self.parameters.vuln_POST_param("".join(str(_) for _ in found), "http://t/a.php"))
+
+  def test_the_stored_session_is_looked_up_by_the_place(self):
+    self._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=*x*&b=2")
+    self.assertEqual(["a#1", "a#2"], self.looked_up)
+
+  def test_one_place_of_a_value_can_be_named_alone(self):
+    self.assertEqual(["a#2"], self._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=*x*&b=2", test_parameter="a#2"))
+    self._fresh()
+    self.assertEqual(["a#1", "a#2"], self._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=*x*&b=2", test_parameter="a"))
+
+  def test_one_place_of_a_path_can_be_named_alone(self):
+    self.assertEqual(["#2"], self._run(settings.HTTPMETHOD.GET, "http://t/x/1*/y/2*", test_parameter="#2"))
+
+  def test_the_tag_written_out_in_two_values_is_not_taken_for_places_of_one(self):
+    settings.CUSTOM_INJECTION_MARKER = False
+    self.assertEqual(["a"], self._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=1" + settings.INJECT_TAG + "&b=2" + settings.INJECT_TAG))
+
+
+class AHeaderValueWithSeveralMarkersIsOnePlacePerMarker(unittest.TestCase):
+  """
+  A header's value is split the way a parameter's is: each marker in it is a place tested in a pass
+  of its own, with that marker alone and the text around it kept, named by its place among them
+  ('User-Agent#1' first), and a finding of one is stored under that name. A header with one marker
+  is tested and named as it always was, and '-p' can name one place alone, in any case.
+  """
+  def setUp(self):
+    from src.core.requests import parameters, requests
+    self.parameters, self.requests = parameters, requests
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._names = ("agent", "referer", "host", "cookie", "test_parameter", "skip_parameter", "ignore_session", "prefix", "suffix", "tamper")
+    self._options = dict((name, getattr(menu.options, name)) for name in self._names)
+    self._calls = (controller.injection_process, controller.check_for_stored_sessions, requests.user_agent_injection, requests.custom_header_injection)
+    controller.injection_process = self._record
+    controller.check_for_stored_sessions = lambda url, name, method: self.looked_up.append(name) or (url, name)
+    requests.user_agent_injection = requests.custom_header_injection = lambda url, payload, method: 0
+    self.tested, self.looked_up, self.named, self.given = [], [], [], []
+    menu.options.ignore_session = True
+    menu.options.test_parameter = menu.options.skip_parameter = menu.options.prefix = menu.options.suffix = None
+    menu.options.referer = menu.options.host = menu.options.cookie = menu.options.tamper = None
+    for name in ("COOKIE_INJECTION", "CUSTOM_HEADER_INJECTION", "USER_AGENT_INJECTION", "REFERER_INJECTION", "HOST_INJECTION", "LOAD_SESSION"):
+      setattr(settings, name, None)
+    settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST, settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST = [], [], []
+    settings.CUSTOM_INJECTION_MARKER, settings.VALUE_INJECTION_POINTS = True, {}
+    settings.MULTI_ENCODED_PAYLOAD, settings.TARGET_OS, settings.WHITESPACES = [], settings.OS.UNIX, [settings.SINGLE_WHITESPACE]
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    controller.injection_process, controller.check_for_stored_sessions, self.requests.user_agent_injection, self.requests.custom_header_injection = self._calls
+
+  def _record(self, url, name, *args, **kwargs):
+    payload, _ = self.parameters.prefixes("<P>", "")
+    payload, _ = self.parameters.suffixes(payload, "")
+    self.tested.append((name, settings.HTTP_HEADER, payload))
+    self.given.append(menu.options.agent)
+    self.named.append(self.requests.perform_injection("", "", settings.SINGLE_WHITESPACE, "<P>", "", settings.HTTPMETHOD.GET, url)[1])
+
+  def _user_agent(self, value, test_parameter=None):
+    import io, contextlib
+    menu.options.agent, settings.USER_AGENT_INJECTION = value, True
+    if test_parameter:
+      menu.options.test_parameter = test_parameter
+    with contextlib.redirect_stdout(io.StringIO()):
+      controller.http_headers_injection("http://t/a.php", settings.HTTPMETHOD.GET, "f", 1)
+    return self.tested
+
+  def test_each_marker_in_the_user_agent_is_tested_in_a_pass_of_its_own(self):
+    self.assertEqual([("user-agent#1", "user-agent#1", "zqz<P>x"), ("user-agent#2", "user-agent#2", "zqzx<P>")], self._user_agent("zqz*x*"))
+    # Spelled as it was given, each with its own marker alone, and given back once both are tested.
+    self.assertEqual(["zqz*x", "zqzx*"], self.given)
+    self.assertEqual("zqz*x*", menu.options.agent)
+
+  def test_a_user_agent_with_one_marker_is_named_and_sent_as_before(self):
+    self.assertEqual([("user-agent", "user-agent", "zqz<P>y")], self._user_agent("zqz*y"))
+    self.assertEqual(["user-agent"], self.named)
+
+  def test_a_finding_and_its_stored_session_are_named_by_the_place(self):
+    self._user_agent("*x*")
+    self.assertEqual(["user-agent#1", "user-agent#2"], self.looked_up)
+    self.assertEqual(["user-agent#1", "user-agent#2"], self.named)
+
+  def test_one_place_of_a_header_can_be_named_alone_in_any_case(self):
+    self.assertEqual(["user-agent#2"], [name for name, _, _ in self._user_agent("*x*", test_parameter="User-Agent#2")])
+    self.tested = []
+    self.assertEqual(["user-agent#1"], [name for name, _, _ in self._user_agent("*x*", test_parameter="user-agent#1")])
+
+  def test_each_marker_in_a_custom_header_is_tested_in_a_pass_of_its_own(self):
+    import io, contextlib
+    settings.CUSTOM_HEADERS_NAMES = ["X-Foo: zqz" + settings.ASTERISK_MARKER + "x" + settings.ASTERISK_MARKER]
+    with contextlib.redirect_stdout(io.StringIO()):
+      controller.custom_headers_checks("http://t/a.php", settings.HTTPMETHOD.GET, "f", 1)
+    self.assertEqual([("x-foo#1", "x-foo#1", "zqz<P>x"), ("x-foo#2", "x-foo#2", "zqzx<P>")], self.tested)
+    self.assertEqual(["x-foo#1", "x-foo#2"], self.named)
+
+  def test_the_heuristic_request_goes_under_the_header_s_own_name(self):
+    from src.core.requests import headers
+    sent, calls = [], (self.requests.get_request_response, headers.do_check)
+    self.requests.get_request_response = lambda request: sent.append(sorted(name for name, _ in request.header_items()))
+    headers.do_check = lambda request: None
+    try:
+      settings.USER_AGENT_INJECTION, settings.CUSTOM_HEADER_VALUE, menu.options.agent = True, "", "*x*"
+      controller.heuristic_request("http://t/a.php", settings.HTTPMETHOD.GET, "user-agent#2", "<P>", " ", settings.USER_AGENT)
+      settings.USER_AGENT_INJECTION, settings.CUSTOM_HEADER_INJECTION, settings.CUSTOM_HEADER_NAME = None, True, "X-Foo"
+      settings.CUSTOM_HEADER_VALUE = settings.INJECT_TAG + "x"
+      controller.heuristic_request("http://t/a.php", settings.HTTPMETHOD.GET, "x-foo#1", "<P>", " ", settings.CUSTOM_HEADER_PLACE)
+    finally:
+      self.requests.get_request_response, headers.do_check = calls
+    self.assertEqual([["User-agent"], ["X-foo"]], sent)
+    self.assertEqual("X-Foo", settings.CUSTOM_HEADER_NAME)
+
+  def test_one_place_of_a_custom_header_can_be_named_alone(self):
+    import io, contextlib
+    settings.CUSTOM_HEADERS_NAMES = ["X-Foo: " + settings.ASTERISK_MARKER + "x" + settings.ASTERISK_MARKER]
+    menu.options.test_parameter = "X-Foo#2"
+    with contextlib.redirect_stdout(io.StringIO()):
+      controller.custom_headers_checks("http://t/a.php", settings.HTTPMETHOD.GET, "f", 1)
+    self.assertEqual([("x-foo#2", "x-foo#2", "x<P>")], self.tested)
+
+
+class TheTextAroundAMarkerInAJsonOrGraphQLValueIsKept(unittest.TestCase):
+  """
+  Whatever a value carries around its marker reaches the target with the payload in its place, as it
+  does in a query, a form, XML and multipart: in a JSON or GraphQL value the text in front of it was
+  dropped from every request, and the second place of a value lost the text the first one held.
+  """
+  def setUp(self):
+    from src.core.requests import parameters
+    from src.core.controller import checks
+    self.parameters, self.checks = parameters, checks
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = dict((name, getattr(menu.options, name)) for name in ("data", "ignore_session", "test_parameter", "skip_parameter", "batch", "skip_empty", "prefix", "suffix"))
+    self._calls = (controller.injection_process, controller.check_for_stored_sessions)
+    controller.injection_process = self._record
+    controller.check_for_stored_sessions = lambda url, name, method: (url, name)
+    menu.options.ignore_session = menu.options.batch = True
+    menu.options.test_parameter = menu.options.skip_parameter = menu.options.prefix = menu.options.suffix = None
+    menu.options.skip_empty = False
+    for name in ("IS_JSON", "IS_XML", "IS_MULTIPART", "IS_GRAPHQL", "COOKIE_INJECTION"):
+      setattr(settings, name, False)
+    settings.TESTED_PARAMETERS_LIST, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST = [], [], []
+    settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST, settings.VALUE_INJECTION_POINTS = [], {}
+    settings.CUSTOM_INJECTION_MARKER, settings.POST_DATA_PARAM_DELIMITER = True, "&"
+    self.tested = []
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    controller.injection_process, controller.check_for_stored_sessions = self._calls
+
+  def _record(self, url, name, *args, **kwargs):
+    payload, _ = self.parameters.prefixes("<P>", "")
+    payload, _ = self.parameters.suffixes(payload, "")
+    self.tested.append(self.checks.process_injectable_value(payload, menu.options.data))
+
+  def _sent(self, body):
+    import io, contextlib
+    body = self.checks.process_custom_injection_data(body)
+    menu.options.data = settings.USER_DEFINED_POST_DATA = body
+    with contextlib.redirect_stdout(io.StringIO()):
+      found = self.parameters.do_POST_check(body, settings.HTTPMETHOD.POST)
+      found = [found] if isinstance(found, str) else [_ for _ in found if settings.INJECT_TAG in _]
+      controller.do_injection(found, settings.HTTPMETHOD.POST, "http://t/a.php", settings.HTTPMETHOD.POST, "f", 1)
+    return self.tested
+
+  def test_the_text_in_front_of_a_json_marker_is_sent(self):
+    self.assertEqual(['{"a":"zqz<P>","b":"2"}'], self._sent('{"a":"zqz*","b":"2"}'))
+
+  def test_each_place_of_a_json_value_keeps_the_rest_of_it(self):
+    self.assertEqual(['{"a":"zqz<P>x","b":"2"}', '{"a":"zqzx<P>","b":"2"}'], self._sent('{"a":"zqz*x*","b":"2"}'))
+
+  def test_the_text_behind_an_xml_marker_is_sent_once(self):
+    sent = self._sent("<r><a>zqz*y</a><b>2</b></r>")
+    self.assertEqual(1, len(sent))
+    self.assertIn("<a>zqz<P>y</a>", sent[0])
+
+  def test_the_text_behind_a_multipart_marker_is_sent_once(self):
+    body = '--BB\r\nContent-Disposition: form-data; name="a"\r\n\r\nzqz*y\r\n--BB--\r\n'
+    self.assertEqual(['--BB\r\nContent-Disposition: form-data; name="a"\r\n\r\nzqz<P>y\r\n--BB--\r\n'], self._sent(body))
+
+  def test_the_text_behind_a_json_marker_is_sent_once(self):
+    self.assertEqual(['{"a":"<P>y","b":"2"}'], self._sent('{"a":"*y","b":"2"}'))
+
+  def test_the_text_in_front_of_a_graphql_marker_is_sent(self):
+    self.assertEqual(['query { q(a: "zqz<P>", b: "2") { id } }'], self._sent('query { q(a: "zqz*", b: "2") { id } }'))
+    self.tested = []
+    self.assertEqual(['query { q(a: "zqz<P>x", b: "2") { id } }', 'query { q(a: "zqzx<P>", b: "2") { id } }'],
+                     self._sent('query { q(a: "zqz*x*", b: "2") { id } }'))
+
+  def test_the_text_in_front_of_a_marker_in_a_graphql_document_sent_as_json_is_sent(self):
+    self.assertEqual(['{"query":"query { q(a: \\"zqz<P>y\\") { id } }"}'], self._sent('{"query":"query { q(a: \\"zqz*y\\") { id } }"}'))
+
+
+class ANameTestedInAnEarlierPassIsNotSaidToBeMissing(unittest.TestCase):
+  """
+  A parameter whose value carries a marker is tested in the pass for markers, and the pass for the
+  other parameters that follows no longer sees it as one to test - which is no reason to say it is
+  not in the request. Nor is a value tested as its places ('a#1', 'a#2') a missing 'a'. A name the
+  request really does not carry is still said once.
+  """
+  def setUp(self):
+    from src.core.requests import parameters
+    from src.core.controller import checks
+    self.parameters, self.checks = parameters, checks
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = dict((name, getattr(menu.options, name)) for name in ("data", "ignore_session", "test_parameter", "skip_parameter", "batch", "skip_empty", "shellshock", "method"))
+    self._calls = (controller.injection_process, controller.check_for_stored_sessions)
+    controller.injection_process = lambda url, name, *args, **kwargs: self.tested.append(name)
+    controller.check_for_stored_sessions = lambda url, name, method: (url, name)
+    menu.options.ignore_session = menu.options.batch = True
+    menu.options.test_parameter = menu.options.skip_parameter = menu.options.method = menu.options.data = None
+    menu.options.skip_empty = menu.options.shellshock = False
+    for name in ("IS_JSON", "IS_XML", "IS_MULTIPART", "IS_GRAPHQL", "COOKIE_INJECTION", "USER_DEFINED_POST_DATA", "HTTP_METHOD"):
+      setattr(settings, name, None)
+    settings.TESTED_PARAMETERS_LIST, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST = [], [], []
+    settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST, settings.METHODS_WITH_NON_LISTED_PARAMS = [], []
+    settings.VALUE_INJECTION_POINTS, settings.PATH_INJECTION_POINTS = {}, {}
+    self.tested = []
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    controller.injection_process, controller.check_for_stored_sessions = self._calls
+
+  def _warnings(self, url, test_parameter=None):
+    import io, contextlib
+    if test_parameter:
+      menu.options.test_parameter = test_parameter
+      settings.TESTABLE_PARAMETERS_LIST = self.checks.parse_parameter_list(test_parameter)
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+      # The pass for markers, then the one for the other parameters, as a run with a marker makes them.
+      for marker in (True, False):
+        settings.CUSTOM_INJECTION_MARKER = marker
+        found = self.parameters.do_GET_check(url, settings.HTTPMETHOD.GET)
+        if found:
+          controller.do_injection(found, settings.HTTPMETHOD.GET, url, settings.HTTPMETHOD.GET, "f", 1)
+    return said.getvalue().count("not inside the")
+
+  def test_a_named_parameter_with_a_marker_is_not_said_to_be_missing(self):
+    self.assertEqual(0, self._warnings("http://t/a.php?a=zqz*&b=2", test_parameter="a"))
+    self.assertIn("a", self.tested)
+
+  def test_a_parameter_with_a_marker_is_not_said_to_be_missing_unasked(self):
+    self.assertEqual(0, self._warnings("http://t/a.php?a=zqz*&b=2"))
+
+  def test_a_value_tested_as_its_places_is_not_said_to_be_missing(self):
+    self.assertEqual(0, self._warnings("http://t/a.php?a=*x*&b=2", test_parameter="a"))
+    self.assertEqual(["a#1", "a#2"], self.tested[:2])
+
+  def test_one_place_named_alone_is_not_said_to_be_missing(self):
+    self.assertEqual(0, self._warnings("http://t/a.php?a=*x*&b=2", test_parameter="a#2"))
+    self.assertEqual(["a#2"], self.tested[:1])
+
+  def test_a_name_the_request_does_not_carry_is_still_said_once(self):
+    self.assertEqual(1, self._warnings("http://t/a.php?a=zqz*&b=2", test_parameter="a,zz"))
+
+  def test_a_place_the_value_does_not_have_is_still_said(self):
+    self.assertEqual(1, self._warnings("http://t/a.php?a=*x*&b=2", test_parameter="a#3"))

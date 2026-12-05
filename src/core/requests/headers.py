@@ -714,6 +714,12 @@ def check_http_traffic(request):
         if checks.ignored_http_error_code(err.code) or (not settings.FOLLOW_REDIRECT and err.code in (301, 302, 303, 307, 308)):
           err.read = (lambda _b: lambda *a, **kw: _b)(page.encode(settings.DEFAULT_CODEC, errors="replace"))
           return err
+        # Told to slow down, the request is waited for and put again while it has an attempt left - not
+        # during a delay measurement; only once they are spent is the answer read as a protection's.
+        if stability.rate_limited(err) and not settings.TIME_RELATED_ATTACK and stability.retries_left():
+          stability.wait_rate_limit(err)
+          response, pending_error = False, None
+          continue
         # A gateway's own error says nothing about the request, so it is put again while this request has
         # an attempt left; not during a delay measurement, whose answer that error may well be.
         if str(err.code) in settings.TRANSIENT_HTTP_ERROR_CODES and not settings.TIME_RELATED_ATTACK and stability.retries_left():

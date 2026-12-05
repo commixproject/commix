@@ -63,7 +63,7 @@ def apply_tag_to_value(text, value):
 """
 Find the pair carrying the INJECT_TAG and register it as the vulnerable parameter.
 """
-def extract_vuln_param_from_pairs(text, delimiter, strip_leading_space=False, check_base64_padding=False):
+def extract_vuln_param_from_pairs(text, delimiter, strip_leading_space=False, check_base64_padding=False, point=""):
   pairs = text.split(delimiter)
   if strip_leading_space:
     pairs = [p.lstrip(settings.SINGLE_WHITESPACE) for p in pairs]
@@ -71,6 +71,7 @@ def extract_vuln_param_from_pairs(text, delimiter, strip_leading_space=False, ch
   for pair in pairs:
     if settings.INJECT_TAG in pair:
       vuln_parameter, param_value = pair.split("=", 1)
+      vuln_parameter = vuln_parameter + point
       if settings.CUSTOM_INJECTION_MARKER:
         register_custom_injection_marker(vuln_parameter, param_value)
       settings.TESTABLE_VALUE = param_value.replace(settings.INJECT_TAG, "")
@@ -157,6 +158,50 @@ def path_injection_points(url):
     settings.PATH_INJECTION_POINTS[tagged] = "#" + str(index + 1)
     points.append(tagged + rest)
   return url[:start] + "".join(parts).replace(settings.ASTERISK_MARKER, "") + url[end:], points
+
+"""
+The places the markers set in a value that carries more than one, the way a path's are.
+
+One candidate per marker, with that marker as the tag and every other one taken out - the text
+around them kept - each named by its place among them ('#1' first). A candidate carries the tags of
+one value only, so any with more than one is such a value; one with a single tag is left as it is.
+"""
+def value_injection_points(found):
+  if not settings.CUSTOM_INJECTION_MARKER:
+    return found
+  points = []
+  for candidate in found:
+    parts = candidate.split(settings.INJECT_TAG)
+    if len(parts) < 3:
+      points.append(candidate)
+      continue
+    tagged = []
+    for index in range(len(parts) - 1):
+      point = "".join(parts[:index + 1]) + settings.INJECT_TAG + "".join(parts[index + 1:])
+      # Two markers side by side are one place.
+      if point not in tagged:
+        tagged.append(point)
+    for index, point in enumerate(tagged):
+      if len(tagged) > 1:
+        settings.VALUE_INJECTION_POINTS[point] = "#" + str(index + 1)
+      points.append(point)
+  return points
+
+"""
+The places the markers set in a header's value, the way a value's are: the value once per marker, with
+that marker alone and spelled as it was given. A value with one place is left as it is.
+"""
+def header_injection_points(value):
+  points = value_injection_points([checks.process_custom_injection_data(value).replace(settings.ASTERISK_MARKER, settings.INJECT_TAG)])
+  if len(points) < 2:
+    return [value]
+  return points if settings.INJECT_TAG in value else [_.replace(settings.INJECT_TAG, settings.CUSTOM_INJECTION_MARKER_CHAR) for _ in points]
+
+"""
+The name a header is tested and stored under, with the place its value is one of ('user-agent#2').
+"""
+def header_point_name(name, value):
+  return name + settings.VALUE_INJECTION_POINTS.get(checks.process_custom_injection_data(value).replace(settings.ASTERISK_MARKER, settings.INJECT_TAG), "")
 
 """
 Check if the 'INJECT_HERE' tag, is specified on GET Requests.
@@ -327,7 +372,7 @@ def vuln_GET_param(url):
   # Allow a value with a space, and escape the delimiter (--pdel).
   elif re.search(re.escape(settings.URL_PARAM_DELIMITER) + r"(.*)=.*" + settings.INJECT_TAG, url) or \
        re.search(r"\?(.*)=.*" + settings.INJECT_TAG , url):
-    vuln_parameter = extract_vuln_param_from_pairs(url.split("?", 1)[1], settings.URL_PARAM_DELIMITER, check_base64_padding=True)
+    vuln_parameter = extract_vuln_param_from_pairs(url.split("?", 1)[1], settings.URL_PARAM_DELIMITER, check_base64_padding=True, point=settings.VALUE_INJECTION_POINTS.get(url, ""))
   else:
     vuln_parameter = url
 
@@ -436,7 +481,7 @@ def json_candidates(body):
     if marked:
       if settings.ASTERISK_MARKER not in text:
         continue
-      tagged = text.replace(settings.ASTERISK_MARKER, settings.INJECT_TAG, 1)
+      tagged = text.replace(settings.ASTERISK_MARKER, settings.INJECT_TAG)
     elif menu.options.skip_empty and not text:
       continue
     else:
@@ -735,7 +780,7 @@ def multipart_candidates(body):
     if marked:
       if settings.ASTERISK_MARKER not in value:
         continue
-      candidate = body[:start] + value.replace(settings.ASTERISK_MARKER, settings.INJECT_TAG, 1) + body[end:]
+      candidate = body[:start] + value.replace(settings.ASTERISK_MARKER, settings.INJECT_TAG) + body[end:]
     else:
       pair = name + "=" + value
       if (menu.options.skip_empty and not value) or checks.ignore_anticsrf_parameter(pair) or \
@@ -971,6 +1016,7 @@ def vuln_POST_param(parameter, url):
   if isinstance(parameter, list):
     parameter = " ".join(parameter)
   vuln_parameter = None
+  point = settings.VALUE_INJECTION_POINTS.get(parameter, "")
 
   # JSON data format.
   if settings.IS_JSON:
@@ -999,33 +1045,42 @@ def vuln_POST_param(parameter, url):
       vuln_parameter = "[" + str(index) + "]"
     for key_part in key_parts:
       vuln_parameter += "[" + key_part + "]" if key_part.isdigit() else "." + key_part
-    settings.TESTABLE_VALUE = str(flat[vuln_key]).split(settings.INJECT_TAG)[0]
+    vuln_parameter = vuln_parameter + point
+    value = str(flat[vuln_key])
     # In a GraphQL document the tag sits in an argument's string, and the value is that string's own -
     # the text after its opening quote - not the document up to it, which in front of the payload is a
     # second copy of the document's head.
-    if checks.is_GraphQL_check(str(flat[vuln_key])):
-      settings.TESTABLE_VALUE = settings.TESTABLE_VALUE.rsplit('"', 1)[-1]
+    if checks.is_GraphQL_check(value):
+      value = value.split(settings.INJECT_TAG)[0].rsplit('"', 1)[-1] + settings.INJECT_TAG + value.split(settings.INJECT_TAG)[1].split('"', 1)[0]
+    settings.TESTABLE_VALUE = value.split(settings.INJECT_TAG)[0]
+    # The text on both sides of a marker is kept, as it is for a form's value.
     if settings.CUSTOM_INJECTION_MARKER:
-      settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST.append(vuln_parameter) if vuln_parameter not in settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST else settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST
-      settings.TESTABLE_PARAMETERS_LIST.append(vuln_parameter) if vuln_parameter not in settings.TESTABLE_PARAMETERS_LIST else settings.TESTABLE_PARAMETERS_LIST
+      register_custom_injection_marker(vuln_parameter, value)
+      settings.TESTABLE_VALUE = value.replace(settings.INJECT_TAG, "")
 
   # Multipart data format: the field whose value carries the tag.
   elif settings.IS_MULTIPART:
     for name, start, end in multipart_fields(parameter):
       value = parameter[start:end]
       if settings.INJECT_TAG in value:
-        vuln_parameter = name
+        vuln_parameter = name + point
+        settings.TESTABLE_VALUE = value.split(settings.INJECT_TAG)[0]
+        # The text on both sides of a marker is kept once, as it is for a form's value.
         if settings.CUSTOM_INJECTION_MARKER:
           register_custom_injection_marker(vuln_parameter, value)
-        settings.TESTABLE_VALUE = value.split(settings.INJECT_TAG)[0]
+          settings.TESTABLE_VALUE = value.replace(settings.INJECT_TAG, "")
         break
 
   # GraphQL data format.
   elif settings.IS_GRAPHQL:
     for name, value in re.findall(settings.GRAPHQL_ARGUMENT_REGEX, parameter):
       if settings.INJECT_TAG in value:
-        vuln_parameter = name
+        vuln_parameter = name + point
         settings.TESTABLE_VALUE = value.split(settings.INJECT_TAG)[0]
+        # The text on both sides of a marker is kept, as it is for a form's value.
+        if settings.CUSTOM_INJECTION_MARKER:
+          register_custom_injection_marker(vuln_parameter, value)
+          settings.TESTABLE_VALUE = value.replace(settings.INJECT_TAG, "")
         break
     if vuln_parameter is None:
       return parameter
@@ -1050,11 +1105,13 @@ def vuln_POST_param(parameter, url):
         # Match tag name (tolerating attributes) against its closing tag.
         element = re.search(r'<([^\s>/]+)[^>]*>(.*)</([^\s>]+)>', item, re.S)
         if element and (element.groups()[0]) == (element.groups()[2]):
-          vuln_parameter = ''.join(element.groups()[0])
+          vuln_parameter = ''.join(element.groups()[0]) + point
           result = unwrap_cdata(element.groups()[1])
+          settings.TESTABLE_VALUE = result.split(settings.INJECT_TAG)[0]
+          # The text on both sides of a marker is kept once, as it is for a form's value.
           if settings.CUSTOM_INJECTION_MARKER:
             register_custom_injection_marker(vuln_parameter, result)
-          settings.TESTABLE_VALUE = result.split(settings.INJECT_TAG)[0]
+            settings.TESTABLE_VALUE = result.replace(settings.INJECT_TAG, "")
 
   # Regular POST data format.
   else:
@@ -1062,7 +1119,7 @@ def vuln_POST_param(parameter, url):
     if re.search(re.escape(settings.POST_DATA_PARAM_DELIMITER) + r"(.*)=.*" + settings.INJECT_TAG, parameter) or \
        re.search(r"(.*)=.*" + settings.INJECT_TAG , parameter):
       # The body is sent as written, so a name written after a delimiter's space is read without it.
-      vuln_parameter = extract_vuln_param_from_pairs(parameter, settings.POST_DATA_PARAM_DELIMITER, strip_leading_space=True, check_base64_padding=True)
+      vuln_parameter = extract_vuln_param_from_pairs(parameter, settings.POST_DATA_PARAM_DELIMITER, strip_leading_space=True, check_base64_padding=True, point=point)
 
   if vuln_parameter is None:
     return parameter
@@ -1250,7 +1307,7 @@ def specify_cookie_parameter(cookie):
   # Allow a value with a space, and escape the delimiter (--cdel).
   if re.search(re.escape(settings.COOKIE_PARAM_DELIMITER) + r"(.*)=.*" + settings.INJECT_TAG, cookie) or \
      re.search(r"(.*)=.*" + settings.INJECT_TAG , cookie):
-    vuln_parameter = extract_vuln_param_from_pairs(cookie, settings.COOKIE_PARAM_DELIMITER, strip_leading_space=True)
+    vuln_parameter = extract_vuln_param_from_pairs(cookie, settings.COOKIE_PARAM_DELIMITER, strip_leading_space=True, point=settings.VALUE_INJECTION_POINTS.get(cookie, ""))
   else:
     vuln_parameter = cookie
 
