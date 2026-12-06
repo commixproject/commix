@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "377"
+REVISION = "378"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -581,6 +581,8 @@ DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '
 TXT_DIR = os.path.join(DATA_DIR, 'txt')
 
 START_TIME = time.time()
+# When '--time-limit' started counting, or None without one.
+TIME_LIMIT_START = None
 
 # Maximum number of lines to save in history file
 MAX_HISTORY_LENGTH = 1000
@@ -3352,7 +3354,7 @@ unless it is listed here - the omission that used to leak is now the safe direct
 """
 RUN_WIDE_STATE = frozenset((
   # Asked for on the command line, or worked out from it before any target was touched.
-  "ABORT_CODE", "ALERT", "ANSWERS", "CHECK_FOR_UPDATES_ON_START", "CHECK_INTERNET",
+  "ABORT_CODE", "ALERT", "ANSWERS", "CHECK_FOR_UPDATES_ON_START", "CHECK_INTERNET", "TIME_LIMIT_START",
   "CHECK_INTERNET_ADDRESS", "CLI_HISTORY", "CONNECTION_ERROR_RETRIES", "COOKIE_PARAM_DELIMITER",
   "DEFAULT_CODEC", "DEFAULT_CRAWLING_DEPTH", "DEFAULT_PAGE_ENCODING", "DELAY", "EXTRA_HTTP_HEADERS",
   "HTTP_METHOD", "IGNORE_CODE", "INJECT_TAG", "KEEP_ALIVE", "LHOST", "LINUX_PYTHON_INTERPRETER",

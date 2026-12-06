@@ -251,6 +251,8 @@ class AFailedUpdateSaysSoAndLeavesTheInstall(_UpdaterCase):
     self.assertEqual(settings.EXIT_FAILURE, code)
     self.assertIn("'git reset --keep " + before[:7] + "'", written)
     _write(self.install, "README.md", "second\n")
+    # The file was just written back to what git holds; git is told so, or under load its cached timestamps call it changed.
+    _git(self.install, "update-index", "-q", "--refresh")
     _git(self.install, "reset", "-q", "--keep", before[:7])
     self.assertEqual(before, self.head())
     self.assertEqual("first\n", _read(self.install, "README.md"))

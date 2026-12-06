@@ -121,11 +121,12 @@ Whether a cookie the user declared is one the run is going to test: renewed by t
 tested with the server's value rather than the one it was given.
 """
 def cookie_under_test(name):
+  from src.core.controller import checks
   try:
     level = max(settings.INJECTION_LEVEL, int(menu.options.level or 0))
   except (TypeError, ValueError):
     level = settings.INJECTION_LEVEL
-  return bool(name in settings.TESTABLE_PARAMETERS_LIST or settings.COOKIE_INJECTION or
+  return bool(checks.parameter_named(name, settings.TESTABLE_PARAMETERS_LIST) or settings.COOKIE_INJECTION or
               settings.INJECTION_MARKER_LOCATION.COOKIE or level >= settings.COOKIE_INJECTION_LEVEL)
 
 """

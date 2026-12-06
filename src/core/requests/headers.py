@@ -518,9 +518,9 @@ def check_http_traffic(request):
   # Last, so what a script is handed is the request as commix would otherwise have sent it.
   hooks.preprocess(request)
 
-  # Time limit mechanism.
-  if menu.options.time_limit and (time.time() - settings.START_TIME > menu.options.time_limit):
-    raise SystemExit()
+  # Time limit mechanism: the same end as the alarm's, counted from the same moment.
+  if menu.options.time_limit and settings.TIME_LIMIT_START and (time.time() - settings.TIME_LIMIT_START > menu.options.time_limit):
+    logs.time_limit_reached()
 
   succeeded = False
   response = False
@@ -968,7 +968,7 @@ def do_check(request, safe=False):
               settings.CUSTOM_HEADER_CHECK = http_header_name
 
             if settings.CUSTOM_INJECTION_MARKER_CHAR in benign_value or \
-               http_header_name in settings.TESTABLE_PARAMETERS_LIST or \
+               checks.header_named(http_header_name, settings.TESTABLE_PARAMETERS_LIST) or \
                settings.INJECT_TAG in http_header_value or \
                settings.ASTERISK_MARKER in http_header_value:
 

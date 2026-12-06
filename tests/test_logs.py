@@ -112,3 +112,50 @@ if __name__ == '__main__':
   unittest.main()
 
 # eof
+
+class ReachingTheTimeLimitEndsTheRunOneWay(unittest.TestCase):
+  """
+  The alarm said the limit was reached and wrote the report, but a request noticed it first - counted
+  from earlier - and ended the run silently, nothing said and nothing written.
+  """
+  class _Ended(Exception):
+    pass
+
+  def setUp(self):
+    from src.core.requests import headers
+    self.headers = headers
+    self._state = (logs.os._exit, logs.write_report, settings.print_data_to_stdout, menu.options.time_limit, settings.TIME_LIMIT_START, logs.time_limit_reached)
+    self.said, self.written, self.codes = [], [], []
+    settings.print_data_to_stdout = self.said.append
+    logs.write_report = self.written.append
+    def _exit(code):
+      self.codes.append(code)
+      raise self._Ended()
+    logs.os._exit = _exit
+
+  def tearDown(self):
+    (logs.os._exit, logs.write_report, settings.print_data_to_stdout, menu.options.time_limit, settings.TIME_LIMIT_START, logs.time_limit_reached) = self._state
+
+  def test_the_end_is_said_written_and_ends_the_run(self):
+    menu.options.time_limit = 5
+    with self.assertRaises(self._Ended):
+      logs.time_limit_reached()
+    self.assertIn("Reached the specified time limit of 5 second(s).", settings.strip_ansi_codes("".join(self.said)))
+    self.assertEqual([settings.REPORT_STATUS_TIME_LIMIT], self.written)
+    self.assertEqual([0], self.codes)
+
+  def test_a_request_past_the_limit_ends_it_the_same_way(self):
+    import time
+    from src.thirdparty.six.moves import urllib as _urllib
+    menu.options.time_limit, settings.TIME_LIMIT_START = 1, time.time() - 10
+    reached = []
+    def _reached():
+      reached.append(True)
+      raise self._Ended()
+    logs.time_limit_reached = _reached
+    with self.assertRaises(self._Ended):
+      self.headers.check_http_traffic(_urllib.request.Request("http://127.0.0.1:9/"))
+    self.assertEqual([True], reached)
+
+  def test_the_moment_it_counts_from_is_kept_for_every_target(self):
+    self.assertIn("TIME_LIMIT_START", settings.RUN_WIDE_STATE)

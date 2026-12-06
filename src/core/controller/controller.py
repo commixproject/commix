@@ -1736,14 +1736,22 @@ def http_headers_injection(url, http_request_method, filename, timesec):
       return not checks.header_named(getattr(settings, header_attr), settings.SKIP_PARAMETERS_LIST)
     return True
 
-  # Test already-confirmed headers first, not in fixed order.
-  headers = ["USER_AGENT", "REFERER", "HOST"]
-  headers.sort(key=lambda header_attr: not has_stored_session(url, getattr(settings, header_attr).lower(), http_request_method))
   header_args = {
     "USER_AGENT": ("agent", "USER_AGENT_INJECTION"),
     "REFERER": ("referer", "REFERER_INJECTION"),
     "HOST": ("host", "HOST_INJECTION"),
   }
+
+  # Whether a header was found before, under its own name or a place in its value ('user-agent#2').
+  def found_before(header_attr):
+    name = getattr(settings, header_attr).lower()
+    value = getattr(menu.options, header_args[header_attr][0], None)
+    places = [parameters.header_point_name(name, _) for _ in parameters.header_injection_points(value)] if value else []
+    return any(has_stored_session(url, _, http_request_method) for _ in [name] + places)
+
+  # Test already-confirmed headers first, not in fixed order.
+  headers = ["USER_AGENT", "REFERER", "HOST"]
+  headers.sort(key=lambda header_attr: not found_before(header_attr))
 
   if no_injection_flags and no_test_or_skip:
     for header_attr in headers:
@@ -1963,7 +1971,9 @@ def data_checks(url, http_request_method, filename, timesec):
 Perform checks over cookie values.
 """
 def cookies_checks(url, http_request_method, filename, timesec): 
-  if len([i for i in settings.TESTABLE_PARAMETERS_LIST if i in str(menu.options.cookie)]) != 0 or \
+  # A '-p' name that is one of the cookie's own, as written or decoded - not any text the cookie happens to hold.
+  cookie_names = [_.split("=", 1)[0].strip() for _ in str(menu.options.cookie or "").split(menu.options.cdel or settings.COOKIE_PARAM_DELIMITER) if "=" in _]
+  if any(checks.parameter_named(_, settings.TESTABLE_PARAMETERS_LIST) for _ in cookie_names) or \
     settings.INJECTION_MARKER_LOCATION.COOKIE or \
     settings.COOKIE_INJECTION:
     if not settings.SKIP_NON_CUSTOM_PARAMS:

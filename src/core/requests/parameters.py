@@ -1324,11 +1324,13 @@ def specify_header_injection_parameter(header_value, header_name):
     settings.TESTABLE_VALUE = checks.process_custom_injection_data(header_value).replace(settings.ASTERISK_MARKER, settings.INJECT_TAG)
 
     if settings.CUSTOM_INJECTION_MARKER and settings.INJECT_TAG in settings.TESTABLE_VALUE:
-      if header_name not in settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST:
-        settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST.append(header_name)
+      # Listed by the place it is tested as ('user-agent', 'user-agent#2'), never by its value.
+      place = header_point_name(header_name.lower(), header_value)
+      if place not in settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST:
+        settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST.append(place)
 
-      if header_value not in settings.TESTABLE_PARAMETERS_LIST:
-        settings.TESTABLE_PARAMETERS_LIST.append(header_value)
+      if place not in settings.TESTABLE_PARAMETERS_LIST:
+        settings.TESTABLE_PARAMETERS_LIST.append(place)
 
       split_value = settings.TESTABLE_VALUE.split(settings.INJECT_TAG)
       settings.PRE_CUSTOM_INJECTION_MARKER_CHAR = split_value[0] if len(split_value) > 0 else ''

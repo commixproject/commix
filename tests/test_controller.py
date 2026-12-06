@@ -1110,3 +1110,99 @@ class ANameTestedInAnEarlierPassIsNotSaidToBeMissing(unittest.TestCase):
 
   def test_a_place_the_value_does_not_have_is_still_said(self):
     self.assertEqual(1, self._warnings("http://t/a.php?a=*x*&b=2", test_parameter="a#3"))
+
+class AHeaderFoundBeforeAtAPlaceOfItsValueIsTestedFirst(unittest.TestCase):
+  """
+  Headers found before are tested first, but the session was asked about the header's bare name: a
+  finding stored for a place of its value ('referer#2') never moved its header to the front.
+  """
+  def setUp(self):
+    self._state = (controller.has_stored_session, controller.check_for_stored_sessions, controller.injection_process,
+                   menu.options.agent, menu.options.referer, menu.options.host, menu.options.test_parameter, menu.options.skip_parameter,
+                   settings.CUSTOM_INJECTION_MARKER, dict(settings.VALUE_INJECTION_POINTS), settings.USER_AGENT_INJECTION,
+                   settings.REFERER_INJECTION, settings.HOST_INJECTION, list(settings.TESTABLE_PARAMETERS_LIST), list(settings.SKIP_PARAMETERS_LIST))
+    self.order = []
+    controller.has_stored_session = lambda url, name, method: name == "referer#2"
+    controller.check_for_stored_sessions = lambda url, name, method: (self.order.append(name), (url, name))[1]
+    controller.injection_process = lambda *args, **kwargs: False
+    menu.options.agent, menu.options.referer, menu.options.host = "ua", "a*b*", "h"
+    menu.options.test_parameter = menu.options.skip_parameter = None
+    settings.CUSTOM_INJECTION_MARKER, settings.VALUE_INJECTION_POINTS = True, {}
+    settings.USER_AGENT_INJECTION = settings.REFERER_INJECTION = settings.HOST_INJECTION = None
+    settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST = [], []
+
+  def tearDown(self):
+    (controller.has_stored_session, controller.check_for_stored_sessions, controller.injection_process,
+     menu.options.agent, menu.options.referer, menu.options.host, menu.options.test_parameter, menu.options.skip_parameter,
+     settings.CUSTOM_INJECTION_MARKER, settings.VALUE_INJECTION_POINTS, settings.USER_AGENT_INJECTION,
+     settings.REFERER_INJECTION, settings.HOST_INJECTION, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST) = self._state
+
+  def test_the_header_holding_the_stored_place_goes_first(self):
+    controller.http_headers_injection("http://t/", "GET", "f", 1)
+    self.assertTrue(self.order and self.order[0].startswith("referer"), self.order)
+
+class ANameGivenToPIsMatchedTheSameWayEverywhere(unittest.TestCase):
+  """
+  Cookie, header and Shellshock checks compared '-p' and '--skip' names as plain text: a cookie named
+  URL-encoded was not one, '-p id' asked for the cookie 'sid', and a header named in another case was
+  neither tested alone nor skipped.
+  """
+  def setUp(self):
+    self._state = (list(settings.TESTABLE_PARAMETERS_LIST), list(settings.SKIP_PARAMETERS_LIST), menu.options.cookie, menu.options.cdel,
+                   settings.COOKIE_INJECTION, settings.INJECTION_MARKER_LOCATION.COOKIE, settings.SKIP_NON_CUSTOM_PARAMS,
+                   settings.INJECTION_LEVEL, menu.options.level, controller.cookie_injection)
+    settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST = [], []
+    settings.COOKIE_INJECTION = settings.INJECTION_MARKER_LOCATION.COOKIE = settings.SKIP_NON_CUSTOM_PARAMS = False
+    settings.INJECTION_LEVEL, menu.options.level, menu.options.cdel = 1, None, None
+    self.cookie_tested = []
+    controller.cookie_injection = lambda *args: self.cookie_tested.append(True)
+
+  def tearDown(self):
+    (settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST, menu.options.cookie, menu.options.cdel,
+     settings.COOKIE_INJECTION, settings.INJECTION_MARKER_LOCATION.COOKIE, settings.SKIP_NON_CUSTOM_PARAMS,
+     settings.INJECTION_LEVEL, menu.options.level, controller.cookie_injection) = self._state
+
+  def test_a_cookie_named_encoded_is_the_cookie(self):
+    from src.core.requests import cookies
+    settings.TESTABLE_PARAMETERS_LIST = ["user%5Bid%5D"]
+    self.assertTrue(cookies.cookie_under_test("user[id]"))
+
+  def test_a_name_inside_another_cookie_name_is_not_that_cookie(self):
+    settings.TESTABLE_PARAMETERS_LIST, menu.options.cookie = ["id"], "sid=1; lang=en"
+    controller.cookies_checks("http://t/", "GET", "f", 1)
+    self.assertEqual([], self.cookie_tested)
+    settings.TESTABLE_PARAMETERS_LIST = ["sid"]
+    controller.cookies_checks("http://t/", "GET", "f", 1)
+    self.assertEqual([True], self.cookie_tested)
+
+  def test_a_shellshock_header_is_named_in_any_case(self):
+    from src.core.modules.shellshock import shellshock
+    settings.TESTABLE_PARAMETERS_LIST = ["User-Agent"]
+    self.assertEqual((True, False), (shellshock._header_testable("User-Agent"), shellshock._header_testable("Referer")))
+    settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST = [], ["User-Agent"]
+    self.assertEqual((False, True), (shellshock._header_testable("User-Agent"), shellshock._header_testable("Referer")))
+
+class ACustomHeaderNamedInAnyCaseIsTheOneTested(unittest.TestCase):
+  """
+  A custom header named with '-p' in another case ('-p x-foo' for 'X-Foo') was not recognised as
+  named, and was handled as a marker the user never wrote.
+  """
+  def setUp(self):
+    from src.core.controller import checks
+    self.checks = checks
+    self._state = (settings.CUSTOM_HEADER_CHECK, list(settings.TESTABLE_PARAMETERS_LIST), settings.CUSTOM_HEADER_INJECTION, settings.CUSTOM_INJECTION_MARKER,
+                   list(settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST), menu.options.data, menu.options.agent, menu.options.referer, menu.options.host,
+                   menu.options.header, menu.options.headers, menu.options.cookie, menu.options.batch)
+    menu.options.data = menu.options.agent = menu.options.referer = menu.options.host = menu.options.header = menu.options.headers = menu.options.cookie = None
+    # Answered by default rather than waited for, should the header be read as a marker again.
+    menu.options.batch = True
+
+  def tearDown(self):
+    (settings.CUSTOM_HEADER_CHECK, settings.TESTABLE_PARAMETERS_LIST, settings.CUSTOM_HEADER_INJECTION, settings.CUSTOM_INJECTION_MARKER,
+     settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST, menu.options.data, menu.options.agent, menu.options.referer, menu.options.host,
+     menu.options.header, menu.options.headers, menu.options.cookie, menu.options.batch) = self._state
+
+  def test_named_in_another_case(self):
+    settings.CUSTOM_HEADER_CHECK, settings.TESTABLE_PARAMETERS_LIST, settings.CUSTOM_HEADER_INJECTION = "X-Foo", ["x-foo"], False
+    self.checks.custom_injection_marker_character("http://t/?a=1", "GET")
+    self.assertTrue(settings.CUSTOM_HEADER_INJECTION)

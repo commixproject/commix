@@ -461,6 +461,18 @@ def add_footer(filename):
                      "   Target OS: " + settings.TARGET_OS.title(), group="footer")
 
 """
+The end of a run that reached '--time-limit': said, what was found written out, and the run stopped -
+the one way out, whether the alarm or a request noticed first.
+"""
+def time_limit_reached():
+  err_msg = "Reached the specified time limit of " + str(menu.options.time_limit) + " second(s)."
+  settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
+  # What was found before the cutoff is still what was found - left unwritten, a bounded run
+  # hands back nothing at all, and reads the same as one that found nothing.
+  write_report(settings.REPORT_STATUS_TIME_LIMIT)
+  os._exit(0)
+
+"""
 Write the accumulated --report-json data to the requested file.
 """
 def write_report(status=None):

@@ -44,14 +44,13 @@ shellshock_cves = [
 A -p naming a cookie's own key isn't shellshock's concern - only one naming the header itself restricts it.
 """
 def _header_testable(check_header):
-  name = check_header.lower()
-  header_names = [h.lower() for h in settings.SHELLSHOCK_HTTP_HEADERS]
+  # Header names are compared as headers are everywhere else: in any case, under any of their names.
   if settings.TESTABLE_PARAMETERS_LIST:
-    if any(p in header_names for p in settings.TESTABLE_PARAMETERS_LIST):
-      return name in settings.TESTABLE_PARAMETERS_LIST
+    if any(checks.header_named(_, settings.TESTABLE_PARAMETERS_LIST) for _ in settings.SHELLSHOCK_HTTP_HEADERS):
+      return checks.header_named(check_header, settings.TESTABLE_PARAMETERS_LIST)
     return True
   if settings.SKIP_PARAMETERS_LIST:
-    return name not in settings.SKIP_PARAMETERS_LIST
+    return not checks.header_named(check_header, settings.SKIP_PARAMETERS_LIST)
   return True
 
 """

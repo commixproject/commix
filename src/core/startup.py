@@ -14,6 +14,7 @@ For more see the file 'readme/COPYING' for copying permission.
 """
 
 import os
+import time
 import sys
 import signal
 from datetime import date
@@ -66,17 +67,12 @@ def bootstrap():
     settings.VERBOSITY_LEVEL = menu.options.verbose
 
   # Hard '--time-limit' cutoff - a signal, immune to exception handling elsewhere.
-  if menu.options.time_limit and hasattr(signal, "alarm"):
-    # Stop the run where it has been going longer than '--time-limit' allows.
-    def _time_limit_reached(signum, frame):
-      err_msg = "Reached the specified time limit of " + str(menu.options.time_limit) + " second(s)."
-      settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
-      # What was found before the cutoff is still what was found - left unwritten, a bounded run
-      # hands back nothing at all, and reads the same as one that found nothing.
-      logs.write_report(settings.REPORT_STATUS_TIME_LIMIT)
-      os._exit(0)
-    signal.signal(signal.SIGALRM, _time_limit_reached)
-    signal.alarm(max(1, int(round(menu.options.time_limit))))
+  if menu.options.time_limit:
+    # Counted from here by the alarm and by the request layer alike, which end the run the same way.
+    settings.TIME_LIMIT_START = time.time()
+    if hasattr(signal, "alarm"):
+      signal.signal(signal.SIGALRM, lambda signum, frame: logs.time_limit_reached())
+      signal.alarm(max(1, int(round(menu.options.time_limit))))
 
   # Asked to stop by something other than a keyboard - another process, a container shutting down,
   # whatever started this run deciding it has had long enough. Ctrl-C is left alone: it has menus of

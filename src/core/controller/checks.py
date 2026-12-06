@@ -636,7 +636,7 @@ def custom_injection_marker_character(url, http_request_method):
   if has_marker(menu.options.header) or has_marker(menu.options.headers):
      settings.CUSTOM_INJECTION_MARKER = settings.INJECTION_MARKER_LOCATION.CUSTOM_HTTP_HEADERS = True
   if settings.CUSTOM_HEADER_CHECK and settings.CUSTOM_HEADER_CHECK != settings.ACCEPT:
-    if settings.CUSTOM_HEADER_CHECK not in settings.TESTABLE_PARAMETERS_LIST:
+    if not header_named(settings.CUSTOM_HEADER_CHECK, settings.TESTABLE_PARAMETERS_LIST):
       settings.CUSTOM_INJECTION_MARKER = True
     else:
       settings.CUSTOM_HEADER_INJECTION = True

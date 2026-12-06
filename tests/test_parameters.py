@@ -894,3 +894,40 @@ class AnXmlAttributeValueIsAParameterOfItsOwn(unittest.TestCase):
     sent = checks.process_injectable_value(checks.xml_encode_payload("7\";echo <b>&"), candidate)
     item = ElementTree.fromstring(sent).find("item")
     self.assertEqual(("7\";echo <b>&", "x"), (item.get("id"), item.text))
+
+class AMarkedHeaderIsNamedByItsPlaceNotItsValue(unittest.TestCase):
+  """
+  A marker in a header put the header's value ('zqz*') among the names '-p' lists, so the next pass
+  said "Provided parameter 'zqz*' is not inside the GET" - and the header was not marked as custom.
+  """
+  def setUp(self):
+    self._state = (settings.CUSTOM_INJECTION_MARKER, list(settings.TESTABLE_PARAMETERS_LIST), list(settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST),
+                   dict(settings.VALUE_INJECTION_POINTS), settings.TESTABLE_VALUE, settings.PRE_CUSTOM_INJECTION_MARKER_CHAR, settings.POST_CUSTOM_INJECTION_MARKER_CHAR,
+                   settings.print_data_to_stdout, settings.SKIP_PARAMETERS_LIST)
+    settings.CUSTOM_INJECTION_MARKER = True
+    settings.TESTABLE_PARAMETERS_LIST, settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST, settings.VALUE_INJECTION_POINTS = [], [], {}
+    settings.SKIP_PARAMETERS_LIST = []
+    self.said = []
+    settings.print_data_to_stdout = self.said.append
+
+  def tearDown(self):
+    (settings.CUSTOM_INJECTION_MARKER, settings.TESTABLE_PARAMETERS_LIST, settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST,
+     settings.VALUE_INJECTION_POINTS, settings.TESTABLE_VALUE, settings.PRE_CUSTOM_INJECTION_MARKER_CHAR, settings.POST_CUSTOM_INJECTION_MARKER_CHAR,
+     settings.print_data_to_stdout, settings.SKIP_PARAMETERS_LIST) = self._state
+
+  def test_the_header_is_listed_by_its_name(self):
+    parameters.specify_user_agent_parameter("zqz" + settings.INJECT_TAG)
+    self.assertEqual(["user-agent"], settings.TESTABLE_PARAMETERS_LIST)
+    self.assertIn("user-agent", settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST)
+
+  def test_a_place_of_a_header_is_listed_by_its_place(self):
+    value = "zqz" + settings.INJECT_TAG + "x"
+    settings.VALUE_INJECTION_POINTS[value] = "#2"
+    parameters.specify_user_agent_parameter(value)
+    self.assertEqual(["user-agent#2"], settings.TESTABLE_PARAMETERS_LIST)
+
+  def test_a_later_pass_does_not_name_its_value_as_missing(self):
+    from src.core.controller import checks
+    parameters.specify_user_agent_parameter("zqz" + settings.INJECT_TAG)
+    checks.testable_parameters("http://t/?addr=1", ["addr"])
+    self.assertEqual([], [_ for _ in self.said if "not inside" in _])
