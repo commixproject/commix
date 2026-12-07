@@ -24,6 +24,7 @@ import socket
 import mimetypes
 import secrets
 import tempfile
+import time
 import subprocess
 import threading
 import contextlib
@@ -64,6 +65,9 @@ API_VERSION = "1.0"
 # the rest, which is a request that never arrives taking a thread with it.
 REQUEST_TIMEOUT = 10
 
+# How long the scans still running at shutdown are given to write their reports, before they are killed.
+STOP_TIMEOUT = 5
+
 """
 Options a request may not set, because they act on the host serving the API rather than on the
 target being scanned.
@@ -77,6 +81,21 @@ REFUSED_OPTIONS = {
   "alert": "runs a command on the host serving the API",
   "config_file": "reads a file from the host serving the API",
   "save_config": "writes a file to the host serving the API",
+  "session_file": "reads and writes a file on the host serving the API",
+  "traffic_file": "writes a file to the host serving the API",
+  "har": "writes a file to the host serving the API",
+  "results_file": "writes a file to the host serving the API",
+  "logfile": "reads a file from the host serving the API",
+  "bulkfile": "reads a file from the host serving the API",
+  "requestfile": "reads a file from the host serving the API",
+  "second_req": "reads a file from the host serving the API",
+  "safe_req": "reads a file from the host serving the API",
+  "load_cookies": "reads a file from the host serving the API",
+  "live_cookies": "reads a file from the host serving the API",
+  "auth_file": "reads a file from the host serving the API",
+  "proxy_file": "reads a file from the host serving the API",
+  "file_write": "sends a file of the host serving the API to the target",
+  "msf_path": "points the run at programs installed on the host serving the API",
   "preprocess": "runs a script on the host serving the API",
   "postprocess": "runs a script on the host serving the API",
   "install": "changes the installation serving the API",
@@ -151,6 +170,9 @@ class Task(object):
       return "Unknown option '" + str(name).strip() + "'."
     if option.dest in REFUSED_OPTIONS:
       return "The option '" + (option._long_opts + option._short_opts)[0] + "' cannot be set over the API: it " + REFUSED_OPTIONS[option.dest] + "."
+    # Fetched where it is a URL and read off this host where it is anything else, the way the run tells the two apart.
+    if option.dest == "openapi" and value and not re.match(r"(?i)\Ahttps?://", str(value)):
+      return "The option '" + (option._long_opts + option._short_opts)[0] + "' takes only a URL over the API: a file it names is read from the host serving the API."
     if option.dest in SERVER_OWNED_OPTIONS:
       return "The option '" + (option._long_opts + option._short_opts)[0] + "' is settled by the server for every task."
     if option.dest in UNCARRIED_OPTIONS:
@@ -162,6 +184,9 @@ class Task(object):
         value = option.convert_value((option._long_opts + option._short_opts)[0], str(value))
       except OptionValueError as err_msg:
         return str(err_msg).replace("option ", "The option ", 1).rstrip(".") + "."
+    # A switch is run as whatever its value is worth as a truth, so "false" would be kept as "false" and run as set.
+    if option.action in ("store_true", "store_false") and not isinstance(value, bool) and value is not None:
+      return "The option '" + (option._long_opts + option._short_opts)[0] + "' is a switch, and takes true or false rather than '" + str(value) + "'."
     self.options[option.dest] = value
     return None
 
@@ -404,7 +429,8 @@ class Api(object):
 
   def admin_list(self, **_):
     tasks = {}
-    for taskid, task in Store.tasks.items():
+    # A copy, since a task made by another request while this one reads would change the store under it.
+    for taskid, task in list(Store.tasks.items()):
       tasks[taskid] = _status_of(task)
     return _ok(tasks=tasks, count=len(tasks))
 
@@ -467,8 +493,14 @@ class Api(object):
         if refused:
           task.options = settled
           return _no(refused)
-      if not any(task.options.get(_) for _ in ("url", "logfile", "bulkfile", "requestfile", "sitemap_url", "openapi")):
-        return _no("Nothing to scan: none of 'url', 'logfile', 'bulkfile', 'requestfile', 'sitemap_url' or 'openapi' was set.")
+      # Asked again of a task read back off disk, whose options were taken by a server that did not refuse them.
+      for name in [_ for _ in list(REFUSED_OPTIONS) + ["openapi"] if task.options.get(_)]:
+        refused = task.set_option(name, task.options[name])
+        if refused:
+          task.options = settled
+          return _no(refused)
+      if not any(task.options.get(_) for _ in ("url", "sitemap_url", "openapi")):
+        return _no("Nothing to scan: none of 'url', 'sitemap_url' or 'openapi' was set.")
       task.start()
       return _ok(engineid=task.process.pid)
 
@@ -534,7 +566,9 @@ def _status_of(task):
   if task.process is None:
     # A task read back off disk has no process of its own, but the run it belongs to left its word
     # for how it ended.
-    return {"status": (task.data() or {}).get("status") or "not started", "returncode": None}
+    state = (task.data() or {}).get("status") or "not started"
+    # Nothing of this server is running it, so a run whose word is still that it is going was cut short with the server before it.
+    return {"status": "interrupted" if state == settings.REPORT_STATUS_RUNNING else state, "returncode": None}
   if returncode is None:
     return {"status": settings.REPORT_STATUS_RUNNING, "returncode": None}
   state = (task.data() or {}).get("status")
@@ -601,7 +635,9 @@ class Handler(BaseHTTPRequestHandler):
   The token, as the client was told to send it.
   """
   def _permitted(self):
-    return secrets.compare_digest(str(self.headers.get("X-Api-Token", "")), Store.token)
+    # As bytes, since compared as text a token outside ASCII is refused with an exception rather than a 401.
+    sent = str(self.headers.get("X-Api-Token", "")).encode(settings.DEFAULT_CODEC, errors="surrogateescape")
+    return secrets.compare_digest(sent, Store.token.encode(settings.DEFAULT_CODEC, errors="surrogateescape"))
 
   """
   The JSON a POST carried, or nothing where it carried none.
@@ -664,6 +700,9 @@ def server(host, port, token=None, directory=None):
   taken_back = recover()
 
   httpd = ThreadingHTTPServer((host, port), Handler)
+  # Asked to stop by a signal rather than a keyboard, the server still stops its scans rather than leave them running unowned.
+  if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
+    signal.signal(signal.SIGTERM, _terminated)
   info_msg = "Serving the " + settings.APPLICATION + " API at 'http://" + host + ":" + str(httpd.server_port) + "'."
   settings.print_data_to_stdout(settings.print_info_msg(info_msg))
   info_msg = "Tasks are kept under '" + Store.directory + "'"
@@ -676,9 +715,25 @@ def server(host, port, token=None, directory=None):
   except KeyboardInterrupt:
     settings.print_data_to_stdout(settings.SINGLE_WHITESPACE)
   finally:
+    # Asked first, so that a scan writes down what it found, and killed only where asking was not enough.
+    stopping = [task for task in list(Store.tasks.values()) if task.stop()]
+    deadline = time.time() + STOP_TIMEOUT
+    for task in stopping:
+      try:
+        task.process.wait(max(0, deadline - time.time()))
+      except subprocess.TimeoutExpired:
+        pass
     for taskid in list(Store.tasks):
       _forget(taskid)
     httpd.server_close()
+
+"""
+A SIGTERM, ended the way an interrupt is, so that what the server does on its way out is done.
+"""
+def _terminated(signum, frame):
+  # Once only: a second one arriving while the scans are being stopped would leave them half done.
+  signal.signal(signal.SIGTERM, signal.SIG_IGN)
+  raise SystemExit()
 
 """
 The commands a client understands, and what each one says it does.

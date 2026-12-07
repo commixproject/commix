@@ -255,7 +255,9 @@ def _base_url(spec, origin=None, servers=None):
     return ((origin or "") + "/" + url.lstrip("/")).rstrip("/")
   if spec.get("host"):
     schemes = spec.get("schemes")
-    scheme = schemes[0] if isinstance(schemes, list) and schemes else "https"
+    # Without a list of its own, the document is served the way it was reached.
+    known = _urllib.parse.urlparse(origin).scheme.lower() if origin and "://" in origin else ""
+    scheme = schemes[0] if isinstance(schemes, list) and schemes else (known if known in ("http", "https") else "https")
     return scheme + "://" + spec["host"] + base_path.rstrip("/")
   return (origin.rstrip("/") if origin else "") + base_path.rstrip("/")
 
@@ -412,6 +414,36 @@ def openapi_targets(content, origin=None, tags=None):
   return targets
 
 """
+The document fetched the way the run sends its requests: through its proxy or Tor, with its TLS
+settings, headers, cookie, agent and credentials.
+"""
+def _fetch(location):
+  from src.core.controller import checks
+  from src.core.requests import headers
+  from src.core.requests import proxy
+  request = _urllib.request.Request(location, method=settings.HTTPMETHOD.GET)
+  # Said here as well, since the run only turns its own extra headers on once a target is in hand.
+  if any((menu.options.header, menu.options.headers)):
+    settings.EXTRA_HTTP_HEADERS = True
+  headers.do_check(request, safe=True)
+  handlers = [_urllib.request.HTTPSHandler(context=settings.unverified_context())]
+  # Digest is answered by a handler, bound to the document's own address: there may be no target URL yet.
+  if menu.options.auth_cred and menu.options.auth_type and menu.options.auth_type.lower() == settings.AUTH_TYPE.DIGEST:
+    digest_handler = headers.DigestAuthHandler(_urllib.request.HTTPPasswordMgrWithDefaultRealm())
+    username, _, password = menu.options.auth_cred.partition(":")
+    digest_handler.add_password(None, location, username, password)
+    handlers.append(digest_handler)
+  if menu.options.ignore_proxy:
+    handlers.append(_urllib.request.ProxyHandler({}))
+  elif menu.options.tor and menu.options.tor_type == settings.PROXY_TYPE.HTTP:
+    handlers.append(_urllib.request.ProxyHandler({"http": menu.options.proxy, "https": menu.options.proxy}))
+  else:
+    # Named for the scheme of the document itself, the target's own not being known yet.
+    proxy.apply_to_request(request, request.type)
+  response = _urllib.request.build_opener(*handlers).open(request, timeout=menu.options.timeout or settings.TIMEOUT)
+  return checks.decompress_page(response.read(), response.info().get("Content-Encoding") or "")
+
+"""
 The document itself, from wherever it was pointed at.
 """
 def _read_specification():
@@ -420,8 +452,7 @@ def _read_specification():
     info_msg = "Fetching the OpenAPI (Swagger) specification from '" + location + "'."
     settings.print_data_to_stdout(settings.print_info_msg(info_msg))
     try:
-      response = _urllib.request.urlopen(location, timeout=settings.TIMEOUT)
-      content = response.read()
+      content = _fetch(location)
     except Exception as err:
       err_msg = "Unable to fetch the specification from '" + location + "' (" + str(err) + ")."
       settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
@@ -491,7 +522,7 @@ def openapi_parser():
   targets, mutating = [], 0
   for url, method, data, headers, cookie in described:
     if menu.options.scope and not re.search(menu.options.scope, url, re.I):
-      settings.SKIPPED_OUT_OF_SCOPE.append(url)
+      settings.SKIPPED_OUT_OF_SCOPE.add(url)
       continue
     if method not in ("GET", "HEAD", "OPTIONS"):
       mutating += 1

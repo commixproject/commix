@@ -17,8 +17,15 @@ import os
 import base64
 import shutil
 import socket
+import hashlib
 import tempfile
+import threading
 import unittest
+
+try:
+  from http.server import BaseHTTPRequestHandler, HTTPServer
+except ImportError:
+  from BaseHTTPServer import BaseHTTPRequestHandler, HTTPServer
 
 from tests._testutils import stage
 from src.utils import settings
@@ -94,6 +101,80 @@ class AuthorizationField(_Captured):
     target = self.parse("Host: asset.invalid", "Authorization: Basic " + ENCODED, "X-Trace: keepme")
     self.assertNotIn("Authorization", target["headers"] or "")
     self.assertIn("X-Trace", target["headers"] or "")
+
+def _md5(text):
+  return hashlib.md5(text.encode()).hexdigest()
+
+class TheDictionaryAttackSendsEachPairWhateverTheRealm(unittest.TestCase):
+  """
+  Each pair was handed to the client under the realm read here, and the client looks it up under
+  the realm it reads itself - which a quote inside the realm, or a parameter ahead of it, makes a
+  different one or none at all. So no pair was ever sent, and the right one was called wrong.
+  """
+  PAIR = ("admin", "s3cret")
+
+  def setUp(self):
+    from src.core.requests import authentication, headers
+    self.module, self.headers = authentication, headers
+    self.saved_options = dict(vars(menu.options))
+    menu.options.ignore_proxy, menu.options.proxy, menu.options.tor = True, None, False
+    menu.options.auth_cred = menu.options.auth_type = None
+    self.challenge = None
+    owner = self
+    class Handler(BaseHTTPRequestHandler):
+      def log_message(self, *args):
+        pass
+      def do_GET(self):
+        if owner._accepts(self.headers.get("Authorization") or "", self.command, self.path):
+          self.send_response(200)
+        else:
+          self.send_response(401)
+          self.send_header("WWW-Authenticate", owner.challenge)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    self.server = HTTPServer(("127.0.0.1", 0), Handler)
+    self.url = "http://127.0.0.1:" + str(self.server.server_address[1]) + "/admin/"
+    self.thread = threading.Thread(target=self.server.serve_forever)
+    self.thread.daemon = True
+    self.thread.start()
+
+  def tearDown(self):
+    self.server.shutdown()
+    self.server.server_close()
+    vars(menu.options).clear()
+    vars(menu.options).update(self.saved_options)
+
+  def _accepts(self, authorization, method, path):
+    username, password = self.PAIR
+    if authorization.startswith("Basic "):
+      return authorization == "Basic " + base64.b64encode((username + ":" + password).encode()).decode()
+    if authorization.startswith("Digest "):
+      from src.thirdparty.six.moves import urllib as _urllib
+      fields = _urllib.request.parse_keqv_list(_urllib.request.parse_http_list(authorization[len("Digest "):]))
+      realm = _urllib.request.parse_keqv_list(_urllib.request.parse_http_list(self.challenge[len("Digest "):]))["realm"]
+      expected = _md5(":".join((_md5(username + ":" + realm + ":" + password), fields["nonce"], fields["nc"],
+                                fields["cnonce"], fields["qop"], _md5(method + ":" + path))))
+      return fields.get("username") == username and fields.get("response") == expected
+    return False
+
+  def _tries(self, challenge, authentication_type, password):
+    self.challenge = challenge
+    realm = self.headers.realm_of(challenge)
+    return self.module._try_credentials_once(self.url, realm, "GET", authentication_type, self.PAIR[0], password)
+
+  def test_basic_credentials_are_sent_whatever_the_challenge_says(self):
+    for challenge in ('Basic realm="Bob\'s site"', 'Basic charset="UTF-8", realm="x"', 'Basic realm="plain"'):
+      with self.subTest(challenge=challenge):
+        self.assertIs(True, self._tries(challenge, "basic", self.PAIR[1]))
+        self.assertIs(False, self._tries(challenge, "basic", "wrong"))
+
+  def test_digest_credentials_are_answered_whatever_the_realm(self):
+    # Quoted the other way, the realm is read here up to its first space and by the client whole.
+    for realm in ('"plain"', "'staff area'"):
+      with self.subTest(realm=realm):
+        challenge = 'Digest realm=' + realm + ', nonce="n0nce", qop="auth", algorithm=MD5'
+        self.assertIs(True, self._tries(challenge, "digest", self.PAIR[1]))
+        self.assertIs(False, self._tries(challenge, "digest", "wrong"))
 
 if __name__ == "__main__":
   unittest.main()

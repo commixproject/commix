@@ -93,6 +93,8 @@ def failover(request, err_msg):
   # A tunnelled request keeps its tunnel and changes only the proxy it is opened through.
   if getattr(request, "_tunnel_host", None):
     request.host = menu.options.proxy
+    # The tunnel is asked for with the credentials the request carries, so they are the next proxy's own.
+    _authorize(request)
   else:
     apply_to_request(request)
   stability.note_attempt()
@@ -152,6 +154,16 @@ def apply_to_request(request, scheme=None):
   if not menu.options.proxy or is_socks():
     return
   request.set_proxy(menu.options.proxy, scheme or settings.SCHEME)
+  _authorize(request)
+
+"""
+Carry the credentials of the proxy in use, and never those of one the request was named on before.
+"""
+def _authorize(request):
+  # Only where they are put below: a header of the user's own, given with '--header', is left as given.
+  for name in list(request.unredirected_hdrs):
+    if name.lower() == "proxy-authorization":
+      del request.unredirected_hdrs[name]
   header = authorization_header()
   if header:
     request.add_unredirected_header("Proxy-Authorization", header)

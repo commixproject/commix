@@ -3221,3 +3221,142 @@ class ACookiePayloadIsEncodedWhereTheTargetDecodesIt(unittest.TestCase):
   def test_an_answer_overrides_the_default(self):
     settings.ANSWERS = "in the cookie URL-encoded=Y"
     self.assertEqual([checks.encode_payload(self.PAYLOAD)] * 2, self._sent("http://t/page.aspx"))
+
+class AFalseAnswerLikeTheBaselineIsNoAnswerOnlyBehindTheValue(unittest.TestCase):
+  """
+  A false answer that reads like the parameter's own page refuses the boundary where the payload
+  went in behind the value. In place of the value the false condition may answer that way by right.
+  """
+  def setUp(self):
+    import unittest.mock as mock
+    from src.core.controller import handler
+    from src.core.techniques.boolean_based import bb_injector
+    self._state = (settings.REPLACE_VALUE, settings.LOAD_SESSION, settings.DYNAMIC_MARKINGS, menu.options.eval_sink)
+    settings.LOAD_SESSION, settings.DYNAMIC_MARKINGS, menu.options.eval_sink = False, [], None
+    self.calibrated = []
+    class _Payloads(object):
+      def decision(self, separator, tag, length, holds=True):
+        return "p" + str(holds)
+    # Only the shape that branches on the exit status is the one this check is asked in.
+    def calibrate(*args):
+      if not settings.BOOLEAN_PRINTED_STATE:
+        self.calibrated.append(args)
+      return False
+    self._patches = [
+      mock.patch.object(checks, "boolean_based_payloads", lambda: _Payloads()),
+      mock.patch.object(checks, "boolean_oracle_given", lambda: False),
+      mock.patch.object(checks, "comparison_baseline", lambda *args: "the page as it arrived"),
+      mock.patch.object(checks, "calibrate_boolean_oracle", calibrate),
+      mock.patch.object(checks, "sink_boundaries", lambda: ([""], [""], [";"])),
+      mock.patch.object(checks, "chainable_separators", lambda separators: separators),
+      mock.patch.object(checks, "prime_whitespace_tampers", lambda: None),
+      mock.patch.object(checks, "injection_process", lambda *args, **kwargs: None),
+      mock.patch.object(handler, "_announce_technique", lambda *args: None),
+      mock.patch.object(handler, "_boundary_combinations", lambda *args, **kwargs: iter([(" ", "", "", ";")])),
+      mock.patch.object(bb_injector, "page_of", lambda payload, prefix, suffix, *args: ("the page as it arrived", 200, "p", prefix, suffix, payload)),
+    ]
+    for patch in self._patches:
+      patch.start()
+    self.handler = handler
+
+  def tearDown(self):
+    for patch in self._patches:
+      patch.stop()
+    settings.REPLACE_VALUE, settings.LOAD_SESSION, settings.DYNAMIC_MARKINGS, menu.options.eval_sink = self._state
+
+  def _sweep(self):
+    self.handler.do_boolean_based_process("http://t/?p=1", 1, "f", "GET", "blind", "boolean-based")
+
+  def test_behind_the_value_it_is_refused_before_the_oracle_is_taught(self):
+    settings.REPLACE_VALUE = False
+    self._sweep()
+    self.assertEqual([], self.calibrated)
+
+  def test_in_place_of_the_value_it_is_still_weighed(self):
+    settings.REPLACE_VALUE = True
+    self._sweep()
+    self.assertNotEqual([], self.calibrated)
+
+class ARandomizedParameterIsTheOneNamedWithPWhateverItIsSpelledWith(unittest.TestCase):
+  """
+  '-p' finds a parameter named percent-encoded or not, and '--randomize' was compared with it as
+  plain text - so one spelling was refused and the other let a payload be rewritten every request.
+  """
+  def setUp(self):
+    self._state = (menu.options.test_parameter, menu.options.skip_parameter, menu.options.randomize, menu.options.param_exclude,
+                   menu.options.param_filter, list(settings.TESTABLE_PARAMETERS_LIST), list(settings.SKIP_PARAMETERS_LIST),
+                   list(settings.RANDOMIZE_PARAMETERS_LIST), dict(settings.RANDOM_POOL), settings.print_data_to_stdout)
+    menu.options.skip_parameter = menu.options.param_exclude = menu.options.param_filter = None
+    self.printed = []
+    settings.print_data_to_stdout = lambda text: self.printed.append(str(text))
+
+  def tearDown(self):
+    (menu.options.test_parameter, menu.options.skip_parameter, menu.options.randomize, menu.options.param_exclude,
+     menu.options.param_filter, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST,
+     settings.RANDOMIZE_PARAMETERS_LIST, pool, settings.print_data_to_stdout) = self._state
+    settings.RANDOM_POOL.clear()
+    settings.RANDOM_POOL.update(pool)
+
+  def _refused(self, tested, randomized):
+    menu.options.test_parameter, menu.options.randomize = tested, randomized
+    self.printed = []
+    try:
+      checks.check_provided_parameters()
+    except SystemExit:
+      return "".join(self.printed)
+    return None
+
+  def test_either_spelling_is_refused(self):
+    for tested, randomized in (("a[b]", "a[b]"), ("a[b]", "a%5Bb%5D"), ("a%5Bb%5D", "a[b]")):
+      message = self._refused(tested, randomized)
+      self.assertIsNotNone(message, tested + " / " + randomized + " was let through")
+      self.assertIn("'" + randomized + "'", message)
+
+  def test_another_parameter_is_not(self):
+    self.assertIsNone(self._refused("a[b]", "a%5Bc%5D"))
+
+class AStoppedPoolCancelsWhatIsStillQueued(unittest.TestCase):
+  """
+  Stopping the threaded extraction - an interrupt or the run ending - asked the pool to cancel its
+  queued work with a keyword Python only has from 3.9, so on 3.7 and 3.8 it ended in an error rather
+  than the menu or the report.
+  """
+  def setUp(self):
+    import concurrent.futures
+    from src.core.controller import injector
+    self.injector = injector
+    self.release = threading.Event()
+    self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    self.futures = {self.executor.submit(self.release.wait, 5): 0}
+    for position in range(1, 4):
+      self.futures[self.executor.submit(lambda: position)] = position
+
+  def tearDown(self):
+    self.release.set()
+    self.executor.shutdown(wait=True)
+
+  def _queued(self):
+    return [future for future, position in self.futures.items() if position]
+
+  def test_the_queued_work_is_cancelled(self):
+    self.injector._stop_executor(self.executor, self.futures, wait=False)
+    self.assertTrue(all(future.cancelled() for future in self._queued()))
+
+  def test_an_aborted_pool_ends_the_run_the_way_it_says(self):
+    import unittest.mock as mock
+    class Ended(Exception):
+      pass
+    def _exit(code):
+      raise Ended(code)
+    ended = []
+    with mock.patch.object(self.injector.os, "_exit", _exit), \
+         mock.patch.object(self.injector.logs, "finalize_report", lambda code: ended.append(code)), \
+         mock.patch.object(self.injector.har, "write", lambda: ended.append("har")):
+      with self.assertRaises(Ended):
+        self.injector._abort_executor(self.executor, SystemExit(0), self.futures)
+    self.assertEqual(["har", 0], ended)
+    self.assertTrue(all(future.cancelled() for future in self._queued()))
+
+  def test_no_keyword_newer_than_the_oldest_python_supported_reaches_the_pool(self):
+    import inspect
+    self.assertNotIn("cancel_futures=", inspect.getsource(self.injector))

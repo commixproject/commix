@@ -17,6 +17,7 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 For more see the file 'readme/COPYING' for copying permission.
 """
 
+import os
 import json
 import time
 import base64
@@ -38,7 +39,10 @@ the work is already being done in rather than read out of a transcript.
 """
 
 ENTRIES = []
-LOCK = threading.Lock()
+# Re-entrant: a signal handler writing the file may interrupt the very thread that holds it.
+LOCK = threading.RLock()
+# How many entries the file last written holds, so the same file is not written and announced twice.
+WRITTEN = 0
 
 """
 Whether this run is collecting.
@@ -148,21 +152,33 @@ def collect(request, code, status, response_headers, body, started, ended, raw_b
 Write out what was collected.
 """
 def write():
-  if not active():
+  global WRITTEN
+  # Nothing sent, or nothing sent since the last time it was written - there is nothing to add.
+  with LOCK:
+    entries = list(ENTRIES)
+  if not active() or len(entries) == WRITTEN:
     return
   log = {"log": {
     "version": "1.2",
     "creator": {"name": settings.APPLICATION, "version": settings.VERSION},
-    "entries": ENTRIES,
+    "entries": entries,
   }}
+  # Written aside and then moved into place, so the file is never left half written.
+  partial = menu.options.har + ".partial"
   try:
-    with open(menu.options.har, "w", encoding=settings.DEFAULT_CODEC) as output_file:
+    with open(partial, "w", encoding=settings.DEFAULT_CODEC) as output_file:
       json.dump(log, output_file, indent=2, ensure_ascii=False)
+    os.replace(partial, menu.options.har)
   except (OSError, IOError) as err_msg:
+    try:
+      os.remove(partial)
+    except OSError:
+      pass
     error_msg = "Unable to write the HAR file to '" + menu.options.har + "' (" + str(err_msg) + ")."
     settings.print_data_to_stdout(settings.print_error_msg(error_msg))
     return
-  info_msg = "HTTP traffic of " + str(len(ENTRIES)) + " request" + "s"[len(ENTRIES) == 1:]
+  WRITTEN = len(entries)
+  info_msg = "HTTP traffic of " + str(len(entries)) + " request" + "s"[len(entries) == 1:]
   info_msg += " logged to the HAR file '" + menu.options.har + "'."
   settings.print_data_to_stdout(settings.print_info_msg(info_msg))
 

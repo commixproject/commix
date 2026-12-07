@@ -154,13 +154,16 @@ Check for URLs in sitemap.xml.
 def sitemap(url, http_request_method):
   try:
     if not url.endswith(".xml"):
-      if not url.endswith("/"):
-        url = url + "/"
-      url = _urllib.parse.urljoin(url, settings.SITEMAP_XML_FILE)
+      # Looked for where a site keeps it, at its root, not under the page the crawl started from.
+      url = _urllib.parse.urljoin(url, "/" + settings.SITEMAP_XML_FILE)
     response = request(url, http_request_method)
     content = checks.process_page_content(response, action="decode")
+    site = url
     for match in re.finditer(r"<loc>\s*([^<]+)", content or ""):
       url = match.group(1).strip()
+      # Held to what a link a page carries is held to: the same site, '--scope' and '--crawl-exclude'.
+      if not same_host(site, url) or skipped(url):
+        continue
       if url not in sitemap_loc:
         sitemap_loc.append(url)
       if url.endswith(".xml") and "sitemap" in url.lower() and url not in visited_sitemaps:
@@ -250,6 +253,35 @@ def store_forms(action_url, data):
 
 
 """
+Whether a link is on the same host as the page it was found on.
+"""
+def same_host(url, href):
+  # The host, and the port where it is not the scheme's own - 'h' and 'h:80' are the one site.
+  def host(value):
+    parsed = _urllib.parse.urlparse(value)
+    try:
+      port = parsed.port
+    except ValueError:
+      port = None
+    if port == {"http": 80, "https": 443}.get(parsed.scheme.lower()):
+      port = None
+    return (parsed.hostname or "").lower(), port
+  return host(url) == host(href)
+
+"""
+Whether '--crawl-exclude' or '--scope' leaves a link out.
+"""
+def skipped(href):
+  if (menu.options.crawl_exclude and re.search(menu.options.crawl_exclude, href or "")) or not checks.in_scope(href):
+    if href not in visited_hrefs:
+      visited_hrefs.append(href)
+      if settings.VERBOSITY_LEVEL != 0:
+        debug_msg = "Skipping URL " + href + "."
+        settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
+    return True
+  return False
+
+"""
 Do a request to target URL.
 """
 def request(url, http_request_method):
@@ -317,29 +349,24 @@ def do_process(url, http_request_method):
     for tag in tags:
       href = tag.get("href") if hasattr(tag, "get") else tag.group("href")
       if href:
-        href = _urllib.parse.urljoin(url, _urllib.parse.unquote(href))
-        if _urllib.parse.urlparse(url).netloc in href:
+        # Kept as it was written: decoded, an escaped '&' or '/' becomes a separator of its own.
+        href = _urllib.parse.urljoin(url, href)
+        if same_host(url, href):
           if (common.extract_regex_result(r"\A[^?]+\.(?P<result>\w+)(\?|\Z)", href) or "") not in settings.CRAWL_EXCLUDE_EXTENSIONS:
             if not re.search(r"\?(v=)?\d+\Z", href) and not re.search(r"(?i)\.(js|css)(\?|\Z)", href):
-              if (menu.options.crawl_exclude and re.search(menu.options.crawl_exclude, href or "")) or not checks.in_scope(href):
-                if href not in visited_hrefs:
-                  visited_hrefs.append(href)
-                  if settings.VERBOSITY_LEVEL != 0:
-                    debug_msg = "Skipping URL " + href + "."
-                    settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
-              else:
+              if not skipped(href):
                 identified_hrefs = store_hrefs(href, identified_hrefs, redirection=False)
     # Named in the scripts a page loads, which nothing on the page links to.
     if menu.options.mine_endpoints:
       from src.core.requests import mining
       for href in mining.mine_endpoints(url, content, http_request_method):
-        if checks.in_scope(href):
+        if not skipped(href):
           identified_hrefs = store_hrefs(href, identified_hrefs, redirection=False)
 
     if menu.options.forms:
       for form in soup('form'):
         action_url = _urllib.parse.urljoin(url, form.get("action") or url)
-        if _urllib.parse.urlparse(url).netloc not in action_url:
+        if not same_host(url, action_url) or skipped(action_url):
           continue
         params = extract_form_params(form)
         if not params:
@@ -383,7 +410,8 @@ def crawler(url, url_num, crawling_list, http_request_method):
       check_sitemap()
     if settings.SITEMAP_CHECK:
       output_href = sitemap(url, http_request_method)
-    if not settings.SITEMAP_CHECK or (settings.SITEMAP_CHECK and output_href is None):
+    # A crawl that was asked for still runs where a sitemap was found as well, the two adding up.
+    if not settings.SITEMAP_CHECK or (settings.SITEMAP_CHECK and output_href is None) or int(menu.options.crawldepth or 0) > 0:
       info_msg = "Starting crawler for target URL '" + url + "'" + counter + "."
       settings.print_data_to_stdout(settings.print_info_msg(info_msg))
       output_href = do_process(url, http_request_method)
@@ -393,10 +421,9 @@ def crawler(url, url_num, crawling_list, http_request_method):
         info_msg = "Searching for usable "
         info_msg += "links with depth " + str(settings.DEFAULT_CRAWLING_DEPTH) + "."
         settings.print_data_to_stdout(settings.print_info_msg(info_msg))
-        if settings.DEFAULT_CRAWLING_DEPTH == 2:
-          output_href = new_crawled_hrefs
-        elif settings.DEFAULT_CRAWLING_DEPTH > 2:
-          output_href = new_crawled_hrefs + crawled_hrefs
+        # One level further each time: the links the level before found, not yet visited.
+        if settings.DEFAULT_CRAWLING_DEPTH > 1:
+          output_href = [x for x in crawled_hrefs if x not in visited_hrefs]
         try:
           [output_href.remove(x) for x in visited_hrefs if x in output_href]
         except TypeError:
@@ -407,9 +434,10 @@ def crawler(url, url_num, crawling_list, http_request_method):
             if url not in visited_hrefs and url is not None:
               link += 1
               settings.CRAWLED_URLS_NUM = link
+              # As it was found, so the next level does not take it for one not yet visited.
+              visited_hrefs.append(url)
               if settings.SINGLE_WHITESPACE in url:
                 url = url.replace(settings.SINGLE_WHITESPACE, _urllib.parse.quote_plus(settings.SINGLE_WHITESPACE))
-              visited_hrefs.append(url)
               do_process(url, http_request_method)
               info_msg = str(link)
               info_msg += "/" + str(len(output_href)) + " links visited."
@@ -419,7 +447,8 @@ def crawler(url, url_num, crawling_list, http_request_method):
           settings.print_data_to_stdout(settings.SINGLE_WHITESPACE)
         settings.DEFAULT_CRAWLING_DEPTH += 1
 
-  output_href = crawled_hrefs
+  # What the sitemap named, along with what the crawl found, each once.
+  output_href = sitemap_loc + [x for x in crawled_hrefs if x not in sitemap_loc]
   no_usable_links(output_href)
   return output_href
 

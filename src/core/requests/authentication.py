@@ -19,6 +19,7 @@ try:
 except ImportError:
   # "concurrent.futures" needs Python 3.2+; fall back to serial on Python 2.
   _THREADS_SUPPORTED = False
+from base64 import b64encode
 from src.core.parse import cmdline as menu
 from src.utils import settings
 from src.utils import session_handler
@@ -120,21 +121,26 @@ One attempt: True or False where the target answered, None where it could not be
 """
 def _try_credentials_once(url, realm, http_request_method, authentication_type, username, password):
   try:
-    if authentication_type.lower() == settings.AUTH_TYPE.BASIC:
-      authhandler = _urllib.request.HTTPBasicAuthHandler()
-    else:
-      authhandler = _urllib.request.HTTPDigestAuthHandler()
-    authhandler.add_password(realm, url, username, password)
+    basic = authentication_type.lower() == settings.AUTH_TYPE.BASIC
+    handlers = [redirection.RedirectHandler(), _urllib.request.HTTPSHandler(context=settings.unverified_context())]
+    if not basic:
+      # Any realm the challenge names, rather than the one read here, which the client need not read the same way.
+      authhandler = _urllib.request.HTTPDigestAuthHandler(_urllib.request.HTTPPasswordMgrWithDefaultRealm())
+      authhandler.add_password(None, url, username, password)
+      handlers.insert(0, authhandler)
     request = _urllib.request.Request(url, method=http_request_method)
     if menu.options.ignore_proxy:
-      opener = _urllib.request.build_opener(_urllib.request.ProxyHandler({}), authhandler, redirection.RedirectHandler(), _urllib.request.HTTPSHandler(context=settings.unverified_context()))
+      opener = _urllib.request.build_opener(_urllib.request.ProxyHandler({}), *handlers)
     elif menu.options.tor and menu.options.tor_type == settings.PROXY_TYPE.HTTP:
-      opener = _urllib.request.build_opener(_urllib.request.ProxyHandler({settings.SCHEME: menu.options.proxy}), authhandler, redirection.RedirectHandler(), _urllib.request.HTTPSHandler(context=settings.unverified_context()))
+      opener = _urllib.request.build_opener(_urllib.request.ProxyHandler({settings.SCHEME: menu.options.proxy}), *handlers)
     else:
       if menu.options.proxy:
         request.set_proxy(menu.options.proxy, settings.SCHEME)
-      opener = _urllib.request.build_opener(authhandler, redirection.RedirectHandler(), _urllib.request.HTTPSHandler(context=settings.unverified_context()))
+      opener = _urllib.request.build_opener(*handlers)
     headers.do_check(request)
+    # Sent with the attempt itself, as the run sends them, rather than looked up by the realm of a challenge.
+    if basic:
+      request.add_header(settings.AUTHORIZATION, "Basic " + b64encode((username + ":" + password).encode(settings.DEFAULT_CODEC)).decode())
     response = opener.open(request, timeout=settings.TIMEOUT)
     response.close()
     return True

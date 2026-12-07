@@ -150,6 +150,38 @@ class TheGuardAppliesEndToEndThroughInjectionResults(unittest.TestCase):
     self._served_result("uid=33", '"6-a"', "id")
     self.assertEqual("", self._served_result("uid=33", '"6-a"', "whoami"))
 
+class TheOutputFileSitsBesideThePageNotInTheHost(unittest.TestCase):
+  """
+  Without '--web-root' the output file is put where the page itself is served from, which is a
+  question about the path alone - a host whose name repeats the page's name must come out intact.
+  """
+  NAMES = ("DEFINED_WEBROOT", "MULTI_TARGETS", "RECHECK_FILE_FOR_EXTRACTION", "VERBOSITY_LEVEL")
+
+  def setUp(self):
+    from src.core.parse import cmdline as menu
+    self.menu = menu
+    self._saved = dict((name, getattr(settings, name)) for name in self.NAMES)
+    self._web_root = menu.options.web_root
+    menu.options.web_root = None
+    settings.DEFINED_WEBROOT, settings.MULTI_TARGETS, settings.RECHECK_FILE_FOR_EXTRACTION, settings.VERBOSITY_LEVEL = None, False, False, 0
+
+  def tearDown(self):
+    for name, value in self._saved.items():
+      setattr(settings, name, value)
+    self.menu.options.web_root = self._web_root
+
+  def _output(self, url):
+    return injector.injection_output(url, "out.txt", 0, settings.INJECTION_TECHNIQUE.FILE_BASED)
+
+  def test_a_host_named_like_the_page_is_left_alone(self):
+    self.assertEqual("http://shop.example/out.txt", self._output("http://shop.example/shop"))
+
+  def test_a_directory_named_like_the_page_is_left_alone(self):
+    self.assertEqual("http://t.example/app/out.txt", self._output("http://t.example/app/app"))
+
+  def test_a_path_ending_in_a_slash_keeps_it(self):
+    self.assertEqual("http://t.example/app/out.txt", self._output("http://t.example/app/"))
+
 if __name__ == "__main__":
   unittest.main()
 

@@ -953,8 +953,11 @@ def xml_attribute_candidates(body):
       if name.lower() == "xmlns" or name.lower().startswith("xmlns:"):
         continue
       pair = name + "=" + value
-      if (menu.options.skip_empty and not value) or checks.ignore_anticsrf_parameter(pair) or \
-         checks.ignore_stateful_parameter(pair) or checks.ignore_randomized_parameter(pair):
+      # Named with '-p' as 'element@attribute' it is asked for as surely as by its bare name.
+      named = checks.explicitly_testable(element.group(1) + "@" + pair)
+      if (menu.options.skip_empty and not value) or \
+         (not named and (checks.ignore_anticsrf_parameter(pair) or checks.ignore_stateful_parameter(pair))) or \
+         checks.ignore_randomized_parameter(pair):
         continue
       end = element.start(2) + attribute.end(2) - 1
       candidates.append(body[:end] + settings.INJECT_TAG + body[end:])

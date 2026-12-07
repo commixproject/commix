@@ -1019,3 +1019,59 @@ class AScriptThatCannotBeImportedEndsTheRun(unittest.TestCase):
     del settings.AUTO_TAMPER[:]
     self.assertRaises(SystemExit, checks.tamper_scripts, False)
     self.assertIn("'space2ifs'", "".join(self._printed))
+
+class TheTamperOrderIsAskedOnlyOfWhatTheUserNamed(unittest.TestCase):
+  """
+  The retry passes adopt their scripts one at a time, each behind the last, and the order that
+  leaves is the run's own to settle - asking about it put a question to the user about scripts they
+  never named, three times a parameter. Their own '--tamper' order is asked about once per run.
+  """
+  def setUp(self):
+    import copy
+    from src.core.controller import checks
+    from src.core.parse import cmdline as menu
+    self.checks, self.menu = checks, menu
+    self._settings = {}
+    for name, value in vars(settings).items():
+      if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)):
+        self._settings[name] = copy.deepcopy(value)
+    self._options = (menu.options.tamper, menu.options.eval_sink, menu.options.interpreter, menu.options.batch)
+    self._read_input, self._print = checks.common.read_input, settings.print_data_to_stdout
+    settings.print_data_to_stdout = lambda text: None
+    settings.TARGET_OS, settings.EVAL_BASED_STATE, settings.LOAD_SESSION = settings.OS.UNIX, None, False
+    settings.AUTO_TAMPER, settings.MULTI_ENCODED_PAYLOAD, settings.TAMPER_ORDER_CHOICE = [], [], None
+    menu.options.eval_sink = menu.options.interpreter = menu.options.tamper = None
+    menu.options.batch = False
+    self.asked = []
+    self.answer = "Y"
+    def read_input(message, default=None, check_batch=True):
+      self.asked.append(message)
+      return self.answer
+    checks.common.read_input = read_input
+
+  def tearDown(self):
+    self.checks.common.read_input, settings.print_data_to_stdout = self._read_input, self._print
+    (self.menu.options.tamper, self.menu.options.eval_sink, self.menu.options.interpreter, self.menu.options.batch) = self._options
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+
+  def test_the_retry_passes_adopting_their_scripts_ask_nothing(self):
+    for name in ("space2ifs", "space2htab", "dashlesstest", "printf2echo", "backticks"):
+      settings.AUTO_TAMPER.append(name)
+      self.checks.tamper_scripts(False)
+    self.assertEqual([], self.asked)
+    self.assertEqual(["backticks", "dashlesstest", "printf2echo", "space2ifs", "space2htab"], settings.MULTI_ENCODED_PAYLOAD)
+
+  def test_a_mixed_order_of_the_users_own_is_asked_about_once_and_kept_when_refused(self):
+    self.menu.options.tamper, self.answer = "space2htab,backticks", "n"
+    for _ in range(3):
+      self.checks.tamper_scripts(False)
+    self.assertEqual(1, len(self.asked))
+    self.assertEqual(["space2htab", "backticks"], settings.MULTI_ENCODED_PAYLOAD)
+
+  def test_a_mixed_order_of_the_users_own_is_resolved_when_accepted(self):
+    self.menu.options.tamper = "space2htab,backticks"
+    for _ in range(3):
+      self.checks.tamper_scripts(False)
+    self.assertEqual(1, len(self.asked))
+    self.assertEqual(["backticks", "space2htab"], settings.MULTI_ENCODED_PAYLOAD)

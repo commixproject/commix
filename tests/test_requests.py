@@ -14,7 +14,14 @@ For more see the file 'readme/COPYING' for copying permission.
 """
 
 import io
+import base64
+import threading
 import unittest
+
+try:
+  from http.server import BaseHTTPRequestHandler, HTTPServer
+except ImportError:
+  from BaseHTTPServer import BaseHTTPRequestHandler, HTTPServer
 
 from src.utils import settings
 from src.core.requests import requests, headers
@@ -963,6 +970,107 @@ class ACookieTheServerSetsIsKeptCurrent(unittest.TestCase):
     request = self._redirected("http://other.example/home", "sid=NEWSESSION; Path=/")
     self.assertIsNone(request.get_header(settings.COOKIE))
     self.assertEqual("user=1", menu.options.cookie)
+
+class AProxyOfTheListIsGivenOnlyItsOwnCredentials(unittest.TestCase):
+  """
+  A request moved on to the next proxy of the list kept the credentials it was given for the last
+  one, so one proxy's password went to the next - and to one that asks for none.
+  """
+  def setUp(self):
+    from src.core.requests import proxy
+    self.proxy = proxy
+    self._state = (menu.options.proxy, menu.options.proxy_cred, menu.options.retries, settings.PROXY_SCHEME,
+                   list(settings.PROXY_LIST), settings.PROXY_LIST_INDEX, settings.PROXY_LIST_CRED, settings.MULTI_TARGETS,
+                   settings.print_data_to_stdout)
+    settings.print_data_to_stdout = lambda text: None
+    menu.options.retries, settings.MULTI_TARGETS = 5, False
+    settings.PROXY_LIST[:] = [("http", "alice:a1", "127.0.0.1", "18401"), ("http", "bob:b2", "127.0.0.1", "18402"),
+                              ("http", None, "127.0.0.1", "18403")]
+    settings.PROXY_LIST_INDEX, settings.PROXY_LIST_CRED = 0, None
+    proxy.apply_proxy_from_list()
+
+  def tearDown(self):
+    (menu.options.proxy, menu.options.proxy_cred, menu.options.retries, settings.PROXY_SCHEME, proxy_list,
+     settings.PROXY_LIST_INDEX, settings.PROXY_LIST_CRED, settings.MULTI_TARGETS, settings.print_data_to_stdout) = self._state
+    settings.PROXY_LIST[:] = proxy_list
+    self.proxy.configure()
+
+  def _credentials(self, request):
+    sent = [value for name, value in request.header_items() if name.lower() == "proxy-authorization"]
+    return [base64.b64decode(value.split()[1]).decode() for value in sent]
+
+  def test_each_proxy_tried_gets_its_own_or_none(self):
+    for target in ("http://target.invalid/a.php?x=1", "https://target.invalid/a.php?x=1"):
+      with self.subTest(target=target):
+        settings.PROXY_LIST_INDEX = 0
+        self.proxy.apply_proxy_from_list()
+        request = _urllib.request.Request(target)
+        self.proxy.apply_to_request(request, request.type)
+        self.assertEqual(["alice:a1"], self._credentials(request))
+        self.assertTrue(self.proxy.failover(request, "Connection refused"))
+        self.assertEqual("127.0.0.1:18402", request.host)
+        self.assertEqual(["bob:b2"], self._credentials(request))
+        self.assertTrue(self.proxy.failover(request, "Connection refused"))
+        self.assertEqual("127.0.0.1:18403", request.host)
+        self.assertEqual([], self._credentials(request))
+
+  def test_a_header_of_the_user_s_own_is_left_as_given(self):
+    request = _urllib.request.Request("http://target.invalid/a.php?x=1", headers={"Proxy-Authorization": "Basic Z2l2ZW4="})
+    self.proxy.apply_to_request(request, request.type)
+    self.assertEqual("Basic Z2l2ZW4=", request.headers.get("Proxy-authorization"))
+
+class MiningAPostedTargetSendsItsBody(unittest.TestCase):
+  """
+  The pages a POST target is mined with were asked for without the body it was given, so a target
+  that reads its parameters only once the form is posted answered every candidate the same way.
+  """
+  def setUp(self):
+    from src.core.requests import mining
+    self.mining = mining
+    self._state = (settings.USER_DEFINED_POST_DATA, mining._candidates, menu.options.ignore_proxy, settings.print_data_to_stdout)
+    settings.print_data_to_stdout = lambda text: None
+    menu.options.ignore_proxy = True
+    mining._candidates = lambda: ["debug", "lang", "page", "sort"]
+    self.bodies = []
+    owner = self
+    class Handler(BaseHTTPRequestHandler):
+      def log_message(self, *args):
+        pass
+      def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        owner.bodies.append(body)
+        page = b"<html><body>Please fill in the form.</body></html>"
+        if body == b"action=view":
+          page = b"<html><body>Viewing.</body></html>"
+          if "debug=" in self.path:
+            page = b"<html><body>Viewing.<pre>debug trace: request handled by worker 7 in 12 ms</pre></body></html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+    self.server = HTTPServer(("127.0.0.1", 0), Handler)
+    self.url = "http://127.0.0.1:" + str(self.server.server_address[1]) + "/view.php"
+    self.thread = threading.Thread(target=self.server.serve_forever)
+    self.thread.daemon = True
+    self.thread.start()
+
+  def tearDown(self):
+    self.server.shutdown()
+    self.server.server_close()
+    settings.USER_DEFINED_POST_DATA, self.mining._candidates, menu.options.ignore_proxy, settings.print_data_to_stdout = self._state
+
+  def test_a_name_the_posted_form_answers_to_is_found(self):
+    settings.USER_DEFINED_POST_DATA = "action=view"
+    self.assertEqual(["debug"], self.mining.mine_parameters(self.url, "POST"))
+    self.assertTrue(self.bodies and all(body == b"action=view" for body in self.bodies))
+
+class AnEndpointIsMinedOnlyOnTheSiteItIsOn(unittest.TestCase):
+  def test_a_path_written_with_two_slashes_names_another_host(self):
+    from src.core.requests import mining
+    script = 'fetch("//other.invalid/x.php?a=1"); fetch("/api/item.php?id=1"); fetch("//site.invalid/y.php?b=2");'
+    self.assertEqual(["http://site.invalid/api/item.php?id=1", "http://site.invalid/y.php?b=2"],
+                     mining.endpoints_in("http://site.invalid/app.js", script))
 
 class TheProtectionCheckReadsAPageWithoutTheMarker(unittest.TestCase):
   """

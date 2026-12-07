@@ -148,17 +148,23 @@ and 'adjust_parameter'/'adjust_header' would leave it untouched anyway, so there
 a fresh token to be fetched for.
 """
 def _carries_token(request):
+  return _names_token(request.full_url, request.data, list(request.headers) + list(request.unredirected_hdrs))
+
+# The same reading for a request yet to be built, from the address, body and header names it would carry.
+def _names_token(url, data, header_names):
   # Already escaped where it was settled, or the expression the user gave.
   name = settings.CSRF_TOKEN
-  parts = request.full_url.split("?", 1)
+  parts = url.split("?", 1)
   if len(parts) == 2 and re.search(r"(?i)\b" + name + r"\s*=", parts[1]):
     return True
+  if data and not isinstance(data, str):
+    data = data.decode(settings.DEFAULT_CODEC, errors="replace")
   # A JSON body names it as a quoted key, the way 'adjust_parameter' writes it back.
-  if request.data and re.search(r"(?i)\b(?:" + name + r")\s*=|[\"'](?:" + name + r")[\"']\s*:", request.data.decode(settings.DEFAULT_CODEC, errors="replace")):
+  if data and re.search(r"(?i)\b(?:" + name + r")\s*=|[\"'](?:" + name + r")[\"']\s*:", data):
     return True
   if menu.options.cookie and re.search(r"(?i)(?:\A|;\s*)[^=;\s]*" + name + r"[^=;\s]*=", menu.options.cookie):
     return True
-  for header_name in list(request.headers) + list(request.unredirected_hdrs):
+  for header_name in header_names:
     if re.match(r"(?i)(?:" + name + r")\Z", header_name):
       return True
   # A header of the user's own is written onto the request only after the token is applied.
@@ -166,6 +172,35 @@ def _carries_token(request):
     if raw and re.search(r"(?i)(?:\A|[\r\n]|\\n)\s*(?:" + name + r")\s*:", raw):
       return True
   return False
+
+"""
+Refuse a target that carries the token named with '--csrf-token' nowhere, which no request would ever refresh.
+"""
+def _check_target_carries_token():
+  # The crawl reads pages for targets rather than testing one, and a page it visits need not carry the token.
+  if not menu.options.csrf_token or not settings.CSRF_TOKEN or settings.CRAWLING_PHASE:
+    return
+  if not _names_token(menu.options.url or "", settings.USER_DEFINED_POST_DATA or menu.options.data, ()):
+    err_msg = "The anti-CSRF token parameter '" + str(settings.CSRF_TOKEN_ORIGINAL) + "' was not found "
+    err_msg += "in the provided GET, POST, cookie or header values."
+    settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
+    raise SystemExit(settings.EXIT_FAILURE)
+
+"""
+The target's own address as it was given, without the payload the request in hand already carries.
+"""
+def _target_url(request):
+  url = request.get_full_url()
+  if not menu.options.url:
+    return url
+  target = checks.remove_tags(menu.options.url).split("#", 1)[0].replace(settings.SINGLE_WHITESPACE, _urllib.parse.quote_plus(settings.SINGLE_WHITESPACE))
+  # The scheme the request goes out with, which is the one a target given without one, or under '--force-ssl', is reached by.
+  target = re.sub(r"(?i)\A(?:https?://)?", _urllib.parse.urlsplit(url).scheme + "://", target, count=1)
+  netloc = _urllib.parse.urlsplit(target).netloc
+  # Credentials written into the address are sent as authentication, not as part of the host.
+  if "@" in netloc:
+    target = target.replace(netloc, netloc.rsplit("@", 1)[1], 1)
+  return target
 
 """
 Put a freshly fetched token into the request that is about to be sent.
@@ -179,13 +214,16 @@ def apply_token(request):
     return _apply_token(request)
 
 def _apply_token(request):
-  if not settings.CSRF_TOKEN or settings.in_side_request("csrf_token") or not _carries_token(request):
+  if not settings.CSRF_TOKEN or settings.in_side_request("csrf_token"):
+    return
+  _check_target_carries_token()
+  if not _carries_token(request):
     return
   settings.set_side_request("csrf_token", True)
   LOCK.acquire()
   cookie_for_this_request = None
   try:
-    url = request.get_full_url()
+    url = _target_url(request)
     method = request.get_method()
     token_name = token_value = None
     for attempt in range(menu.options.csrf_retries + 1):

@@ -13,7 +13,13 @@ the Free Software Foundation, either version 3 of the License, or
 For more see the file 'readme/COPYING' for copying permission.
 """
 
+import threading
 import unittest
+
+try:
+  from http.server import BaseHTTPRequestHandler, HTTPServer
+except ImportError:
+  from BaseHTTPServer import BaseHTTPRequestHandler, HTTPServer
 
 from src.utils import settings
 from src.core.requests import anticsrf, headers
@@ -182,6 +188,107 @@ class ATokenIsFoundUnderTheNameItWasGiven(_ATokenNamed):
     request = _urllib.request.Request("http://t/a.php?a=1", data=b'{"a":"1"}')
     anticsrf.apply_token(request)
     self.assertEqual("http://t/a.php?a=1", request.full_url)
+
+class ATargetCarryingTheTokenNowhereIsRefused(_ATokenNamed):
+  """
+  A name the target carries nowhere is one no request is ever given a fresh value for, so every
+  payload went out with the stale token and the run ended as though nothing were injectable.
+  """
+  def setUp(self):
+    _ATokenNamed.setUp(self)
+    self._target = (menu.options.url, menu.options.data, menu.options.csrf_token, settings.USER_DEFINED_POST_DATA, settings.CRAWLING_PHASE)
+    self._said = []
+    settings.print_data_to_stdout = self._said.append
+    menu.options.url, menu.options.data, settings.USER_DEFINED_POST_DATA, settings.CRAWLING_PHASE = "http://t/a.php?a=1", None, None, False
+
+  def tearDown(self):
+    menu.options.url, menu.options.data, menu.options.csrf_token, settings.USER_DEFINED_POST_DATA, settings.CRAWLING_PHASE = self._target
+    _ATokenNamed.tearDown(self)
+
+  def _given(self, name):
+    menu.options.csrf_token = name
+    self._named(name)
+
+  def test_a_header_of_another_name_is_refused_before_anything_is_fetched(self):
+    self._given("csrf-token")
+    menu.options.header = "X-CSRF-Token: OLD"
+    anticsrf._fetch_token_page = lambda url, method: self.fail("fetched for a target that carries no such token")
+    with self.assertRaises(SystemExit):
+      anticsrf.apply_token(_urllib.request.Request("http://t/a.php?a=1", headers={"X-CSRF-Token": "OLD"}))
+    self.assertTrue(any("'csrf-token'" in str(said) for said in self._said))
+
+  def test_a_token_carried_anywhere_a_request_is_read_for_it_is_not_refused(self):
+    for place, value in (("url", "http://t/a.php?a=1&csrf-token=OLD"), ("data", "a=1&csrf-token=OLD"),
+                         ("data", '{"a":"1","csrf-token":"OLD"}'), ("cookie", "sid=1; csrf-token=OLD"),
+                         ("header", "csrf-token: OLD"), ("headers", "A: 1\\ncsrf-token: OLD")):
+      with self.subTest(place=place, value=value):
+        menu.options.url, menu.options.data, menu.options.cookie, menu.options.header, menu.options.headers = "http://t/a.php?a=1", None, None, None, None
+        setattr(menu.options, place, value)
+        self._given("csrf-token")
+        anticsrf.apply_token(_urllib.request.Request("http://t/a.php?a=1"))
+
+  def test_a_request_file_s_headers_are_read_too(self):
+    settings.RAW_HTTP_HEADERS = "Host: t\\ncsrf-token: OLD"
+    self._given("csrf-token")
+    anticsrf.apply_token(_urllib.request.Request("http://t/a.php?a=1"))
+
+  def test_the_crawl_is_not_refused_for_a_page_without_it(self):
+    settings.CRAWLING_PHASE = True
+    self._given("csrf-token")
+    anticsrf.apply_token(_urllib.request.Request("http://t/a.php?a=1"))
+
+class TheTokenPageIsNotSentThePayload(_ATokenNamed):
+  """
+  Read off the request about to be sent, the token page was fetched from the address that already
+  carried the payload, so every payload reached the target twice.
+  """
+  def setUp(self):
+    _ATokenNamed.setUp(self)
+    self._target = (menu.options.url, menu.options.csrf_token)
+    anticsrf._fetch_token_page, anticsrf._find_token = self._fetch, self._find
+    self.paths = []
+    owner = self
+    class Handler(BaseHTTPRequestHandler):
+      def log_message(self, *args):
+        pass
+      def do_GET(self):
+        owner.paths.append(self.path)
+        body = b'<form><input type="hidden" name="csrftoken" value="FRESH"></form>'
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    self.server = HTTPServer(("127.0.0.1", 0), Handler)
+    self.base = "127.0.0.1:" + str(self.server.server_address[1])
+    self.thread = threading.Thread(target=self.server.serve_forever)
+    self.thread.daemon = True
+    self.thread.start()
+    menu.options.csrf_token = "csrftoken"
+    self._named("csrftoken")
+    anticsrf._find_token = self._find
+
+  def tearDown(self):
+    self.server.shutdown()
+    self.server.server_close()
+    menu.options.url, menu.options.csrf_token = self._target
+    _ATokenNamed.tearDown(self)
+
+  def test_the_token_page_is_the_target_as_given(self):
+    menu.options.url = "http://" + self.base + "/a.php?addr=1*&csrftoken=x"
+    request = _urllib.request.Request("http://" + self.base + "/a.php?addr=1%3Bid&csrftoken=x", method="GET")
+    anticsrf.apply_token(request)
+    self.assertEqual(["/a.php?addr=1&csrftoken=x"], self.paths)
+    self.assertTrue(request.full_url.endswith("csrftoken=FRESH"))
+
+  def test_each_target_of_many_fetches_its_own(self):
+    for path in ("/one.php", "/two.php"):
+      with self.subTest(path=path):
+        del self.paths[:]
+        # Given without a scheme, the way a target list may name it.
+        menu.options.url = self.base + path + "?addr=1&csrftoken=x"
+        anticsrf.apply_token(_urllib.request.Request("http://" + self.base + path + "?addr=%60id%60&csrftoken=x", method="GET"))
+        self.assertEqual([path + "?addr=1&csrftoken=x"], self.paths)
 
 class TheTokenOfferIsAnsweredByAnswersUnderBatch(_ATokenNamed):
   """

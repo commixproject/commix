@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "378"
+REVISION = "379"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1106,6 +1106,8 @@ PRINTER_RETRY_CHOICE = None
 # And the same again for one built around '$', which is what every command substitution this writes
 # is opened with - and what the whitespace pass above reaches for first, in '${IFS}'.
 BACKTICK_RETRY_CHOICE = None
+# Whether the '--tamper' scripts named out of their priority order are put back in it, asked once per run.
+TAMPER_ORDER_CHOICE = None
 
 # The HTTP header name.
 HTTP_HEADER = ""
@@ -3375,7 +3377,7 @@ RUN_WIDE_STATE = frozenset((
   # an obstacle, and an answer given once covers every target the same way, since what is being
   # answered is whether that pass is worth its cost at all.
   "ADJUST_TIME_DELAY_CHOICE", "BACKTICK_RETRY_CHOICE", "DASHLESS_RETRY_CHOICE",
-  "FILE_BASED_NARROWING_CHOICE", "PRINTER_RETRY_CHOICE",
+  "FILE_BASED_NARROWING_CHOICE", "PRINTER_RETRY_CHOICE", "TAMPER_ORDER_CHOICE",
   "IGNORE_IDENTIFIED_TARGET_OS", "IGNORE_NOT_FOUND", "NOT_FOUND_PROMPTED", "UNSTABLE_PROMPTED",
   "RECOGNISE_OS", "REPLACE_VALUE_RETRY_CHOICE", "THREADED_TIME_RETRIEVAL_CHOICE",
   "USE_BIN_SUBDIR_CHOICE", "WAF_EVASION_CONSENT", "WHITESPACE_RETRY_CHOICE",

@@ -470,6 +470,7 @@ def time_limit_reached():
   # What was found before the cutoff is still what was found - left unwritten, a bounded run
   # hands back nothing at all, and reads the same as one that found nothing.
   write_report(settings.REPORT_STATUS_TIME_LIMIT)
+  har.write()
   os._exit(0)
 
 """

@@ -54,7 +54,9 @@ def _page(url, http_request_method):
   from src.core.requests import requests
   from src.core.controller import checks
   try:
-    request = _urllib.request.Request(url, method=http_request_method)
+    # The body goes with it, or a target read through what it is posted is asked about an empty form.
+    data = settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC) if settings.USER_DEFINED_POST_DATA else None
+    request = _urllib.request.Request(url, data, method=http_request_method)
     headers.do_check(request)
     response = requests.get_request_response(request)
     if response is None or isinstance(response, bool):
@@ -176,6 +178,9 @@ def endpoints_in(url, script):
   found = []
   for match in re.finditer(r"""["'](/[A-Za-z0-9_\-./]{2,}(?:\.\w{2,5}(?:\?[^"']*)?|\?[^"']*))["']""", script or ""):
     href = _urllib.parse.urljoin(url, match.group(1))
+    # A path written with two slashes names another host, which the run's cookie and credentials are not for.
+    if _urllib.parse.urlparse(href).netloc.lower() != _urllib.parse.urlparse(url).netloc.lower():
+      continue
     if href not in found:
       found.append(href)
   return found

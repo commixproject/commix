@@ -1206,3 +1206,168 @@ class ACustomHeaderNamedInAnyCaseIsTheOneTested(unittest.TestCase):
     settings.CUSTOM_HEADER_CHECK, settings.TESTABLE_PARAMETERS_LIST, settings.CUSTOM_HEADER_INJECTION = "X-Foo", ["x-foo"], False
     self.checks.custom_injection_marker_character("http://t/?a=1", "GET")
     self.assertTrue(settings.CUSTOM_HEADER_INJECTION)
+
+class ARetryPassIsNotTakenWithAScriptTheTargetCannotTake(unittest.TestCase):
+  """
+  A retry pass adopted its script whatever shell the target runs: on Windows the script was then
+  dropped as needing a POSIX shell, and the whole pass was sent again with the very same payloads -
+  asked about first, and re-announced at every pass after it.
+  """
+  TECHNIQUES = ("results_based_command_injection_technique", "dynamic_code_evaluation_technique",
+                "boolean_based_technique", "timebased_technique", "filebased_command_injection_technique",
+                "oob_command_injection_technique")
+
+  def setUp(self):
+    import unittest.mock as mock
+    from src.core.controller import checks
+    self._settings = {}
+    for name, value in vars(settings).items():
+      if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)):
+        self._settings[name] = copy.deepcopy(value)
+    self._options = copy.deepcopy(vars(menu.options))
+    self.passes, self.asked = [], []
+    def first_technique(*args):
+      self.passes.append(list(settings.AUTO_TAMPER))
+    def read_input(message, default=None, check_batch=True):
+      self.asked.append(message)
+      return "Y"
+    self._patches = [mock.patch.object(controller, name, lambda *args: None) for name in self.TECHNIQUES[1:]]
+    self._patches += [
+      mock.patch.object(controller, self.TECHNIQUES[0], first_technique),
+      mock.patch.object(controller, "check_parameter_dynamism", lambda *args: None),
+      mock.patch.object(controller, "attempt_skip_testable_value", lambda url, *args: url),
+      mock.patch.object(controller, "settle_unknown_os", lambda *args: None),
+      mock.patch.object(controller.modules_handler, "load_modules", lambda *args: None),
+      mock.patch.object(checks, "injection_techniques_status", lambda: False),
+      mock.patch.object(checks, "final_false_positive_check", lambda *args: None),
+      mock.patch.object(checks, "put_back_boundary_of_discarded", lambda *args: None),
+      mock.patch.object(checks, "set_aside_unreadable_findings", lambda *args: None),
+      mock.patch.object(checks, "settle_held_findings", lambda *args: None),
+      mock.patch.object(controller.common, "read_input", read_input),
+      mock.patch.object(settings, "print_data_to_stdout", lambda *args: None),
+    ]
+    for patch in self._patches:
+      patch.start()
+    for name in ("WHITESPACE_RETRY_CHOICE", "DASHLESS_RETRY_CHOICE", "PRINTER_RETRY_CHOICE", "BACKTICK_RETRY_CHOICE",
+                 "REPLACE_VALUE_RETRY_CHOICE", "USER_APPLIED_TAMPER", "TECHNIQUES_BEFORE_NARROWING", "PRINTER_ANSWERED", "VALUE_SKIPPED_EARLY"):
+      setattr(settings, name, None)
+    settings.AUTO_TAMPER, settings.MULTI_ENCODED_PAYLOAD, settings.PARAM_FILTER_PLACES, settings.STORED_TECHNIQUES = [], [], [], {}
+    settings.LOAD_SESSION = settings.CHECK_BOTH_OS = settings.PERFORM_BASIC_SCANS = settings.WAF_ENABLED = settings.EVAL_BASED_STATE = False
+    settings.IDENTIFIED_TARGET_OS, settings.TESTABLE_VALUE, settings.USER_APPLIED_TECHNIQUE = False, "", True
+    for name in ("tamper", "eval_sink", "interpreter", "param_exclude", "web_root", "failed_tries", "prefix"):
+      setattr(menu.options, name, None)
+    menu.options.skip_heuristics, menu.options.smart, menu.options.skip_static, menu.options.tech = True, False, False, "c"
+
+  def tearDown(self):
+    for patch in self._patches:
+      patch.stop()
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+
+  def _test(self, target_os):
+    settings.TARGET_OS = target_os
+    controller.injection_process("http://t/?addr=1", "addr", "GET", "f", 1, "GET")
+
+  def test_on_windows_only_the_pass_that_applies_is_taken_and_asked(self):
+    self._test(settings.OS.WINDOWS)
+    self.assertEqual([[], ["space2htab"]], self.passes)
+    self.assertEqual(1, len(self.asked))
+    self.assertIn("whitespace", self.asked[0])
+
+  def test_a_posix_target_still_takes_every_pass(self):
+    self._test(settings.OS.UNIX)
+    self.assertEqual(["space2ifs", "space2htab", "dashlesstest", "printf2echo", "backticks"], self.passes[-1])
+
+class APlaceNamedWithSkipIsNotTestedForCarryingAMarker(unittest.TestCase):
+  """
+  A marked place was tested whatever '--skip' said, right after the run said it was skipping it.
+  A marker asks for a place to be tested and '--skip' asks for it not to be, which only '-p' outranks.
+  """
+  # The run the marker tests drive, set up and taken down around each test here.
+  def _harness(self, kind, method):
+    harness = kind(method)
+    harness.setUp()
+    self.addCleanup(harness.tearDown)
+    return harness
+
+  def test_a_place_of_a_query_value_named_with_skip_is_left_out(self):
+    query = self._harness(AValueWithSeveralMarkersIsOnePlacePerMarker, "_run")
+    settings.SKIP_PARAMETERS_LIST = ["a#1"]
+    self.assertEqual(["a#2"], query._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=*x*&b=2"))
+
+  def test_a_marked_body_value_named_with_skip_is_left_out(self):
+    query = self._harness(AValueWithSeveralMarkersIsOnePlacePerMarker, "_run")
+    settings.SKIP_PARAMETERS_LIST = ["a"]
+    self.assertEqual([], query._run(settings.HTTPMETHOD.POST, "a=x*&b=2"))
+
+  def test_p_still_ranks_above_skip(self):
+    from src.core.controller import checks
+    self._harness(AValueWithSeveralMarkersIsOnePlacePerMarker, "_run")
+    menu.options.test_parameter, settings.SKIP_PARAMETERS_LIST = "a#1", ["a#1"]
+    self.assertFalse(checks.point_skipped("a#1"))
+    menu.options.test_parameter = None
+    self.assertTrue(checks.point_skipped("a#1"))
+
+  def test_a_place_of_a_header_named_with_skip_is_left_out_in_any_case(self):
+    header = self._harness(AHeaderValueWithSeveralMarkersIsOnePlacePerMarker, "_user_agent")
+    settings.SKIP_PARAMETERS_LIST = ["User-Agent#1"]
+    self.assertEqual(["user-agent#2"], [name for name, _, _ in header._user_agent("*x*")])
+
+  def test_a_place_of_a_custom_header_named_with_skip_is_left_out(self):
+    import io, contextlib
+    header = self._harness(AHeaderValueWithSeveralMarkersIsOnePlacePerMarker, "_user_agent")
+    settings.CUSTOM_HEADERS_NAMES = ["X-Foo: " + settings.ASTERISK_MARKER + "x" + settings.ASTERISK_MARKER]
+    settings.SKIP_PARAMETERS_LIST = ["x-foo#2"]
+    with contextlib.redirect_stdout(io.StringIO()):
+      controller.custom_headers_checks("http://t/a.php", settings.HTTPMETHOD.GET, "f", 1)
+    self.assertEqual(["x-foo#1"], [name for name, _, _ in header.tested])
+
+class AShellSettledMidPassIsNotSweptAgain(unittest.TestCase):
+  """
+  Where neither shell is known both are swept, one pass each. A pass that set out as one and was
+  settled as the other by what the target answered has already swept that other one - running it
+  again costs a second full pass and writes over what was identified.
+  """
+  def setUp(self):
+    harness = ARetryPassIsNotTakenWithAScriptTheTargetCannotTake("_test")
+    harness.setUp()
+    self.addCleanup(harness.tearDown)
+    self.swept = []
+    def first_technique(*args):
+      if not self.swept:
+        settings.TARGET_OS, settings.IDENTIFIED_TARGET_OS = settings.OS.WINDOWS, True
+      self.swept.append(settings.TARGET_OS)
+    import unittest.mock as mock
+    patch = mock.patch.object(controller, harness.TECHNIQUES[0], first_technique)
+    patch.start()
+    self.addCleanup(patch.stop)
+    for name in ("WHITESPACE_RETRY_CHOICE", "DASHLESS_RETRY_CHOICE", "PRINTER_RETRY_CHOICE", "BACKTICK_RETRY_CHOICE", "REPLACE_VALUE_RETRY_CHOICE"):
+      setattr(settings, name, False)
+    settings.CHECK_BOTH_OS, settings.OS_CHECKS_NUM, settings.OS_HINTED = True, 2, False
+
+  def test_the_shell_a_pass_settled_on_is_swept_once(self):
+    settings.TARGET_OS = settings.OS.UNIX
+    controller.injection_process("http://t/?addr=1", "addr", "GET", "f", 1, "GET")
+    self.assertEqual([settings.OS.WINDOWS], self.swept)
+
+class EndingTheDetectionPhaseEndsItForEveryParameterLeft(unittest.TestCase):
+  """
+  "(e)nd detection phase" is an answer about the whole phase, not about the parameter it was given
+  on - the parameters still waiting are not tested either.
+  """
+  def setUp(self):
+    harness = AValueWithSeveralMarkersIsOnePlacePerMarker("_run")
+    harness.setUp()
+    self.addCleanup(harness.tearDown)
+    self.harness, self.tested = harness, []
+    def ended_on_the_first(url, name, *args, **kwargs):
+      self.tested.append(name)
+      settings.END_DETECTION = True
+    controller.injection_process = ended_on_the_first
+    settings.CUSTOM_INJECTION_MARKER, settings.END_DETECTION = False, False
+
+  def test_no_parameter_after_the_one_it_was_said_on_is_tested(self):
+    self.harness._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=1&b=2&c=3")
+    self.assertEqual(1, len(self.tested))

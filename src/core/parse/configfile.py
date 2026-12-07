@@ -18,6 +18,7 @@ For more see the file 'readme/COPYING' for copying permission.
 """
 
 import os
+import optparse
 
 from src.utils import settings
 from src.thirdparty.six.moves import configparser as _configparser
@@ -117,21 +118,34 @@ def save(parser, options, filename):
   settings.print_data_to_stdout(settings.print_info_msg(info_msg))
 
 """
+The options a command line names, whatever values it gives them.
+"""
+def given(parser, args):
+  # Read into an empty namespace, so only what the command line sets ends up in it - not the defaults.
+  values = optparse.Values()
+  try:
+    parser.parse_args(list(args), values)
+  except SystemExit:
+    return set()
+  return set(values.__dict__)
+
+"""
 Apply a configuration file to the options this run was given.
 
-Only where the option is still what the parser left it: the command line is the more particular of
-the two, so anything named there is what the run keeps. The names applied are handed back, because
-whether an option was asked for at all is something the run decides other things by.
+Only where the command line left the option alone: it is the more particular of the two, so anything
+named there is what the run keeps, even a value that is also the default. The names applied are handed
+back, because whether an option was asked for at all is something the run decides other things by.
 """
-def load(parser, options, filename):
+def load(parser, options, filename, named=()):
   if not os.path.isfile(filename):
     error_msg = "The configuration file '" + filename + "' does not exist."
     settings.print_data_to_stdout(settings.print_critical_msg(error_msg))
     raise SystemExit(settings.EXIT_FAILURE)
   config = _configparser.RawConfigParser()
   try:
-    config.read(filename)
-  except _configparser.Error as err_msg:
+    # Read as it was written, and with the mark an editor may put in front of it.
+    config.read(filename, encoding="utf-8-sig")
+  except (_configparser.Error, UnicodeDecodeError) as err_msg:
     error_msg = "Unable to read the configuration file '" + filename + "' (" + str(err_msg) + ")."
     settings.print_data_to_stdout(settings.print_critical_msg(error_msg))
     raise SystemExit(settings.EXIT_FAILURE)
@@ -156,7 +170,7 @@ def load(parser, options, filename):
       # look as though it had been asked for.
       if value is None or value == default:
         continue
-      if getattr(options, dest, None) != default:
+      if dest in named or getattr(options, dest, None) != default:
         continue
       setattr(options, dest, value)
       applied.add(dest)

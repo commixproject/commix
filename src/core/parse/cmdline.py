@@ -1386,7 +1386,7 @@ if options.module:
 _from_config = set()
 if options.config_file:
   from src.core.parse import configfile
-  _from_config = configfile.load(parser, options, options.config_file)
+  _from_config = configfile.load(parser, options, options.config_file, configfile.given(parser, sys.argv[1:]) | _from_mnemonics)
 
 # Read again here because a profile carries it too, and a value the file named is known only once it
 # has been loaded - still ahead of the banner below, so it covers every line the run writes.

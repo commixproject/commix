@@ -21,6 +21,7 @@ from datetime import date
 from datetime import datetime
 
 from src.utils import common
+from src.utils import har
 from src.utils import logs
 from src.utils import settings
 from src.utils import version
@@ -79,6 +80,7 @@ def bootstrap():
   # its own, and a person at the keyboard to read them.
   def _terminated(signum, frame):
     logs.write_report(settings.REPORT_STATUS_TERMINATED)
+    har.write()
     os._exit(settings.EXIT_FAILURE)
   settings.REPORT_STARTED = str(date.today()) + settings.SINGLE_WHITESPACE + datetime.now().strftime("%H:%M:%S")
   logs.open_report()

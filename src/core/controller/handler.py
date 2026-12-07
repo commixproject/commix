@@ -778,7 +778,8 @@ def do_boolean_based_process(url, timesec, filename, http_request_method, inject
     if not checks.boolean_oracle_given():
       # A false answer that reads exactly like the page the parameter's own value returns means the
       # payload changed nothing at all, whatever the two probes look like beside each other.
-      if not settings.BOOLEAN_PRINTED_STATE and checks.comparable_page(page_false or "") == checks.comparable_page(checks.comparison_baseline(url, http_request_method)):
+      # Not asked in place of the value: there the false answer may read like that page by right.
+      if not settings.BOOLEAN_PRINTED_STATE and not settings.REPLACE_VALUE and checks.comparable_page(page_false or "") == checks.comparable_page(checks.comparison_baseline(url, http_request_method)):
         return None
       """
       And a true answer that does not read like that page is the payload breaking the sink, not

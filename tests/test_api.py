@@ -14,10 +14,16 @@ For more see the file 'readme/COPYING' for copying permission.
 """
 
 import os
+import sys
+import json
+import time
+import types
 import shutil
+import signal
 import socket
 import tempfile
 import unittest
+import subprocess
 
 from tests._testutils import stage
 from src.utils import api
@@ -87,6 +93,54 @@ class RefusedOptions(_Offline):
     self.assertIsNotNone(refusal)
     self.assertIn("not-an-option", refusal)
 
+  def test_an_option_that_reads_or_writes_a_file_of_the_api_host_is_refused(self):
+    for name in ("live_cookies", "load_cookies", "traffic_file", "har", "results_file", "session_file",
+                 "auth_file", "proxy_file", "requestfile", "logfile", "bulkfile", "second_req",
+                 "safe_req", "file_write", "msf_path", "--live-cookies", "-t", "-r"):
+      refusal = self.task.set_option(name, "/etc/passwd")
+      self.assertIsNotNone(refusal, "'" + name + "' was accepted over the API")
+      self.assertIn("host serving the API", refusal)
+      self.assertNotIn("/etc/passwd", self.task.options.values())
+
+  def test_a_specification_is_taken_by_url_and_not_by_file(self):
+    refusal = self.task.set_option("openapi", "/etc/passwd")
+    self.assertIsNotNone(refusal, "a local specification was accepted over the API")
+    self.assertIn("host serving the API", refusal)
+    self.assertIsNone(self.task.options["openapi"])
+    self.assertIsNone(self.task.set_option("openapi", "https://target.invalid/openapi.json"))
+    self.assertEqual("https://target.invalid/openapi.json", self.task.options["openapi"])
+
+class StartingRefusedOptions(_Offline):
+  """
+  A task read back off disk was given its options by whatever server wrote them, which is no reason
+  for this one to run what it would itself have refused.
+  """
+  def setUp(self):
+    super(StartingRefusedOptions, self).setUp()
+    self.saved_tasks = api.Store.tasks
+    api.Store.tasks = {self.task.taskid: self.task}
+    self.task.start = self._started
+
+  def tearDown(self):
+    api.Store.tasks = self.saved_tasks
+    super(StartingRefusedOptions, self).tearDown()
+
+  def _started(self):
+    raise AssertionError("a scan was started")
+
+  def test_a_task_holding_a_refused_option_is_not_started(self):
+    self.task.options["url"] = "http://target.invalid/?a=1"
+    self.task.options["live_cookies"] = "/etc/passwd"
+    code, answer = api.Api().scan_start(taskid=self.task.taskid, body={})
+    self.assertFalse(answer["success"])
+    self.assertIn("--live-cookies", answer["message"])
+
+  def test_a_task_holding_a_local_specification_is_not_started(self):
+    self.task.options["openapi"] = "/etc/passwd"
+    code, answer = api.Api().scan_start(taskid=self.task.taskid, body={})
+    self.assertFalse(answer["success"])
+    self.assertIn("--openapi", answer["message"])
+
 class AcceptedOptions(_Offline):
   """
   What the API does take, and what it does with it.
@@ -104,6 +158,19 @@ class AcceptedOptions(_Offline):
     self.assertIsNotNone(refusal, "a non-numeric level was accepted")
     self.assertIn("The option", refusal)
 
+  def test_a_switch_takes_a_boolean_and_nothing_that_merely_reads_as_one(self):
+    for value in ("false", "true", 0, 1, "", [], {}):
+      refusal = self.task.set_option("ignore_session", value)
+      self.assertIsNotNone(refusal, repr(value) + " was accepted for a switch")
+      self.assertIn("is a switch", refusal)
+      self.assertIs(False, self.task.options["ignore_session"])
+    self.assertIsNone(self.task.set_option("--ignore-session", True))
+    self.assertIs(True, self.task.options["ignore_session"])
+    self.assertIsNone(self.task.set_option("ignore_session", False))
+    self.assertIs(False, self.task.options["ignore_session"])
+    # A switch left unset by default is listed as null, and handed back as it was listed.
+    self.assertIsNone(self.task.set_option("reg_read", self.task.options["reg_read"]))
+
 class QueryReading(unittest.TestCase):
   """
   What the handler reads off a request, settled without one being made.
@@ -119,6 +186,136 @@ class QueryReading(unittest.TestCase):
     self.assertEqual((2, 9), api._bounds({"start": ["2"], "end": ["9"]}))
     self.assertEqual((None, None), api._bounds({}))
     self.assertEqual((None, None), api._bounds({"start": ["x"], "end": []}))
+
+class TaskStatus(_Offline):
+  """
+  What a task says of its run when no process of this server is running it.
+  """
+  def _report(self, status):
+    with open(self.task.report_file, "w") as report:
+      json.dump({"status": status}, report)
+
+  def test_a_run_left_saying_it_was_going_reads_as_interrupted(self):
+    self.assertEqual("not started", api._status_of(self.task)["status"])
+    for status in ("completed", "terminated", "failed", "time-limit"):
+      self._report(status)
+      self.assertEqual(status, api._status_of(self.task)["status"])
+    self._report("running")
+    self.assertEqual({"status": "interrupted", "returncode": None}, api._status_of(self.task))
+
+class TaskListing(_Offline):
+  """
+  The store is shared with every request being answered at the same time.
+  """
+  def setUp(self):
+    super(TaskListing, self).setUp()
+    self.saved_store = (api.Store.tasks, api._status_of)
+    api.Store.tasks = {"00": self.task, "01": self.task}
+
+  def tearDown(self):
+    api.Store.tasks, api._status_of = self.saved_store
+    super(TaskListing, self).tearDown()
+
+  def test_a_task_made_while_the_list_is_read_does_not_break_it(self):
+    def status_while_a_task_is_made(task):
+      api.Store.tasks[str(len(api.Store.tasks)).zfill(2)] = task
+      return {"status": "not started", "returncode": None}
+    api._status_of = status_while_a_task_is_made
+    code, answer = api.Api().admin_list()
+    self.assertEqual(200, code)
+    self.assertEqual(2, answer["count"])
+
+class TokenCheck(unittest.TestCase):
+  """
+  Any token that is not the one handed out is answered as wrong, whatever it is written in.
+  """
+  def setUp(self):
+    self.saved = api.Store.token
+    api.Store.token = "0123456789abcdef"
+
+  def tearDown(self):
+    api.Store.token = self.saved
+
+  def _permitted(self, token):
+    return api.Handler._permitted(types.SimpleNamespace(headers={"X-Api-Token": token}))
+
+  def test_a_token_outside_ascii_is_refused_rather_than_raised_on(self):
+    self.assertFalse(self._permitted("\xe9"))
+    self.assertFalse(self._permitted("\u20ac" * 16))
+
+  def test_the_right_token_is_still_permitted(self):
+    self.assertTrue(self._permitted("0123456789abcdef"))
+    self.assertFalse(self._permitted("0123456789abcdeF"))
+    api.Store.token = "t\xe9"
+    self.assertTrue(self._permitted("t\xe9"))
+
+"""
+A scan of the server's own, stood in for by a process that says so when asked to stop.
+"""
+_SERVED = """
+import os, sys, time, subprocess
+from src.utils import api
+directory, marker = sys.argv[1], sys.argv[2]
+scan = "import signal, sys, time; signal.signal(signal.SIGTERM, lambda *_: (open(sys.argv[1], 'w').close(), sys.exit(0))); open(sys.argv[1] + '.ready', 'w').close(); time.sleep(60)"
+task = api.Task("00ff", os.path.join(directory, "00ff"))
+os.makedirs(task.directory)
+task.process = subprocess.Popen([sys.executable, "-c", scan, marker])
+while not os.path.exists(marker + ".ready"):
+  time.sleep(0.05)
+api.Store.tasks[task.taskid] = task
+print("scan " + str(task.process.pid), flush=True)
+api.server("127.0.0.1", 18467, token="t", directory=directory)
+"""
+
+@unittest.skipIf(os.name == "nt", "SIGTERM is not a signal a process can be asked to stop with here")
+class ServerTerminated(unittest.TestCase):
+  """
+  A server ended by SIGTERM stops its scans on the way out, asking them first, instead of leaving
+  them running with nothing left that can stop them.
+  """
+  @classmethod
+  def setUpClass(cls):
+    cls.directory = tempfile.mkdtemp(prefix="commix-api-")
+    cls.marker = os.path.join(cls.directory, "stopped")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    served = subprocess.Popen([sys.executable, "-c", _SERVED, cls.directory, cls.marker], cwd=root,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    cls.scan = None
+    for line in served.stdout:
+      line = line.decode("utf-8", "replace")
+      if line.startswith("scan "):
+        cls.scan = int(line.split()[1])
+      if "Serving" in line:
+        break
+    served.send_signal(signal.SIGTERM)
+    try:
+      served.wait(15)
+    except subprocess.TimeoutExpired:
+      served.kill()
+      served.wait()
+    served.stdout.close()
+    time.sleep(0.2)
+
+  @classmethod
+  def tearDownClass(cls):
+    if cls.scan and cls._alive(cls.scan):
+      os.kill(cls.scan, signal.SIGKILL)
+    shutil.rmtree(cls.directory, ignore_errors=True)
+
+  @staticmethod
+  def _alive(pid):
+    try:
+      os.kill(pid, 0)
+    except OSError:
+      return False
+    return True
+
+  def test_the_scan_does_not_outlive_the_server(self):
+    self.assertIsNotNone(self.scan, "the scan never started")
+    self.assertFalse(self._alive(self.scan), "the scan was left running")
+
+  def test_the_scan_is_asked_to_stop_before_it_is_killed(self):
+    self.assertTrue(os.path.exists(self.marker), "the scan was never asked to stop")
 
 if __name__ == "__main__":
   unittest.main()

@@ -23,6 +23,7 @@ _http_client._MAXLINE = 1 * 1024 * 1024
 from socket import error as SocketError
 from src.thirdparty.six.moves import urllib as _urllib
 from src.core.parse import cmdline as menu
+from src.utils import har
 from src.utils import logs
 from src.utils import purge
 from src.utils import update
@@ -1322,14 +1323,18 @@ def run():
     except NameError:
       abort_msg = "User quit (Ctrl-C pressed)."
       settings.print_data_to_stdout(settings.print_abort_msg(abort_msg))
+    har.write()
     raise checks.exit()
 
   except EOFError:
     err_msg = "Exiting, due to EOFError."
     settings.print_data_to_stdout(settings.print_error_msg(err_msg))
+    har.write()
     raise checks.exit(settings.EXIT_FAILURE)
 
   except SystemExit as err_msg:
+    # Also where the run ends before any result is written, since the requests were made all the same.
+    har.write()
     raise checks.exit(err_msg.code)
 
 """
@@ -1356,6 +1361,7 @@ def entry_point():
     from src.utils import common
     from src.utils import logs
     logs.finalize_report(settings.EXIT_FAILURE)
+    har.write()
     common.unhandled_exception()
 
 # eof

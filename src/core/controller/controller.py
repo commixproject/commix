@@ -1532,9 +1532,11 @@ def injection_process(url, check_parameter, http_request_method, filename, times
       # technique, so gating this on a positive heuristic would never fire for the one case it
       # exists for. 'MULTI_ENCODED_PAYLOAD' already carrying the script is what keeps it from
       # firing twice, or where it was asked for by name.
+      # A pass whose script this target cannot take is neither asked about nor sent.
       if not end_detection and checks.injection_techniques_status() is False and \
             _may_adopt_tamper() and "space2ifs" not in settings.MULTI_ENCODED_PAYLOAD and \
-            not checks.tamper_dep_eval_incompatible("space2ifs") and _accepts_whitespace_retry():
+            not checks.tamper_dep_eval_incompatible("space2ifs") and not checks.tamper_dep_unix_only("space2ifs") and \
+            _accepts_whitespace_retry():
         settings.AUTO_TAMPER.append("space2ifs")
         checks.tamper_scripts(stored_tamper_scripts=False)
         _reset_web_root_detection()
@@ -1557,6 +1559,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
       # case left where retrying on a tamper already built for something else solves it outright.
       if not end_detection and checks.injection_techniques_status() is False and \
             _may_adopt_tamper() and "dashlesstest" not in settings.MULTI_ENCODED_PAYLOAD and \
+            not checks.tamper_dep_eval_incompatible("dashlesstest") and not checks.tamper_dep_unix_only("dashlesstest") and \
             _accepts_dashless_retry():
         settings.AUTO_TAMPER.append("dashlesstest")
         # Announced the way '--tamper' announces its own, rather than in a sentence of its own:
@@ -1571,6 +1574,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
       # with 'echo' throughout, which is the one other name a payload here can print with.
       if not end_detection and checks.injection_techniques_status() is False and \
             _may_adopt_tamper() and "printf2echo" not in settings.MULTI_ENCODED_PAYLOAD and \
+            not checks.tamper_dep_eval_incompatible("printf2echo") and not checks.tamper_dep_unix_only("printf2echo") and \
             _accepts_printer_retry():
         settings.AUTO_TAMPER.append("printf2echo")
         checks.tamper_scripts(stored_tamper_scripts=False)
@@ -1691,7 +1695,7 @@ def http_headers_injection(url, http_request_method, filename, timesec):
 
       # Get the header name (e.g. "user-agent", "referer", "host") and the place in its value (e.g. "user-agent#2")
       header_name = parameters.header_point_name(getattr(settings, header_attr).lower(), value)
-      if checks.another_point_named(header_name, ignore_case=True):
+      if checks.another_point_named(header_name, ignore_case=True) or checks.point_skipped(header_name, ignore_case=True):
         continue
 
       # Enable the corresponding injection flag
@@ -1872,9 +1876,11 @@ def do_injection(found, data_type, url, http_request_method, filename, timesec):
 
   # Prepare testable parameters
   filtered_testable_parameters()
-  checks.testable_parameters(url, check_parameters)
+  # An XML body's places are its elements and 'element@attribute' - no element name carries an '@'.
+  xml_attributes = data_type == settings.HTTPMETHOD.POST and settings.IS_XML
+  checks.testable_parameters(url, check_parameters, xml_attributes)
 
-  # Custom marker parameters are always targeted, regardless of -p/--skip.
+  # Custom marker parameters are targeted whatever -p says; a place --skip names is left out above.
   custom_params = set(settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST) \
     if settings.CUSTOM_INJECTION_MARKER else set()
 
@@ -1902,9 +1908,10 @@ def do_injection(found, data_type, url, http_request_method, filename, timesec):
     except (KeyError, ValueError):
       continue
 
-    if checks.another_point_named(check_param):
+    # A marker does not override '--skip'; only '-p' does.
+    if checks.another_point_named(check_param) or checks.point_skipped(check_param):
       continue
-    if check_param in custom_params or checks.is_parameter_testable(check_param):
+    if check_param in custom_params or checks.is_parameter_testable(check_param, xml_attributes):
       # The same name given more than once is tested at its last occurrence only, as said once.
       if occurrences.pop(check_param, 1) > 1:
         warn_msg = "Parameter '" + check_param + "' appears more than once; only its last occurrence is tested."
@@ -2001,7 +2008,7 @@ def custom_headers_checks(url, http_request_method, filename, timesec):
       # A value with more than one marker is one place per marker, each tested in a pass of its own.
       for value in parameters.header_injection_points(settings.CUSTOM_HEADERS_NAMES[name].split(": ")[1].replace(settings.ASTERISK_MARKER, settings.INJECT_TAG)):
         header_name = parameters.header_point_name(settings.CUSTOM_HEADER_NAME.lower(), value)
-        if checks.another_point_named(header_name, ignore_case=True):
+        if checks.another_point_named(header_name, ignore_case=True) or checks.point_skipped(header_name, ignore_case=True):
           continue
         settings.CUSTOM_HEADER_INJECTION = True
         settings.HTTP_HEADER = check_parameter = header_name

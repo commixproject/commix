@@ -3967,6 +3967,10 @@ def parse_parameter_list(raw):
 def parameter_named(name, names):
   return name in names or _urllib.parse.unquote(name) in [_urllib.parse.unquote(_) for _ in names]
 
+# An XML attribute place ('element@attribute') is also named by its bare attribute name; no other place is matched by a part of its name.
+def place_named(name, names, xml_attribute=False):
+  return parameter_named(name, names) or (xml_attribute and "@" in name and parameter_named(name.rsplit("@", 1)[1], names))
+
 """
 Parse -p/--skip into their own lists.
 """
@@ -4015,7 +4019,7 @@ def check_provided_parameters():
       settings.RANDOMIZE_PARAMETERS_LIST = parse_parameter_list(menu.options.randomize)
     # A parameter cannot be both the one carrying a new value every request and the one a payload
     # is placed in - the next request would rewrite the payload.
-    clash = [_ for _ in settings.RANDOMIZE_PARAMETERS_LIST if _ in settings.TESTABLE_PARAMETERS_LIST]
+    clash = [_ for _ in settings.RANDOMIZE_PARAMETERS_LIST if parameter_named(_, settings.TESTABLE_PARAMETERS_LIST)]
     if clash:
       err_msg = "The option '--randomize' is incompatible with the option '-p', for the parameter"
       err_msg += "s"[len(clash) == 1:] + " '" + ", ".join(clash) + "'."
@@ -4064,12 +4068,20 @@ def another_point_named(name, ignore_case=False):
   point = re.search(r"#\d+\Z", name)
   return bool(point) and not parameter_named(name, named) and any(re.match(re.escape(name[:point.start()]) + r"#\d+\Z", _) for _ in named)
 
+# Whether '--skip' names this place, marked or not, and '-p' does not name it too; a header's in any case.
+def point_skipped(name, ignore_case=False):
+  named = parse_parameter_list(menu.options.test_parameter) if menu.options.test_parameter else []
+  skipped = list(settings.SKIP_PARAMETERS_LIST)
+  if ignore_case:
+    name, named, skipped = name.lower(), [_.lower() for _ in named], [_.lower() for _ in skipped]
+  return parameter_named(name, skipped) and not parameter_named(name, named)
+
 # Whether this parameter is one the run was told to test.
-def is_parameter_testable(name):
+def is_parameter_testable(name, xml_attribute=False):
   if settings.TESTABLE_PARAMETERS_LIST:
-    return parameter_named(name, settings.TESTABLE_PARAMETERS_LIST)
+    return place_named(name, settings.TESTABLE_PARAMETERS_LIST, xml_attribute)
   if settings.SKIP_PARAMETERS_LIST:
-    return not parameter_named(name, settings.SKIP_PARAMETERS_LIST)
+    return not place_named(name, settings.SKIP_PARAMETERS_LIST, xml_attribute)
   return True
 
 """
@@ -4089,9 +4101,9 @@ def nothing_tested_message():
 """
 Identify and print non-listed/skipped parameters that were provided but not part of the request.
 """
-def testable_parameters(url, check_parameters):
+def testable_parameters(url, check_parameters, xml_attributes=False):
   if settings.SKIP_PARAMETERS_LIST:
-    skipped = [p for p in check_parameters if parameter_named(p, settings.SKIP_PARAMETERS_LIST)]
+    skipped = [p for p in check_parameters if place_named(p, settings.SKIP_PARAMETERS_LIST, xml_attributes)]
     if skipped:
       info_msg = "Skipping " + check_http_method(url) + " parameter" + ('', 's')[len(skipped) > 1] + " '" + ", ".join(skipped) + "'."
       settings.print_data_to_stdout(settings.print_info_msg(info_msg))
@@ -4099,12 +4111,15 @@ def testable_parameters(url, check_parameters):
   if settings.TESTABLE_PARAMETERS_LIST:
     settings.TESTABLE_PARAMETERS = bool(
       settings.TESTABLE_PARAMETERS or
-      any(parameter_named(p, settings.TESTABLE_PARAMETERS_LIST) for p in check_parameters)
+      any(place_named(p, settings.TESTABLE_PARAMETERS_LIST, xml_attributes) for p in check_parameters)
     )
 
     # A place a marker set is one the request carries, whichever pass tests it, and a value's places ('a#1') are that value ('a').
     carried = list(check_parameters) + settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST
     carried = carried + [re.sub(r"#\d+\Z", "", _) for _ in carried]
+    # And an XML attribute place ('element@attribute') is its bare attribute name too.
+    if xml_attributes:
+      carried = carried + [_.rsplit("@", 1)[1] for _ in check_parameters if "@" in _]
     non_listed_params = [p for p in settings.TESTABLE_PARAMETERS_LIST if not any(parameter_named(_, [p]) for _ in carried)]
     if non_listed_params:
       http_method = check_http_method(url)
@@ -5170,9 +5185,16 @@ def tamper_scripts(stored_tamper_scripts):
     current_order = [script for script in settings.MULTI_ENCODED_PAYLOAD if script in priorities]
     sorted_order = sorted(current_order, key=lambda script: -priorities[script])
     if current_order != sorted_order:
-      warn_msg = "It appears that you have mixed the order of the provided tamper scripts. "
-      warn_msg += "Do you want to auto resolve this? [Y/n] "
-      if common.read_input(warn_msg, default="Y", check_batch=True).lower() != "n":
+      # Asked only of the order the user wrote: the scripts this run adopted itself are put in place without a question.
+      user_order = [script for script in current_order if script not in settings.AUTO_TAMPER]
+      resolve = True
+      if user_order != sorted(user_order, key=lambda script: -priorities[script]):
+        if settings.TAMPER_ORDER_CHOICE is None:
+          warn_msg = "It appears that you have mixed the order of the provided tamper scripts. "
+          warn_msg += "Do you want to auto resolve this? [Y/n] "
+          settings.TAMPER_ORDER_CHOICE = common.read_input(warn_msg, default="Y", check_batch=True).lower() != "n"
+        resolve = settings.TAMPER_ORDER_CHOICE
+      if resolve:
         settings.MULTI_ENCODED_PAYLOAD = sorted_order + [script for script in settings.MULTI_ENCODED_PAYLOAD if script not in priorities]
 
     # Using too many tamper scripts is usually not a good idea. :P

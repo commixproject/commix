@@ -931,3 +931,63 @@ class AMarkedHeaderIsNamedByItsPlaceNotItsValue(unittest.TestCase):
     parameters.specify_user_agent_parameter("zqz" + settings.INJECT_TAG)
     checks.testable_parameters("http://t/?addr=1", ["addr"])
     self.assertEqual([], [_ for _ in self.said if "not inside" in _])
+
+class AnXmlAttributeIsNamedByItsBareNameToo(unittest.TestCase):
+  """
+  An attribute is a place of its own, named 'element@attribute', and '-p'/'--skip' matched that whole
+  name alone: '-p id' on '<addr id="5">' was told the parameter is not in the request and tested
+  nothing. Its bare name names it as well - in an XML body only, where no element name holds an '@'.
+  """
+  BODY = '<root><addr id="5">127.0.0.1</addr><count>1</count></root>'
+
+  def setUp(self):
+    import copy
+    from src.core.controller import controller, checks
+    self.controller, self.checks = controller, checks
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = copy.deepcopy(vars(menu.options))
+    self._kept = (controller.injection_process, settings.print_data_to_stdout)
+    menu.options.batch, menu.options.skip_empty, menu.options.skip_xmlencode, menu.options.ignore_session = True, False, False, True
+    menu.options.test_parameter = menu.options.skip_parameter = None
+    settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST, settings.RANDOMIZE_PARAMETERS_LIST = [], [], []
+    settings.CUSTOM_INJECTION_MARKER, settings.TESTED_PARAMETERS_LIST, settings.METHODS_WITH_NON_LISTED_PARAMS = False, [], []
+    self.tested, self.said = [], []
+    controller.injection_process = lambda url, check_param, *args: self.tested.append(check_param)
+    settings.print_data_to_stdout = lambda text: self.said.append(str(text))
+
+  def tearDown(self):
+    self.controller.injection_process, settings.print_data_to_stdout = self._kept
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+
+  def _tested(self, body=None, tested=(), skipped=()):
+    body = body or self.BODY
+    settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST = list(tested), list(skipped)
+    settings.TESTED_PARAMETERS_LIST, self.tested[:] = [], []
+    settings.USER_DEFINED_POST_DATA = menu.options.data = body
+    found = parameters.do_POST_check(body, "POST")
+    self.controller.do_injection(found, settings.HTTPMETHOD.POST, "http://t/", "POST", "f", 1)
+    return self.tested
+
+  def test_the_bare_name_given_to_p_tests_the_attribute(self):
+    self.assertEqual(["addr@id"], self._tested(tested=["id"]))
+    self.assertEqual([], [_ for _ in self.said if "not inside" in _])
+
+  def test_the_whole_name_still_does(self):
+    self.assertEqual(["addr@id"], self._tested(tested=["addr@id"]))
+
+  def test_the_bare_name_given_to_skip_leaves_it_alone(self):
+    self.assertEqual(["addr", "count"], self._tested(skipped=["id"]))
+
+  def test_a_name_holding_an_at_sign_outside_an_xml_body_is_not_matched_by_its_end(self):
+    settings.TESTABLE_PARAMETERS_LIST = ["id"]
+    self.assertFalse(self.checks.is_parameter_testable("a@id"))
+    self.assertTrue(self.checks.is_parameter_testable("a@id", xml_attribute=True))
+
+  def test_a_token_attribute_named_either_way_is_tested(self):
+    body = '<root><item csrf_token="abc">1</item></root>'
+    for name in ("item@csrf_token", "csrf_token"):
+      self.assertEqual(["item@csrf_token"], self._tested(body=body, tested=[name]), name)

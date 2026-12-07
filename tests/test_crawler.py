@@ -1,0 +1,213 @@
+#!/usr/bin/env python
+# encoding: UTF-8
+
+"""
+This file is part of Commix Project (https://commixproject.com).
+Copyright (c) 2014-2026 Anastasios Stasinopoulos (@ancst).
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+For more see the file 'readme/COPYING' for copying permission.
+"""
+
+import unittest
+
+from src.utils import crawler
+from src.utils import settings
+from src.core.controller import checks
+from src.core.requests import mining
+from src.core.parse import cmdline as menu
+
+SETTINGS_STATE = ("DEFAULT_CRAWLING_DEPTH", "SITEMAP_CHECK", "MULTI_TARGETS", "CRAWLING", "CRAWLED_URLS_NUM",
+                  "CRAWLED_SKIPPED_URLS_NUM", "SKIPPED_OUT_OF_SCOPE", "VERBOSITY_LEVEL")
+OPTIONS_STATE = ("crawldepth", "forms", "crawl_exclude", "scope", "mine_endpoints", "batch")
+
+class _ASite(unittest.TestCase):
+  """
+  A site of pages held in memory, crawled the way a run crawls one, with every address asked for noted.
+  """
+  pages = {}
+
+  def setUp(self):
+    self._settings = dict((name, getattr(settings, name)) for name in SETTINGS_STATE)
+    self._options = dict((name, getattr(menu.options, name, None)) for name in OPTIONS_STATE)
+    self._saved = (settings.print_data_to_stdout, crawler.request, checks.process_page_content, mining.mine_endpoints)
+    settings.print_data_to_stdout = lambda *args: None
+    settings.DEFAULT_CRAWLING_DEPTH, settings.SITEMAP_CHECK, settings.MULTI_TARGETS = 1, False, False
+    settings.CRAWLING, settings.CRAWLED_URLS_NUM, settings.CRAWLED_SKIPPED_URLS_NUM = True, 0, 0
+    settings.SKIPPED_OUT_OF_SCOPE, settings.VERBOSITY_LEVEL = set(), 0
+    menu.options.crawldepth, menu.options.forms, menu.options.crawl_exclude = 1, True, None
+    menu.options.scope, menu.options.mine_endpoints, menu.options.batch = None, False, True
+    self.requested = []
+    def request(url, http_request_method):
+      self.requested.append(url)
+      return url if url in self.pages else None
+    crawler.request = request
+    checks.process_page_content = lambda response, action=None: self.pages.get(response, "")
+
+  def tearDown(self):
+    (settings.print_data_to_stdout, crawler.request, checks.process_page_content, mining.mine_endpoints) = self._saved
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+
+  def _crawl(self, url="http://h/index.html", depth=1):
+    menu.options.crawldepth = depth
+    return crawler.crawler(url, 1, 1, settings.HTTPMETHOD.GET)
+
+class AnOffSiteLinkIsNotFollowed(_ASite):
+  """
+  A link was followed wherever the target's host appeared in it, so one that only carried the host in
+  its query was fetched and tested as well - and a dead one ended the run.
+  """
+  pages = {
+    "http://h:8765/index.html": "<html><a href='p.php?id=1'>a</a><a href='http://evil.example/?next=h:8765'>b</a>"
+                                "<form action='http://evil.example/h:8765/f.php'><input name='x' value='1'></form></html>",
+  }
+
+  def test_a_link_naming_the_host_elsewhere_is_left_alone(self):
+    found = self._crawl("http://h:8765/index.html")
+    self.assertEqual(["http://h:8765/p.php?id=1"], found)
+    self.assertFalse([url for url in self.requested if "evil.example" in url])
+
+  def test_the_same_host_is_the_same_whatever_way_it_is_written(self):
+    self.assertTrue(crawler.same_host("http://h/a", "http://H:80/b"))
+    self.assertTrue(crawler.same_host("https://h:443/a", "https://h/b"))
+    self.assertFalse(crawler.same_host("http://h/a", "http://h:8080/b"))
+    self.assertFalse(crawler.same_host("http://h/a", "http://h.evil.example/b"))
+    self.assertFalse(crawler.same_host("http://h/a", "mailto:h"))
+
+class EachCrawlDepthReachesOneLevelFurther(_ASite):
+  """
+  '--crawl=2' fetched what '--crawl=1' did, and every depth past it one level fewer than it named.
+  """
+  pages = {
+    "http://h/index.html": "<html><a href='p1.php?a=1'>1</a></html>",
+    "http://h/p1.php?a=1": "<html><a href='p2.php?b=1'>2</a></html>",
+    "http://h/p2.php?b=1": "<html><a href='p3.php?c=1'>3</a></html>",
+    "http://h/p3.php?c=1": "<html><a href='p4.php?d=1'>4</a></html>",
+    "http://h/p4.php?d=1": "<html>end</html>",
+  }
+
+  def _fetched(self, depth):
+    settings.DEFAULT_CRAWLING_DEPTH = 1
+    self.requested = []
+    self._crawl(depth=depth)
+    return set(url for url in self.requested if url != "http://h/index.html")
+
+  def test_each_depth_adds_the_next_page(self):
+    self.assertEqual(set(["http://h/p1.php?a=1"]), self._fetched(1))
+    self.assertEqual(set(["http://h/p1.php?a=1", "http://h/p2.php?b=1"]), self._fetched(2))
+    self.assertEqual(set(["http://h/p1.php?a=1", "http://h/p2.php?b=1", "http://h/p3.php?c=1"]), self._fetched(3))
+
+class WhatASitemapNamesIsKept(_ASite):
+  """
+  The addresses a sitemap listed were thrown away at the end of the crawl, so '-x' always ended on
+  "No usable links found" - and with '--crawl' it was looked for under the page the crawl started from.
+  """
+  pages = {
+    "http://h/sitemap.xml": "<urlset><url><loc>http://h/s.php?id=1</loc></url></urlset>",
+    "http://h/dir/index.html": "<html><a href='p.php?a=1'>1</a></html>",
+  }
+
+  def setUp(self):
+    super(WhatASitemapNamesIsKept, self).setUp()
+    settings.SITEMAP_CHECK = True
+
+  def test_a_sitemap_given_on_its_own(self):
+    self.assertEqual(["http://h/s.php?id=1"], self._crawl("http://h/sitemap.xml", depth=0))
+
+  def test_the_sitemap_is_looked_for_at_the_root(self):
+    crawler.init_global_vars()
+    crawler.sitemap("http://h/dir/index.html", settings.HTTPMETHOD.GET)
+    self.assertEqual(["http://h/sitemap.xml"], self.requested)
+
+  def test_a_crawl_asked_for_adds_to_it(self):
+    self.assertEqual(["http://h/s.php?id=1", "http://h/dir/p.php?a=1"], self._crawl("http://h/dir/index.html", depth=1))
+
+class ALinkIsKeptAsItWasWritten(_ASite):
+  """
+  A link was percent-decoded before it was stored, so an escaped '&' or '/' in a value became a
+  separator of its own and the parameters tested were not the ones the page links to.
+  """
+  pages = {
+    "http://h/index.html": "<html><a href='s.php?q=a%26b&amp;x=%2Fetc'>s</a></html>",
+  }
+
+  def test_escapes_are_kept_and_entities_read(self):
+    self.assertEqual(["http://h/s.php?q=a%26b&x=%2Fetc"], self._crawl())
+
+class CrawlExcludeAppliesToEveryLinkFound(_ASite):
+  """
+  '--crawl-exclude' was only read for links, so a form's action and an endpoint mined from a script
+  that it named were fetched and tested all the same.
+  """
+  pages = {
+    "http://h/index.html": "<html><a href='p.php?a=1'>p</a>"
+                           "<form action='/logout.php' method='get'><input name='x' value='1'></form>"
+                           "<form action='/logout.php' method='post'><input name='y' value='1'></form>"
+                           "<form action='/keep.php' method='post'><input name='z' value='1'></form></html>",
+  }
+
+  def test_a_form_action(self):
+    menu.options.crawl_exclude = "logout"
+    found = self._crawl()
+    self.assertEqual(["http://h/p.php?a=1"], found)
+    self.assertEqual([("http://h/keep.php", "z=1")], crawler.crawled_forms)
+    self.assertFalse([url for url in self.requested if "logout" in url])
+
+  def test_a_form_action_out_of_scope(self):
+    menu.options.scope = r"p\.php|keep"
+    self._crawl()
+    self.assertEqual([("http://h/keep.php", "z=1")], crawler.crawled_forms)
+
+  def test_a_mined_endpoint(self):
+    menu.options.crawl_exclude, menu.options.mine_endpoints = "logout", True
+    mining.mine_endpoints = lambda url, content, http_request_method: ["http://h/api/logout?u=1", "http://h/api/x?u=1"]
+    found = self._crawl()
+    self.assertIn("http://h/api/x?u=1", found)
+    self.assertNotIn("http://h/api/logout?u=1", found)
+
+class ASitemapIsHeldToWhatALinkIsHeldTo(_ASite):
+  """
+  Once kept, what a sitemap names is tested - so it is held to the same site, '--scope' and
+  '--crawl-exclude' as a link a page carries, or an address on another host listed there is scanned.
+  """
+  pages = {
+    "http://h/sitemap.xml": "<urlset>"
+                            "<url><loc>http://h/s.php?id=1</loc></url>"
+                            "<url><loc>http://evil.example/x.php?id=1</loc></url>"
+                            "<url><loc>http://h.evil.example/y.php?id=1</loc></url>"
+                            "<url><loc>http://h/logout.php?id=1</loc></url>"
+                            "<url><loc>http://evil.example/sitemap2.xml</loc></url>"
+                            "</urlset>",
+  }
+
+  def setUp(self):
+    super(ASitemapIsHeldToWhatALinkIsHeldTo, self).setUp()
+    settings.SITEMAP_CHECK = True
+
+  def test_an_address_on_another_host_is_not_kept(self):
+    self.assertEqual(["http://h/s.php?id=1", "http://h/logout.php?id=1"], self._crawl("http://h/sitemap.xml", depth=0))
+
+  def test_a_nested_sitemap_on_another_host_is_not_requested(self):
+    self._crawl("http://h/sitemap.xml", depth=0)
+    self.assertEqual([], [_ for _ in self.requested if not _.startswith("http://h/")])
+
+  def test_crawl_exclude_leaves_one_out(self):
+    menu.options.crawl_exclude = "logout"
+    self.assertEqual(["http://h/s.php?id=1"], self._crawl("http://h/sitemap.xml", depth=0))
+
+  def test_scope_leaves_one_out(self):
+    menu.options.scope = r"s\.php"
+    self.assertEqual(["http://h/s.php?id=1"], self._crawl("http://h/sitemap.xml", depth=0))
+
+
+if __name__ == '__main__':
+  unittest.main()
+
+# eof

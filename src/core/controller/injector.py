@@ -27,6 +27,7 @@ except ImportError:
   _THREADS_SUPPORTED = False
 from src.core.parse import cmdline as menu
 from src.utils import settings
+from src.utils import har
 from src.utils import logs
 from src.utils import progress
 from src.core.requests import requests
@@ -39,10 +40,21 @@ from src.thirdparty.six.moves import urllib as _urllib
 from src.thirdparty.six.moves import html_parser as _html_parser
 
 """
+Stop the thread pool with the work still queued cancelled.
+"""
+def _stop_executor(executor, futures, wait):
+  # One by one, since 'cancel_futures' only arrived with Python 3.9.
+  for future in futures:
+    future.cancel()
+  executor.shutdown(wait=wait)
+
+"""
 Abort the thread pool on SystemExit; KeyboardInterrupt is handled by the caller.
 """
-def _abort_executor(executor, exc):
-  executor.shutdown(wait=False, cancel_futures=True)
+def _abort_executor(executor, exc, futures=()):
+  _stop_executor(executor, futures, wait=False)
+  # The traffic so far is kept as the report is, the process ending right below.
+  har.write()
   logs.finalize_report(exc.code if isinstance(exc.code, int) else 0)
   os._exit(exc.code if isinstance(exc.code, int) else 0)
 
@@ -1102,8 +1114,11 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
       while remaining:
         num_workers = min(settings.THREADS, len(remaining)) or 1
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=num_workers)
+        futures = {}
         try:
-          futures = {executor.submit(_extract_position, pos): pos for pos in remaining}
+          # Filled one by one, so an interrupt while they are being queued still finds what was.
+          for pos in remaining:
+            futures[executor.submit(_extract_position, pos)] = pos
           for future in concurrent.futures.as_completed(futures):
             pos, ascii_char, conn_error_flag = future.result()
             if ascii_char is None:
@@ -1114,10 +1129,10 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
             _print_progress()
         except SystemExit as exc:
           _save_progress()
-          _abort_executor(executor, exc)
+          _abort_executor(executor, exc, futures)
         except KeyboardInterrupt:
           # wait=True lets in-flight workers finish, so nothing races the retry below.
-          executor.shutdown(wait=True, cancel_futures=True)
+          _stop_executor(executor, futures, wait=True)
           _save_progress()
           checks.handle_exploitation_interrupt(filename, url)
           remaining = [pos for pos in positions_to_extract if results_by_position.get(pos) is None]

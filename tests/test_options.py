@@ -173,6 +173,113 @@ class APortIsANumberInARange(_AValidatedRun):
     menu.options.tor_port = "9050"
     self.assertIn("'--tor-port'", self.refused())
 
+class _AProfile(unittest.TestCase):
+  """
+  A profile written to a directory of its own, and read the way a run reads one.
+  """
+  def setUp(self):
+    import tempfile
+    self._print = settings.print_data_to_stdout
+    settings.print_data_to_stdout = lambda *args: None
+    self.directory = tempfile.mkdtemp(prefix="commix-profile-")
+
+  def tearDown(self):
+    import shutil
+    settings.print_data_to_stdout = self._print
+    shutil.rmtree(self.directory, ignore_errors=True)
+
+  def _write(self, name, data):
+    import os
+    path = os.path.join(self.directory, name)
+    with open(path, "wb") as handle:
+      handle.write(data)
+    return path
+
+  # A run of its own, so that what the command line is and which locale it runs under are its alone.
+  def _probe(self, source, profile, env=None):
+    import os, subprocess
+    probe = self._write("probe.py", source.encode("utf-8"))
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return subprocess.check_output([sys.executable, "-I", "-X", "utf8=0", probe, profile, root], env=env,
+                                   stderr=subprocess.STDOUT).decode("utf-8", "replace")
+
+class AValueGivenOnTheCommandLineOutranksTheProfile(_AProfile):
+  """
+  An option counted as given on the command line only where its value was not the default, so
+  '--delay=0' or '-v 0' beside a profile naming another value ran with the profile's.
+  """
+  PROBE = ("import sys\n"
+           "sys.path.insert(0, sys.argv[2])\n"
+           "sys.argv = ['commix.py', '-c', sys.argv[1], '--delay=0', '-u', 'http://t/?a=1']\n"
+           "from src.core.parse import cmdline\n"
+           "print('DELAY', cmdline.options.delay)\n")
+
+  def setUp(self):
+    super(AValueGivenOnTheCommandLineOutranksTheProfile, self).setUp()
+    self.profile = self._write("profile.ini", b"[Request]\ndelay = 2\ntimeout = 50\nretries = 7\n\n[General]\nverbose = 3\n")
+
+  def _loaded(self, *args):
+    from src.core.parse import configfile
+    values = menu.parser.parse_args(list(args))[0]
+    configfile.load(menu.parser, values, self.profile, configfile.given(menu.parser, args))
+    return values
+
+  def test_a_default_value_given_outright(self):
+    values = self._loaded("--delay=0", "-v", "0", "--timeout=30", "--retries=3", "-u", "http://t/?a=1")
+    self.assertEqual((0, 0, 30, 3), (values.delay, values.verbose, values.timeout, values.retries))
+
+  def test_what_the_command_line_leaves_alone_comes_from_the_profile(self):
+    values = self._loaded("-u", "http://t/?a=1")
+    self.assertEqual((2, 3, 50, 7), (values.delay, values.verbose, values.timeout, values.retries))
+
+  def test_only_the_options_named_count_as_given(self):
+    from src.core.parse import configfile
+    self.assertEqual(set(["delay", "url"]), configfile.given(menu.parser, ["--delay=0", "-u", "http://t/?a=1"]))
+
+  def test_a_run_started_with_both(self):
+    said = self._probe(self.PROBE, self.profile)
+    self.assertEqual(["DELAY 0.0"], [_ for _ in said.splitlines() if _.startswith("DELAY")], said)
+
+class AProfileIsReadAsTheUTF8ItIsWrittenIn(_AProfile):
+  """
+  A profile is written in UTF-8 and was read back in whatever the locale names, so a value beyond
+  ASCII came back changed or ended the run, a file an editor had marked as UTF-8 was refused, and
+  one in another encoding ended the run on a traceback.
+  """
+  PROBE = ("import sys, io, contextlib\n"
+           "path = sys.argv[1]\n"
+           "sys.path.insert(0, sys.argv[2])\n"
+           "sys.argv = ['commix.py', '--batch']\n"
+           "with contextlib.redirect_stdout(io.StringIO()):\n"
+           "  from src.core.parse import cmdline, configfile\n"
+           "  values = cmdline.parser.get_default_values()\n"
+           "  configfile.load(cmdline.parser, values, path)\n"
+           "print('COOKIE', ascii(values.cookie))\n")
+
+  def _read(self, data):
+    from src.core.parse import configfile
+    values = menu.parser.get_default_values()
+    configfile.load(menu.parser, values, self._write("read.ini", data))
+    return values
+
+  def test_a_value_beyond_ascii_under_an_ascii_locale(self):
+    import os
+    env = dict(os.environ, LC_ALL="C", LANG="C", PYTHONIOENCODING="utf-8")
+    env.pop("PYTHONUTF8", None)
+    profile = self._write("read.ini", u"[Request]\ncookie = s=caf\u00e9\n".encode("utf-8"))
+    said = self._probe(self.PROBE, profile, env)
+    self.assertEqual(["COOKIE 's=caf\\xe9'"], [_ for _ in said.splitlines() if _.startswith("COOKIE")], said)
+
+  def test_a_file_marked_as_utf8(self):
+    self.assertEqual(2, self._read(b"\xef\xbb\xbf[Request]\ndelay = 2\n").delay)
+
+  def test_a_file_in_another_encoding_is_said_to_be_unreadable(self):
+    said = []
+    settings.print_data_to_stdout = said.append
+    with self.assertRaises(SystemExit):
+      self._read(u"[Request]\ncookie = s=caf\u00e9\n".encode("latin-1"))
+    self.assertIn("Unable to read the configuration file", "".join(said))
+
 if __name__ == '__main__':
   unittest.main()
 

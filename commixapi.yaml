@@ -17,7 +17,10 @@ info:
         refused rather than ignored.
       * Options that act on the host serving the API rather than on the target are refused too:
         `--alert`, `-c`, `--save`, `--preprocess`, `--postprocess`, `--install`, `--update`,
-        `--purge`, and the switches that are not scans at all.
+        `--purge`, and the switches that are not scans at all - and every option that reads, writes
+        or sends a file of that host: `-s`, `-t`, `--har`, `--results-file`, `-l`, `-m`, `-r`,
+        `--second-req`, `--safe-req`, `--load-cookies`, `--live-cookies`, `--auth-file`,
+        `--proxy-file`, `--file-write` and `--msf-path`. `--openapi` is taken as a URL only.
       * Something the server understood but would not do answers `200` with `success: false` and a
         `message`. Only authentication (`401`), an address that is not served (`404`), one asked for
         with the wrong method (`405`) and an unhandled failure (`500`) answer with a code of their
@@ -180,7 +183,7 @@ paths:
       summary: Start the task's scan
       description: >-
         Options in the body are settled first, which makes a scan two requests rather than three.
-        One of `url`, `logfile`, `bulkfile`, `requestfile`, `sitemap_url` or `openapi` has to be set
+        One of `url`, `sitemap_url` or `openapi` has to be set
         by then, and a scan already running is not started again.
       parameters: [ { $ref: "#/components/parameters/TaskId" } ]
       requestBody:
@@ -263,7 +266,7 @@ paths:
                     properties:
                       status:
                         type: string
-                        enum: [not started, running, completed, time-limit, terminated, failed, killed]
+                        enum: [not started, running, completed, time-limit, terminated, failed, killed, interrupted]
                       returncode:
                         type: integer
                         nullable: true
@@ -489,7 +492,7 @@ components:
       type: object
       description: >-
         The `--report-json` report, as it stands. A run over a single target is the object below.
-        A run over several - `bulkfile`, `logfile`, `sitemap_url` or a crawl - carries one such
+        A run over several - `sitemap_url` or a crawl - carries one such
         object per target under `targets`, with `started`, `status`, `finished` and `requests` for
         the run as a whole.
       properties:
