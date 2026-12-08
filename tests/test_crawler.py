@@ -121,6 +121,10 @@ class WhatASitemapNamesIsKept(_ASite):
   def test_a_sitemap_given_on_its_own(self):
     self.assertEqual(["http://h/s.php?id=1"], self._crawl("http://h/sitemap.xml", depth=0))
 
+  def test_a_sitemap_given_on_its_own_is_asked_for_once(self):
+    self._crawl("http://h/sitemap.xml", depth=0)
+    self.assertEqual(1, self.requested.count("http://h/sitemap.xml"))
+
   def test_the_sitemap_is_looked_for_at_the_root(self):
     crawler.init_global_vars()
     crawler.sitemap("http://h/dir/index.html", settings.HTTPMETHOD.GET)
@@ -140,6 +144,15 @@ class ALinkIsKeptAsItWasWritten(_ASite):
 
   def test_escapes_are_kept_and_entities_read(self):
     self.assertEqual(["http://h/s.php?q=a%26b&x=%2Fetc"], self._crawl())
+
+  def test_the_same_on_a_page_with_no_anchor(self):
+    self.pages = {"http://h/index.html": "<html><link href='s.php?q=a%26b&amp;x=%2Fetc'></html>"}
+    self.assertEqual(["http://h/s.php?q=a%26b&x=%2Fetc"], self._crawl())
+
+  def test_the_same_in_a_sitemap(self):
+    self.pages = {"http://h/sitemap.xml": "<urlset><url><loc>http://h/s.php?q=a%26b&amp;x=%2Fetc</loc></url></urlset>"}
+    settings.SITEMAP_CHECK = True
+    self.assertEqual(["http://h/s.php?q=a%26b&x=%2Fetc"], self._crawl("http://h/sitemap.xml", depth=0))
 
 class CrawlExcludeAppliesToEveryLinkFound(_ASite):
   """

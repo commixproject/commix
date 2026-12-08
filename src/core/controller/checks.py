@@ -4060,11 +4060,20 @@ Whether any standard header was asked for by name.
 def any_header_named(names):
   return any(header_named(header, names) for header in settings.HTTP_HEADER_ALIASES)
 
+# A header place as named, lowercased and with a standard header's alias read as its name ('ua#2' is 'user-agent#2').
+def header_alias_point(name):
+  name = name.lower()
+  base, point = re.match(r"(.*?)(#\d+)?\Z", name).groups()
+  for header, aliases in settings.HTTP_HEADER_ALIASES.items():
+    if base in aliases:
+      return header.lower() + (point or "")
+  return name
+
 # Whether '-p' names another place a marker sets in the same value or path ('a#2'), and not this one; a header's in any case.
 def another_point_named(name, ignore_case=False):
   named = parse_parameter_list(menu.options.test_parameter) if menu.options.test_parameter else []
   if ignore_case:
-    name, named = name.lower(), [_.lower() for _ in named]
+    name, named = name.lower(), [header_alias_point(_) for _ in named]
   point = re.search(r"#\d+\Z", name)
   return bool(point) and not parameter_named(name, named) and any(re.match(re.escape(name[:point.start()]) + r"#\d+\Z", _) for _ in named)
 
@@ -4073,8 +4082,9 @@ def point_skipped(name, ignore_case=False):
   named = parse_parameter_list(menu.options.test_parameter) if menu.options.test_parameter else []
   skipped = list(settings.SKIP_PARAMETERS_LIST)
   if ignore_case:
-    name, named, skipped = name.lower(), [_.lower() for _ in named], [_.lower() for _ in skipped]
-  return parameter_named(name, skipped) and not parameter_named(name, named)
+    name, named, skipped = name.lower(), [header_alias_point(_) for _ in named], [header_alias_point(_) for _ in skipped]
+  # A name given bare leaves out every place of its value, as '-p' with that name tests them all.
+  return (parameter_named(name, skipped) or parameter_named(re.sub(r"#\d+\Z", "", name), skipped)) and not parameter_named(name, named)
 
 # Whether this parameter is one the run was told to test.
 def is_parameter_testable(name, xml_attribute=False):

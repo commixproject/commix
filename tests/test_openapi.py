@@ -22,8 +22,10 @@ import unittest
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from src.utils import har
 from src.utils import settings
 from src.core.parse import openapi
+from src.core.requests import headers
 from src.core.parse import request
 from src.core.parse import cmdline as menu
 
@@ -31,8 +33,9 @@ SPEC = {"swagger": "2.0", "info": {"title": "t", "version": "1"}, "host": "h", "
         "paths": {"/ping": {"get": {"parameters": [{"name": "addr", "in": "query", "type": "string"}]}},
                   "/other": {"get": {"parameters": [{"name": "q", "in": "query", "type": "string"}]}}}}
 OPTIONS_STATE = ("openapi", "openapi_base", "openapi_tags", "scope", "method", "proxy", "ignore_proxy", "tor",
-                 "cookie", "agent", "header", "headers", "auth_type", "auth_cred")
-SETTINGS_STATE = ("SKIPPED_OUT_OF_SCOPE", "MULTI_REQUEST_TARGETS", "PROXY_SCHEME", "EXTRA_HTTP_HEADERS")
+                 "cookie", "agent", "header", "headers", "auth_type", "auth_cred", "random_agent", "mobile", "har")
+SETTINGS_STATE = ("SKIPPED_OUT_OF_SCOPE", "MULTI_REQUEST_TARGETS", "PROXY_SCHEME", "EXTRA_HTTP_HEADERS",
+                  "USER_AGENT_SETTLED", "BROWSER_LIKE_HEADERS")
 
 class _ASpecification(unittest.TestCase):
   def setUp(self):
@@ -97,6 +100,11 @@ class TheSpecificationIsFetchedTheWayTheRunSendsItsRequests(_ASpecification):
     class Handler(BaseHTTPRequestHandler):
       def do_GET(self):
         seen.append(dict((name.lower(), value) for name, value in self.headers.items()))
+        if self.path.startswith("/refused"):
+          self.send_response(403)
+          self.send_header("Content-Length", "0")
+          self.end_headers()
+          return
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -127,6 +135,59 @@ class TheSpecificationIsFetchedTheWayTheRunSendsItsRequests(_ASpecification):
     content, origin = openapi._read_specification()
     self.assertEqual(SPEC, json.loads(content))
     self.assertEqual(("sid=abc", "agent/1", "1"), (self.seen[0].get("cookie"), self.seen[0].get("user-agent"), self.seen[0].get("x-t")))
+
+  def test_a_random_agent_is_sent_and_kept_for_the_first_target(self):
+    menu.options.agent, menu.options.random_agent = settings.DEFAULT_USER_AGENT, True
+    openapi._read_specification()
+    sent = self.seen[0].get("user-agent")
+    self.assertNotEqual(settings.DEFAULT_USER_AGENT, sent)
+    self.assertEqual(menu.options.agent, sent)
+    self.assertTrue(settings.BROWSER_LIKE_HEADERS)
+    # The first target's own settling keeps it rather than drawing another.
+    headers.user_agent()
+    self.assertEqual(sent, menu.options.agent)
+    self.assertFalse(settings.USER_AGENT_SETTLED)
+
+  def test_conflicting_agents_are_refused_before_anything_is_sent(self):
+    menu.options.agent, menu.options.random_agent, menu.options.mobile = settings.DEFAULT_USER_AGENT, True, True
+    with self.assertRaises(SystemExit):
+      openapi._read_specification()
+    self.assertEqual([], self.seen)
+
+  def test_a_tunnelled_request_names_the_document_not_the_proxy(self):
+    sent = []
+
+    class Opener(object):
+      def open(self, request, timeout=None):
+        sent.append(request)
+        raise IOError("stopped")
+
+    saved = openapi._urllib.request.build_opener
+    openapi._urllib.request.build_opener = lambda *handlers: Opener()
+    try:
+      menu.options.proxy, settings.PROXY_SCHEME = "127.0.0.1:9", "http"
+      menu.options.openapi = "https://api.example:8443/spec.json"
+      with self.assertRaises(SystemExit):
+        openapi._read_specification()
+    finally:
+      openapi._urllib.request.build_opener = saved
+    self.assertEqual(("127.0.0.1:9", "api.example:8443"), (sent[0].host, sent[0].get_header("Host")))
+
+  def test_the_fetch_is_in_the_har(self):
+    saved = list(har.ENTRIES)
+    del har.ENTRIES[:]
+    try:
+      menu.options.har = os.path.join(self.directory, "run.har")
+      openapi._read_specification()
+      menu.options.openapi = menu.options.openapi.replace("/spec.json", "/refused")
+      with self.assertRaises(SystemExit):
+        openapi._read_specification()
+      self.assertEqual([("GET", 200), ("GET", 403)], [(entry["request"]["method"], entry["response"]["status"]) for entry in har.ENTRIES])
+      self.assertTrue(har.ENTRIES[0]["request"]["url"].endswith("/spec.json"))
+      self.assertEqual(SPEC, json.loads(har.ENTRIES[0]["response"]["content"]["text"]))
+    finally:
+      del har.ENTRIES[:]
+      har.ENTRIES.extend(saved)
 
 if __name__ == '__main__':
   unittest.main()

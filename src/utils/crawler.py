@@ -14,6 +14,7 @@ For more see the file 'readme/COPYING' for copying permission.
 """
 import os
 import re
+import html
 import random
 import string
 import tempfile
@@ -151,16 +152,20 @@ def store_crawling(output_href):
 """
 Check for URLs in sitemap.xml.
 """
-def sitemap(url, http_request_method):
+def sitemap(url, http_request_method, response=None):
   try:
     if not url.endswith(".xml"):
       # Looked for where a site keeps it, at its root, not under the page the crawl started from.
       url = _urllib.parse.urljoin(url, "/" + settings.SITEMAP_XML_FILE)
-    response = request(url, http_request_method)
+      response = None
+    # The answer the target already gave for this address is read rather than asked for again.
+    if response is None:
+      response = request(url, http_request_method)
     content = checks.process_page_content(response, action="decode")
     site = url
     for match in re.finditer(r"<loc>\s*([^<]+)", content or ""):
-      url = match.group(1).strip()
+      # An '&' in a sitemap is written '&amp;'; a per-cent escape is left as written.
+      url = html.unescape(match.group(1).strip())
       # Held to what a link a page carries is held to: the same site, '--scope' and '--crawl-exclude'.
       if not same_host(site, url) or skipped(url):
         continue
@@ -347,7 +352,8 @@ def do_process(url, http_request_method):
       tags += re.finditer(r'(?i)\s(href|src)=["\'](?P<href>[^>"\']+)', content)
       tags += re.finditer(r'(?i)window\.open\(["\'](?P<href>[^)"\']+)["\']', content)
     for tag in tags:
-      href = tag.get("href") if hasattr(tag, "get") else tag.group("href")
+      # Entities read the way the parser reads them on an <a>; per-cent escapes are left as written.
+      href = tag.get("href") if hasattr(tag, "get") else html.unescape(tag.group("href"))
       if href:
         # Kept as it was written: decoded, an escaped '&' or '/' becomes a separator of its own.
         href = _urllib.parse.urljoin(url, href)
@@ -409,7 +415,7 @@ def crawler(url, url_num, crawling_list, http_request_method):
     if settings.SITEMAP_CHECK is None:
       check_sitemap()
     if settings.SITEMAP_CHECK:
-      output_href = sitemap(url, http_request_method)
+      output_href = sitemap(url, http_request_method, response)
     # A crawl that was asked for still runs where a sitemap was found as well, the two adding up.
     if not settings.SITEMAP_CHECK or (settings.SITEMAP_CHECK and output_href is None) or int(menu.options.crawldepth or 0) > 0:
       info_msg = "Starting crawler for target URL '" + url + "'" + counter + "."

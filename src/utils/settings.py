@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "379"
+REVISION = "380"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -2347,6 +2347,9 @@ the one being replaced follow the same switch.
 """
 BROWSER_LIKE_HEADERS = False
 
+# The 'User-Agent' settled ahead of the first target, for a request sent before one was known.
+USER_AGENT_SETTLED = False
+
 # Scripts that rewrite the user's command in place, in the order their rewrites are applied. The
 # paths go first, so that what the name-splitting script is handed is a name and not a glob; the
 # space-folding script goes last, since splitting the name across variables (or wildcarding it,
@@ -3395,6 +3398,8 @@ RUN_WIDE_STATE = frozenset((
   "PREPROCESS_FUNCTIONS", "POSTPROCESS_FUNCTIONS",
   "BOOLEAN_THREADS_SUGGESTED", "TEMPFILE_ORACLE_ANNOUNCED", "TEMPFILE_TIME_FALLBACK_ANNOUNCED", "HPP_POSITION_SAID", "PKI_FAILURE_SAID", "REPLAY_NOTICES_SAID", "STDIN_PARSING", "TAMPER_WARNING_SHOWN", "TIME_RELATED_ATTACK_WARNING", "TOTAL_OF_REQUESTS", "EVAL_SUGGESTED", "COMMAND_SUGGESTED",
   "VALIDATION_RUN", "VISIBLE_CONNECTION_ERRORS", "WARNED_HTTP_ERROR_CODES",
+  # Spent by the first target, so a reset taken after it was set must not hand it to every target.
+  "USER_AGENT_SETTLED",
   # Set by the connection to whichever target is in hand, before this reset can be reached.
   "HOSTNAME", "SCHEME", "TARGET_NETLOC", "TARGET_URL",
 ))

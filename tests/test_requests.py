@@ -1065,6 +1065,83 @@ class MiningAPostedTargetSendsItsBody(unittest.TestCase):
     self.assertEqual(["debug"], self.mining.mine_parameters(self.url, "POST"))
     self.assertTrue(self.bodies and all(body == b"action=view" for body in self.bodies))
 
+class MiningAPostedFormTriesTheNamesInIt(unittest.TestCase):
+  """
+  The names were only ever tried in the query, so a target posted a form that reads its fields from
+  the body alone answered every candidate the same way and none was found.
+  """
+  def setUp(self):
+    from src.core.requests import mining
+    self.mining = mining
+    self._state = (settings.USER_DEFINED_POST_DATA, mining._candidates, menu.options.ignore_proxy, settings.print_data_to_stdout)
+    settings.print_data_to_stdout = lambda text: None
+    menu.options.ignore_proxy = True
+    mining._candidates = lambda: ["debug", "lang", "page", "sort"]
+    self.paths = []
+    owner = self
+    class Handler(BaseHTTPRequestHandler):
+      def log_message(self, *args):
+        pass
+      def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        owner.paths.append(self.path)
+        page = b"<html><body>Viewing.</body></html>"
+        if body.startswith(b"action=view") and b"&debug=" in body:
+          page = b"<html><body>Viewing.<pre>debug trace: request handled by worker 7 in 12 ms</pre></body></html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+    self.server = HTTPServer(("127.0.0.1", 0), Handler)
+    self.url = "http://127.0.0.1:" + str(self.server.server_address[1]) + "/view.php"
+    self.thread = threading.Thread(target=self.server.serve_forever)
+    self.thread.daemon = True
+    self.thread.start()
+
+  def tearDown(self):
+    self.server.shutdown()
+    self.server.server_close()
+    settings.USER_DEFINED_POST_DATA, self.mining._candidates, menu.options.ignore_proxy, settings.print_data_to_stdout = self._state
+
+  def test_a_name_read_only_from_the_form_is_found_there(self):
+    settings.USER_DEFINED_POST_DATA = "action=view"
+    self.assertEqual(["debug"], self.mining.mine_parameters(self.url, "POST", body=True))
+    self.assertFalse([path for path in self.paths if "?" in path])
+
+  def test_the_query_alone_does_not_reach_it(self):
+    settings.USER_DEFINED_POST_DATA = "action=view"
+    self.assertEqual([], self.mining.mine_parameters(self.url, "POST"))
+
+class OnlyAFormIsMinedInTheBody(unittest.TestCase):
+  def setUp(self):
+    self._data = settings.USER_DEFINED_POST_DATA
+
+  def tearDown(self):
+    settings.USER_DEFINED_POST_DATA = self._data
+
+  def test_a_form_is_and_nothing_else_is(self):
+    from src.core.requests import mining
+    for data, expected in (("a=1", True), ("a=1&b=2", True), ('{"a": "1"}', False), ("<a>1</a>", False),
+                           ("--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--b--", False),
+                           ("query { user(id: 1) { name } }", False), (None, False)):
+      settings.USER_DEFINED_POST_DATA = data
+      self.assertEqual(expected, mining.form_body(), data)
+
+  def test_a_name_the_form_carries_is_not_tried_in_the_query(self):
+    from src.core.requests import mining
+    originals = (mining._candidates, mining._page)
+    sent = []
+    mining._candidates = lambda: ["a", "debug"]
+    mining._page = lambda url, method, data=None: (sent.append(url), "same page")[1]
+    settings.USER_DEFINED_POST_DATA = "a=1"
+    try:
+      mining.mine_parameters("http://t/p.php", "POST")
+    finally:
+      mining._candidates, mining._page = originals
+    self.assertTrue(sent)
+    self.assertFalse([url for url in sent if "?a=" in url or "&a=" in url])
+
 class AnEndpointIsMinedOnlyOnTheSiteItIsOn(unittest.TestCase):
   def test_a_path_written_with_two_slashes_names_another_host(self):
     from src.core.requests import mining

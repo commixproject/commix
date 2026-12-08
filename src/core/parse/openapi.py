@@ -16,7 +16,9 @@ For more see the file 'readme/COPYING' for copying permission.
 import os
 import re
 import json
+import time
 
+from src.utils import har
 from src.utils import settings
 from src.core.parse import cmdline as menu
 from src.thirdparty import six
@@ -425,6 +427,10 @@ def _fetch(location):
   # Said here as well, since the run only turns its own extra headers on once a target is in hand.
   if any((menu.options.header, menu.options.headers)):
     settings.EXTRA_HTTP_HEADERS = True
+  # Asked for as a browser's, so this is sent as one, and the first target carries the same value on.
+  if menu.options.random_agent or menu.options.mobile:
+    headers.user_agent()
+    settings.USER_AGENT_SETTLED = True
   headers.do_check(request, safe=True)
   handlers = [_urllib.request.HTTPSHandler(context=settings.unverified_context())]
   # Digest is answered by a handler, bound to the document's own address: there may be no target URL yet.
@@ -438,10 +444,22 @@ def _fetch(location):
   elif menu.options.tor and menu.options.tor_type == settings.PROXY_TYPE.HTTP:
     handlers.append(_urllib.request.ProxyHandler({"http": menu.options.proxy, "https": menu.options.proxy}))
   else:
+    # Named before the proxy is, or the request sent down an HTTPS tunnel names the proxy as its host.
+    if menu.options.proxy and not request.has_header(settings.HOST):
+      request.add_unredirected_header(settings.HOST, request.host)
     # Named for the scheme of the document itself, the target's own not being known yet.
     proxy.apply_to_request(request, request.type)
-  response = _urllib.request.build_opener(*handlers).open(request, timeout=menu.options.timeout or settings.TIMEOUT)
-  return checks.decompress_page(response.read(), response.info().get("Content-Encoding") or "")
+  started = time.time()
+  try:
+    response = _urllib.request.build_opener(*handlers).open(request, timeout=menu.options.timeout or settings.TIMEOUT)
+  except _urllib.error.HTTPError as err:
+    # Refused is an answer too, and the file is where the reason for stopping here is looked for.
+    har.collect(request, err.code, getattr(err, "reason", ""), err.info(), "", started, time.time())
+    raise
+  raw = response.read()
+  page = checks.decompress_page(raw, response.info().get("Content-Encoding") or "")
+  har.collect(request, response.getcode(), getattr(response, "reason", ""), response.info(), page, started, time.time(), raw_body=raw)
+  return page
 
 """
 The document itself, from wherever it was pointed at.

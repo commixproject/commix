@@ -97,40 +97,7 @@ def defined_http_headers(url):
 
   # Settle what the 'User-Agent' header carries: the user's, a mobile one, or a random one.
   def user_agent():
-    # Determine which option is enabled
-    mobile_agent = menu.options.mobile
-    random_agent = menu.options.random_agent
-    custom_agent = menu.options.agent != settings.DEFAULT_USER_AGENT and not menu.options.requestfile
-
-    # Final debug message
-    if settings.VERBOSITY_LEVEL != 0:
-      debug_msg = "Setting the HTTP User-Agent header."
-      settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
-
-    # Combined check for incompatible combinations
-    if (mobile_agent and (custom_agent or random_agent)) or (random_agent and (custom_agent or mobile_agent)):
-      if not any([settings.MULTI_TARGETS, settings.STDIN_PARSING]):
-        if mobile_agent:
-          err_msg = "The switch '--mobile' is incompatible with option '--user-agent' or switch '--random-agent'."
-        else:
-          err_msg = "The switch '--random-agent' is incompatible with option '--user-agent' or switch '--mobile'."
-        settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
-        raise SystemExit(settings.EXIT_FAILURE)
-
-    # Set the User-Agent
-    # Either switch puts a browser's own value in the header, so the headers that go with it are
-    # sent as that browser would send them - the point of both is to stop reading as a scanner.
-    if mobile_agent:
-      menu.options.agent = checks.mobile_user_agents()
-      settings.BROWSER_LIKE_HEADERS = True
-    elif random_agent:
-      if settings.VERBOSITY_LEVEL != 0:
-        debug_msg = "Fetching random HTTP User-Agent header. "
-        settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
-      menu.options.agent = checks.random_user_agent()
-      settings.BROWSER_LIKE_HEADERS = True
-      info_msg = "The fetched random HTTP User-Agent header value is '" + menu.options.agent + "'."
-      settings.print_data_to_stdout(settings.print_info_msg(info_msg))
+    headers.user_agent()
 
   extra_headers()
   cookie()
@@ -881,6 +848,11 @@ def main(filename, url, http_request_method):
 
     # Named nowhere by the target and answered to all the same, so tested like any other parameter.
     if menu.options.mine_params:
+      # A form the target is posted is mined first, and what it answers to there is added to it.
+      if mining.form_body():
+        mined = mining.mine_parameters(url, http_request_method, body=True)
+        if mined:
+          menu.options.data = settings.USER_DEFINED_POST_DATA = settings.USER_DEFINED_POST_DATA + settings.POST_DATA_PARAM_DELIMITER + settings.POST_DATA_PARAM_DELIMITER.join(name + "=" + settings.MINED_PARAMETER_VALUE for name in mined)
       mined = mining.mine_parameters(url, http_request_method)
       if mined:
         url = url + ("&" if "?" in url else "?") + "&".join(name + "=" + settings.MINED_PARAMETER_VALUE for name in mined)

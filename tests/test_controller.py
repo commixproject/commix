@@ -1324,6 +1324,60 @@ class APlaceNamedWithSkipIsNotTestedForCarryingAMarker(unittest.TestCase):
       controller.custom_headers_checks("http://t/a.php", settings.HTTPMETHOD.GET, "f", 1)
     self.assertEqual(["x-foo#1"], [name for name, _, _ in header.tested])
 
+class AMarkedHeaderIsNamedByItsAliasToo(unittest.TestCase):
+  """
+  'ua', 'useragent' and 'user-agent' name the same header, and '--skip' or '-p' given one of them for
+  a marked header, or for a place in its value, reached it only when spelled 'user-agent'.
+  """
+  def setUp(self):
+    self.header = AHeaderValueWithSeveralMarkersIsOnePlacePerMarker("_user_agent")
+    self.header.setUp()
+    self.addCleanup(self.header.tearDown)
+
+  def _tested(self, value, test_parameter=None):
+    return [name for name, _, _ in self.header._user_agent(value, test_parameter)]
+
+  def test_a_marked_header_skipped_by_its_alias_is_left_out(self):
+    settings.SKIP_PARAMETERS_LIST = ["ua"]
+    self.assertEqual([], self._tested("x*"))
+
+  def test_a_place_of_a_header_skipped_by_its_alias_is_left_out(self):
+    settings.SKIP_PARAMETERS_LIST = ["UA#1"]
+    self.assertEqual(["user-agent#2"], self._tested("*x*"))
+
+  def test_a_place_of_a_header_named_by_its_alias_with_p_is_tested_alone(self):
+    self.assertEqual(["user-agent#2"], self._tested("*x*", "useragent#2"))
+
+  def test_an_alias_of_another_header_leaves_this_one_alone(self):
+    settings.SKIP_PARAMETERS_LIST = ["ref"]
+    self.assertEqual(["user-agent"], self._tested("x*"))
+
+class ANameGivenToSkipLeavesOutEveryPlaceOfItsValue(unittest.TestCase):
+  """
+  '-p' given a name tests every place a value with several markers carries, while '--skip' given the
+  same name left them all in - it only reached a value with one marker.
+  """
+  def test_every_place_of_a_query_value(self):
+    query = AValueWithSeveralMarkersIsOnePlacePerMarker("_run")
+    query.setUp()
+    self.addCleanup(query.tearDown)
+    settings.SKIP_PARAMETERS_LIST = ["a"]
+    self.assertEqual([], query._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=*x*&b=2"))
+
+  def test_every_place_of_a_header_value(self):
+    header = AHeaderValueWithSeveralMarkersIsOnePlacePerMarker("_user_agent")
+    header.setUp()
+    self.addCleanup(header.tearDown)
+    settings.SKIP_PARAMETERS_LIST = ["ua"]
+    self.assertEqual([], [name for name, _, _ in header._user_agent("*x*")])
+
+  def test_a_place_named_leaves_the_others(self):
+    query = AValueWithSeveralMarkersIsOnePlacePerMarker("_run")
+    query.setUp()
+    self.addCleanup(query.tearDown)
+    settings.SKIP_PARAMETERS_LIST = ["a#2"]
+    self.assertEqual(["a#1"], query._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=*x*&b=2"))
+
 class AShellSettledMidPassIsNotSweptAgain(unittest.TestCase):
   """
   Where neither shell is known both are swept, one pass each. A pass that set out as one and was
