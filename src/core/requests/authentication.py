@@ -36,10 +36,14 @@ If a dashboard or an administration panel is found (auth_url),
 do the authentication process using the provided credentials (auth_data).
 """
 
+# What the last '--auth-url' login was answered with, which the requests sent outside the run's own opener carry on with.
+cookie_jar = None
+
 """
 The authentication process
 """
 def authentication_process(http_request_method):
+  global cookie_jar
   if not menu.options.auth_data:
     err_msg = "The '--auth-url' option requires you to also provide the '--auth-data' option."
     settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
@@ -49,13 +53,15 @@ def authentication_process(http_request_method):
     auth_url = menu.options.auth_url
     auth_data = menu.options.auth_data
     cj = _http_cookiejar.CookieJar()
-    opener = _urllib.request.build_opener(_urllib.request.HTTPCookieProcessor(cj), redirection.RedirectHandler(), _urllib.request.HTTPSHandler(context=settings.unverified_context()))
-    _urllib.request.install_opener(opener)
+    cookie_jar = cj
     # Login data is always form-submitted as POST, regardless of the target URL's own method.
     request = _urllib.request.Request(auth_url, auth_data.encode(settings.DEFAULT_CODEC), method=settings.HTTPMETHOD.POST)
     # Check if defined extra headers.
     headers.do_check(request)
-    response = _urllib.request.urlopen(request, timeout=settings.TIMEOUT)
+    # Out through the proxy and TLS context every other request is given, with the jar the login fills.
+    opener = headers.raw_opener(request)
+    _urllib.request.install_opener(opener)
+    response = opener.open(request, timeout=settings.TIMEOUT)
     # HTTPCookieProcessor only fills the jar after the response is received.
     cookies = ""
     for cookie in cj:

@@ -895,6 +895,54 @@ class AnXmlAttributeValueIsAParameterOfItsOwn(unittest.TestCase):
     item = ElementTree.fromstring(sent).find("item")
     self.assertEqual(("7\";echo <b>&", "x"), (item.get("id"), item.text))
 
+class AnXmlElementKeepsItsAttributesWhileTheOthersAreTested(unittest.TestCase):
+  """
+  An element whose text is part of its own name - every empty or self-closing one - is marked so it
+  is not mistaken for its name. Marked by rebuilding it, it lost its opening tag's attributes in every
+  request that tested another element, and a target that needs them refused all of those requests.
+  """
+  def setUp(self):
+    import copy
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = dict((name, getattr(menu.options, name)) for name in ("batch", "skip_empty", "data", "test_parameter", "skip_xmlencode"))
+    menu.options.batch, menu.options.skip_empty, menu.options.test_parameter, menu.options.skip_xmlencode = True, False, None, False
+    settings.TESTABLE_PARAMETERS_LIST, settings.RANDOMIZE_PARAMETERS_LIST = [], []
+    settings.CUSTOM_INJECTION_MARKER = False
+    # Set as a run sets it, so the mark an element gets is a real one.
+    settings.RANDOM_TAG = "zQwErTyUi"
+
+  def tearDown(self):
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+
+  # The element candidates of a body, by name; an attribute candidate carries its own tag in the tag.
+  def _elements(self, body):
+    import io, contextlib
+    settings.USER_DEFINED_POST_DATA = menu.options.data = body
+    with contextlib.redirect_stdout(io.StringIO()):
+      found = parameters.do_POST_check(body, "POST")
+      found = [_ for _ in ([found] if isinstance(found, str) else found) if settings.INJECT_TAG in _]
+      return dict((name, _) for name, _ in ((parameters.vuln_POST_param(_, "http://t/"), _) for _ in found) if "@" not in name)
+
+  def _assert_kept(self, body, opening, text):
+    elements = self._elements(body)
+    self.assertEqual(["addr", "auth"], sorted(elements))
+    self.assertIn(opening + text + settings.INJECT_TAG + "</auth>", elements["auth"])
+    self.assertIn(opening + text + "</auth>", elements["addr"])
+    self.assertIn("<addr>127.0.0.1" + settings.INJECT_TAG + "</addr>", elements["addr"])
+
+  def test_an_empty_element(self):
+    self._assert_kept('<r><auth token="abc" k=\'v\'></auth><addr>127.0.0.1</addr></r>', '<auth token="abc" k=\'v\'>', "")
+
+  def test_a_self_closing_element(self):
+    self._assert_kept('<r><auth token="abc" k=\'v\'/><addr>127.0.0.1</addr></r>', '<auth token="abc" k=\'v\'>', "")
+
+  def test_an_element_whose_text_is_part_of_its_name(self):
+    self._assert_kept('<r><auth token="abc" k=\'v\'>au</auth><addr>127.0.0.1</addr></r>', '<auth token="abc" k=\'v\'>', "au")
+
 class AMarkedHeaderIsNamedByItsPlaceNotItsValue(unittest.TestCase):
   """
   A marker in a header put the header's value ('zqz*') among the names '-p' lists, so the next pass

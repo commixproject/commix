@@ -299,16 +299,19 @@ def final_false_positive_check(url, http_request_method, check_parameter, timese
   new_points = settings.CONFIRMED_INJECTION_POINTS[mark:]
   if not new_points or settings.LOAD_SESSION:
     return
+  boundary = settings.CONFIRMED_BOUNDARY.get(settings.CHECKING_PARAMETER)
+  # A created file read back through the page is a page oracle's answer, not the tag itself coming back.
+  from src.core.techniques.tempfile_based import tfb_handler
+  file_rows = [row for row in new_points if boundary and row[0] == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED and tfb_handler.oracle_active(url, row[2], boundary[2])]
   # One technique that proved itself is enough for the parameter, so there is nothing here to take
   # back - whatever the inference-based ones alongside it would have answered on a second ask.
-  if any(row[0] not in _INFERRED_TECHNIQUES for row in new_points):
+  if any(row[0] not in _INFERRED_TECHNIQUES and row not in file_rows for row in new_points):
     return
   boolean_rows = [row for row in new_points if row[0] == settings.INJECTION_TECHNIQUE.BOOLEAN_BASED]
   time_rows = [row for row in new_points if row[0] == settings.INJECTION_TECHNIQUE.TIME_BASED]
   # A boolean finding read through an oracle the user named is read as named, and stands as before.
   if boolean_rows and boolean_oracle_given():
     return
-  boundary = settings.CONFIRMED_BOUNDARY.get(settings.CHECKING_PARAMETER)
   if not boundary:
     return
   prefix, suffix, separator, whitespace = boundary
@@ -327,6 +330,9 @@ def final_false_positive_check(url, http_request_method, check_parameter, timese
   # A boolean finding taken back is the target answering inconsistently: what is read through any other is confirmed byte by byte.
   if boolean_rows and output is False:
     settings.BOOLEAN_JITTER_SEEN = True
+  # A created file read back through the page is asked again through its own channel, as a boolean finding is.
+  if not output and file_rows:
+    output = tfb_handler.oracle_reasked(url, file_rows[0][2], separator, settings.BOOLEAN_RECHECK_PAIRS)
   if not output and time_rows:
     # A delay of 0 is what settings.TIMESEC sits at until some technique asks for a real one - a
     # purely blind confirmation found through boolean-based alone never did, so the sleep this litmus
@@ -451,6 +457,8 @@ def process_non_custom():
       if process in settings.CHOICE_YES:
         settings.CUSTOM_INJECTION_MARKER = False
         settings.SKIP_NON_CUSTOM_PARAMS = settings.IGNORE_USER_DEFINED_POST_DATA = False
+        # The marked places were listed only for their own pass; the other parameters are limited by '-p' alone.
+        settings.TESTABLE_PARAMETERS_LIST = parse_parameter_list(menu.options.test_parameter) if menu.options.test_parameter else []
         return 
       elif process in settings.CHOICE_NO:
         settings.SKIP_NON_CUSTOM_PARAMS = True
@@ -5977,7 +5985,7 @@ length) still carries one answer's text and not the other's, where its overall l
 differences that give a unique window on both sides are kept; a page with none, with too many, or too large to compare has no markers and is
 read by likeness alone.
 """
-def boolean_markers(true_page, false_page):
+def boolean_markers(true_page, false_page, segments_max=None):
   if not true_page or not false_page:
     return [], []
   # What the two pages share at the start and at the end is not where they disagree, so only what lies between is compared: the cost
@@ -5996,7 +6004,7 @@ def boolean_markers(true_page, false_page):
     segments = [_ for _ in difflib.SequenceMatcher(None, true_middle, false_middle, autojunk=False).get_opcodes() if _[0] != "equal"]
   except (MemoryError, TypeError, ValueError):
     return [], []
-  if not segments or len(segments) > settings.BOOLEAN_MARKER_SEGMENTS:
+  if not segments or len(segments) > (segments_max or settings.BOOLEAN_MARKER_SEGMENTS):
     return [], []
   true_markers, false_markers = [], []
   for _, i1, i2, j1, j2 in segments:
@@ -6100,6 +6108,9 @@ def boolean_oracle(page, code=None, page_length=None, headers=None):
     has_false = all(marker in current for marker in false_markers)
     if has_true != has_false:
       return has_true
+  elif true_markers or false_markers:
+    # Kept on one side only, where the other answer prints nothing of its own that survives rewording: that side is read by its presence.
+    return all(marker in current for marker in true_markers) if true_markers else not all(marker in current for marker in false_markers)
   elif shared_full is not None and len(current) <= settings.BOOLEAN_FULL_COMPARE_MAX:
     # No text to ask for: the likeness that counts the order of the text, which a longer page does not favour.
     order_true = _ordered_ratio(settings.BOOLEAN_TRUE_PAGE, current)
@@ -6186,6 +6197,42 @@ def calibrate_boolean_oracle(page_true, page_false, code_true=None, code_false=N
   settings.BOOLEAN_TRUE_MARKERS, settings.BOOLEAN_FALSE_MARKERS = boolean_markers(true_page, false_page)
   settings.BOOLEAN_TRUE_RAW, settings.BOOLEAN_FALSE_RAW = page_true, page_false
   return True
+
+"""
+Whether the two calibrated answers come back the same way when asked with other text, keeping only
+what they do: a region that follows the text of the question (a hash or an avatar of the value, a
+token) is not an answer, and a page whose every difference is one of those has no answer to read.
+"""
+def answers_survive_rewording(page_true, page_false):
+  # An oracle the user named is read as named, and one read by length alone has no page text to reword.
+  if boolean_oracle_given() or settings.BOOLEAN_TRUE_PAGE is None or settings.BOOLEAN_FALSE_PAGE is None:
+    return True
+  if page_true is None or page_false is None:
+    return False
+  true_again, false_again = comparable_page(page_true), comparable_page(page_false)
+  # The same two pages again: nothing on them follows the question's text.
+  if true_again == settings.BOOLEAN_TRUE_PAGE and false_again == settings.BOOLEAN_FALSE_PAGE:
+    return True
+  # Weighed region by region, past the usual limit: a digest beside the answer splits into many small differences.
+  true_markers, false_markers = boolean_markers(settings.BOOLEAN_TRUE_PAGE, settings.BOOLEAN_FALSE_PAGE, settings.BOOLEAN_REWORDED_SEGMENTS)
+  kept = [(on_true, on_false) for on_true, on_false in zip(true_markers, false_markers)
+          if on_true in true_again and on_true not in false_again and on_false in false_again and on_false not in true_again]
+  if not kept:
+    # No pair came back, but a whole line one answer prints and the other does not may still: an answer on its own line beside a digest.
+    kept_true = _lines_kept(settings.BOOLEAN_TRUE_PAGE, settings.BOOLEAN_FALSE_PAGE, true_again, false_again)
+    kept_false = _lines_kept(settings.BOOLEAN_FALSE_PAGE, settings.BOOLEAN_TRUE_PAGE, false_again, true_again)
+    if not kept_true and not kept_false:
+      return False
+    settings.BOOLEAN_TRUE_MARKERS, settings.BOOLEAN_FALSE_MARKERS = kept_true, kept_false
+    return True
+  settings.BOOLEAN_TRUE_MARKERS = [_[0] for _ in kept]
+  settings.BOOLEAN_FALSE_MARKERS = [_[1] for _ in kept]
+  return True
+
+# The lines, read between their line breaks, that one calibrated answer has and the other has not, kept where the reworded pair gives them back the same way.
+def _lines_kept(page, other, again, other_again):
+  lines = ["\n" + _ + "\n" for _ in page.split("\n")[1:-1] if _.strip()]
+  return [_ for _ in lines if _ not in other and _ in again and _ not in other_again]
 
 """
 What a finding's oracle looked like when it was confirmed, kept under the finding's own key.
@@ -6461,9 +6508,9 @@ def check_similarities(all_params):
       if settings.IS_XML:
         if re.findall(r'>(.*)</', all_params[param]):
           if re.findall(r'>(.*)</', all_params[param])[0] in re.findall(r'</(.*)>', all_params[param])[0]:
-            parameter_name = ''.join(re.findall(r'</(.*)>', all_params[param]))
-            parameter_value = ''.join(re.findall(r'>(.*)</', all_params[param]))
-            all_params[param] = "<" + parameter_name + ">" + parameter_value + settings.RANDOM_TAG + "</" + parameter_name + ">"
+            # Marked in front of the closing tag rather than rebuilt, so the opening tag keeps its attributes.
+            closing = all_params[param].rfind("</")
+            all_params[param] = all_params[param][:closing] + settings.RANDOM_TAG + all_params[param][closing:]
       else:
         if re.findall(r'(.*)=', all_params[param]) == re.findall(r'=(.*)', all_params[param]):
           parameter_name = ''.join(re.findall(r'=(.*)', all_params[param]))
@@ -8282,6 +8329,9 @@ def announce_vulnerable_finding(filename, injection_type, technique, the_type, h
     display_method = "HTTP Header"
   elif header_name.strip():
     display_method = header_name.strip()
+  # A parameter of the address is named so even when the request is not a GET, or it is read as one of the body's.
+  elif settings.INJECTION_PLACE == settings.HTTPMETHOD.GET:
+    display_method = settings.HTTPMETHOD.GET
   else:
     display_method = http_request_method
   logs.add_finding(filename, injection_type, technique, display_method, vuln_parameter, payload, title)

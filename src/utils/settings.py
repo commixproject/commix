@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "380"
+REVISION = "381"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1003,6 +1003,8 @@ BOOLEAN_MARKER_MIN = 6
 BOOLEAN_MARKER_MAX = 120
 BOOLEAN_MARKER_MARGINS = (0, 4, 8, 12, 20, 32)
 BOOLEAN_MARKER_SEGMENTS = 8
+# How many differences are weighed when the two answers are asked again with other text.
+BOOLEAN_REWORDED_SEGMENTS = 64
 
 # The raw length of the two calibration pages, read alongside them - what '--lengths' (and
 # '--null-connection', which has no body to compare at all) bisects on instead of page content.
@@ -1111,6 +1113,8 @@ TAMPER_ORDER_CHOICE = None
 
 # The HTTP header name.
 HTTP_HEADER = ""
+# Where the parameter under test is carried (GET, POST, Cookie or a header's place), which a stored finding is matched on beside its name.
+INJECTION_PLACE = ""
 
 EXTRA_HTTP_HEADERS = False
 
@@ -3423,6 +3427,9 @@ restores. Names listed in 'RUN_WIDE_STATE' are left alone.
 """
 def reset_target_state(options=None):
   import copy
+  # What a resumed finding put in place of the run's own options is given back, not just forgotten with the record of it.
+  for (_, name), (owner, value) in list(REPLAYED_STATE_PRIOR.items()):
+    setattr(owner, name, value)
   if not _TARGET_STATE_BASELINE:
     for name, value in list(globals().items()):
       if not name.isupper() or name.startswith("_") or name in RUN_WIDE_STATE:

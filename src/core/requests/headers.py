@@ -366,6 +366,30 @@ def authentication_handlers():
   return handlers
 
 """
+The opener a request sent outside check_http_traffic() goes out over: the proxy with its credentials,
+the TLS context, the redirect handling and the authentication every other request of the run gets.
+
+Settled per request, so a proxy the list has moved on to is the one used, not the one the run began with.
+"""
+def raw_opener(request):
+  # A target asking for Digest credentials answers a request that carries none with a 401, and so does the
+  # response-time model built on these - which then never fills, and the time-related techniques with it.
+  handlers = [_urllib.request.HTTPSHandler(context=settings.unverified_context()), redirection.RedirectHandler()] + authentication_handlers()
+  if menu.options.ignore_proxy:
+    handlers.append(_urllib.request.ProxyHandler({}))
+  elif menu.options.tor and menu.options.tor_type == settings.PROXY_TYPE.HTTP:
+    # Both schemes, since a redirect may leave the target's own for the other.
+    handlers.append(_urllib.request.ProxyHandler({"http": menu.options.proxy, "https": menu.options.proxy}))
+  else:
+    # By the request's own scheme, since an '--auth-url' need not share the target's.
+    proxy.apply_to_request(request, request.type)
+  # What an '--auth-url' login was answered with goes on with these requests, as it did through the opener the login left installed.
+  from src.core.requests import authentication
+  if authentication.cookie_jar is not None:
+    handlers.append(_urllib.request.HTTPCookieProcessor(authentication.cookie_jar))
+  return _urllib.request.build_opener(*handlers)
+
+"""
 Send a request the caller reads or times itself, rather than through the opener the rest of the run
 goes out over - and have it paced and counted like any other request all the same.
 
@@ -375,16 +399,14 @@ what it times is the target rather than the delay this run was told to keep.
 def send_raw(request, timeout=None, policy=True):
   if policy:
     apply_request_policy()
+  # An address alone is made a request, so the proxy can be named on it as on any other.
+  if not isinstance(request, _urllib.request.Request):
+    request = _urllib.request.Request(request)
+  opener = raw_opener(request)
   hooks.preprocess(request)
   with settings.REQUESTS_LOCK:
     settings.TOTAL_OF_REQUESTS = settings.TOTAL_OF_REQUESTS + 1
-  # A target asking for Digest credentials answers a request that carries none with a 401, and so does the
-  # response-time model built on these - which then never fills, and the time-related techniques with it.
-  handlers = authentication_handlers()
-  if handlers:
-    response = _urllib.request.build_opener(*handlers).open(request, timeout=timeout or settings.TIMEOUT)
-  else:
-    response = _urllib.request.urlopen(request, timeout=timeout or settings.TIMEOUT)
+  response = opener.open(request, timeout=timeout or settings.TIMEOUT)
   # Spent from the count the retry budget is measured against, so the budget is grown with it.
   with settings.REQUESTS_LOCK:
     stability.expand_retry_budget()

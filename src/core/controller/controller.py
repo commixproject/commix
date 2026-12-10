@@ -192,13 +192,15 @@ def init_cookie_injection_status():
 """
 Check for previously stored sessions.
 """
-def check_for_stored_sessions(url, check_parameter, http_request_method):
+def check_for_stored_sessions(url, check_parameter, http_request_method, place):
   settings.STORED_TECHNIQUES = {}
+  # Kept for the whole of the parameter's testing, which records and looks up its findings by place as well as by name.
+  settings.INJECTION_PLACE = place
   if not menu.options.ignore_session and not menu.options.flush_session:
     if os.path.isfile(settings.SESSION_FILE) and not settings.REQUIRED_AUTHENTICATION:
-      url, check_parameter = session_handler.check_stored_injection_points(url, check_parameter, http_request_method)
+      url, check_parameter = session_handler.check_stored_injection_points(url, check_parameter, http_request_method, place)
       # Load stored techniques once so each can resume without re-querying storage.
-      settings.STORED_TECHNIQUES = session_handler.load_stored_techniques(url, check_parameter, http_request_method)
+      settings.STORED_TECHNIQUES = session_handler.load_stored_techniques(url, check_parameter, http_request_method, place)
   return url, check_parameter
 
 """
@@ -1034,7 +1036,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
   # A parameter with a finding of its own stored is tested with the techniques it was found through,
   # where no '--technique' was given - one with nothing stored is tested with all of them.
   if not settings.USER_APPLIED_TECHNIQUE and settings.STORED_TECHNIQUES and not menu.options.ignore_session:
-    stored = session_handler.applied_techniques(url, http_request_method, check_parameter)
+    stored = session_handler.applied_techniques(url, http_request_method, check_parameter, place)
     if stored:
       menu.options.tech = stored
   # Bound here rather than where the techniques run: the parameter may be skipped before reaching
@@ -1650,7 +1652,8 @@ def injection_process(url, check_parameter, http_request_method, filename, times
       else:
         if settings.LOAD_SESSION:
           if settings.STORED_TECHNIQUES:
-            rows = [(row[1], row[2], row[5], row[10], "HTTP Header" if row[11] else row[12]) for row in settings.STORED_TECHNIQUES.values()]
+            # Named by its place as a finding made this run is, so a resumed cookie reads 'Cookie' rather than a header.
+            rows = [(row[1], row[2], row[5], row[10], settings.COOKIE if row[11] == settings.COOKIE.lower() else "HTTP Header" if row[11] else row[12]) for row in settings.STORED_TECHNIQUES.values()]
             checks.resumed_injection_points_summary(rows)
           checks.suggest_os_shell()
           checks.quit(filename, url, hard_exit=False)
@@ -1671,11 +1674,11 @@ def injection_process(url, check_parameter, http_request_method, filename, times
 """
 Whether this parameter already has a stored session - used to test known-vulnerable ones first.
 """
-def has_stored_session(url, check_parameter, http_request_method):
+def has_stored_session(url, check_parameter, http_request_method, place):
   if menu.options.ignore_session or menu.options.flush_session or not os.path.isfile(settings.SESSION_FILE):
     return False
   try:
-    return bool(session_handler.load_stored_techniques(url, check_parameter, http_request_method))
+    return bool(session_handler.load_stored_techniques(url, check_parameter, http_request_method, place))
   except Exception:
     return False
 
@@ -1703,7 +1706,7 @@ def http_headers_injection(url, http_request_method, filename, timesec):
       settings.HTTP_HEADER = check_parameter = header_name
 
       # Check if the session has stored data for this header
-      new_url, check_parameter = check_for_stored_sessions(url, check_parameter, http_request_method)
+      new_url, check_parameter = check_for_stored_sessions(url, check_parameter, http_request_method, getattr(settings, header_attr))
 
       # If the header was replaced or injection failed, reset the injection flag
       reset_flag = check_parameter != header_name
@@ -1751,7 +1754,7 @@ def http_headers_injection(url, http_request_method, filename, timesec):
     name = getattr(settings, header_attr).lower()
     value = getattr(menu.options, header_args[header_attr][0], None)
     places = [parameters.header_point_name(name, _) for _ in parameters.header_injection_points(value)] if value else []
-    return any(has_stored_session(url, _, http_request_method) for _ in [name] + places)
+    return any(has_stored_session(url, _, http_request_method, getattr(settings, header_attr)) for _ in [name] + places)
 
   # Test already-confirmed headers first, not in fixed order.
   headers = ["USER_AGENT", "REFERER", "HOST"]
@@ -1772,7 +1775,7 @@ Inject Cookie parameters
 def cookie_injection(url, http_request_method, filename, timesec):
   if not menu.options.cookie:
     check_parameter = settings.COOKIE.lower()
-    check_for_stored_sessions(url, check_parameter, http_request_method)
+    check_for_stored_sessions(url, check_parameter, http_request_method, settings.COOKIE)
 
   cookie = menu.options.cookie
   if cookie:
@@ -1850,7 +1853,7 @@ def do_injection(found, data_type, url, http_request_method, filename, timesec):
   def injection_call(url, check_param):
     contextual_name = get_contextual_name(check_param)
     url, check_param = define_check_parameter(found[index], url)
-    url, check_param = check_for_stored_sessions(url, check_param, http_request_method)
+    url, check_param = check_for_stored_sessions(url, check_param, http_request_method, data_type)
     # Dispatched as a GET, POST or Cookie parameter, and tested as one whatever it is named.
     injection_process(url, check_param, http_request_method, filename, timesec, data_type)
     settings.TESTED_PARAMETERS_LIST.append(contextual_name)
@@ -1889,7 +1892,7 @@ def do_injection(found, data_type, url, http_request_method, filename, timesec):
     # Whether this parameter already has a finding stored from an earlier run.
     def has_stored_session(check_param):
       try:
-        return bool(session_handler.load_stored_techniques(url, check_param, http_request_method))
+        return bool(session_handler.load_stored_techniques(url, check_param, http_request_method, data_type))
       except Exception:
         return False
     check_parameters.sort(key=lambda param: not has_stored_session(param))
@@ -2014,7 +2017,7 @@ def custom_headers_checks(url, http_request_method, filename, timesec):
         settings.HTTP_HEADER = check_parameter = header_name
         settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST.append(check_parameter) if check_parameter not in settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST else settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST
         settings.CUSTOM_HEADER_VALUE = value
-        url, check_parameter = check_for_stored_sessions(url, check_parameter, http_request_method)
+        url, check_parameter = check_for_stored_sessions(url, check_parameter, http_request_method, settings.CUSTOM_HEADER_PLACE)
         try:
           if check_parameter != header_name or not injection_process(url, check_parameter, http_request_method, filename, timesec, settings.CUSTOM_HEADER_PLACE):
             settings.CUSTOM_HEADER_INJECTION = False

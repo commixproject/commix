@@ -486,7 +486,7 @@ class ANameIsTestedWhateverItIsSpelledWith(unittest.TestCase):
     self._calls = (controller.injection_process, controller.check_for_stored_sessions)
     self.tested = []
     controller.injection_process = lambda url, name, *args, **kwargs: self.tested.append(name)
-    controller.check_for_stored_sessions = lambda url, name, method: (url, name)
+    controller.check_for_stored_sessions = lambda url, name, method, place=None: (url, name)
     # The JSON and XML bodies are taken as they are, without the question a run would put.
     menu.options.ignore_session = menu.options.batch = True
     menu.options.test_parameter = menu.options.skip_parameter = None
@@ -669,7 +669,7 @@ class ARepeatedNameIsTestedAtItsLastOccurrenceAndSaysSo(unittest.TestCase):
     self._calls = (controller.injection_process, controller.check_for_stored_sessions)
     self.tested = []
     controller.injection_process = lambda url, name, *args, **kwargs: self.tested.append((name, menu.options.data))
-    controller.check_for_stored_sessions = lambda url, name, method: (url, name)
+    controller.check_for_stored_sessions = lambda url, name, method, place=None: (url, name)
     menu.options.ignore_session = menu.options.batch = True
     menu.options.test_parameter = menu.options.skip_parameter = None
 
@@ -765,7 +765,7 @@ class AValueWithSeveralMarkersIsOnePlacePerMarker(unittest.TestCase):
     self._options = dict((name, getattr(menu.options, name)) for name in self._names)
     self._calls = (controller.injection_process, controller.check_for_stored_sessions)
     controller.injection_process = self._record
-    controller.check_for_stored_sessions = lambda url, name, method: self.looked_up.append(name) or (url, name)
+    controller.check_for_stored_sessions = lambda url, name, method, place=None: self.looked_up.append(name) or (url, name)
     self._fresh()
 
   def _fresh(self):
@@ -877,7 +877,7 @@ class AHeaderValueWithSeveralMarkersIsOnePlacePerMarker(unittest.TestCase):
     self._options = dict((name, getattr(menu.options, name)) for name in self._names)
     self._calls = (controller.injection_process, controller.check_for_stored_sessions, requests.user_agent_injection, requests.custom_header_injection)
     controller.injection_process = self._record
-    controller.check_for_stored_sessions = lambda url, name, method: self.looked_up.append(name) or (url, name)
+    controller.check_for_stored_sessions = lambda url, name, method, place=None: self.looked_up.append(name) or (url, name)
     requests.user_agent_injection = requests.custom_header_injection = lambda url, payload, method: 0
     self.tested, self.looked_up, self.named, self.given = [], [], [], []
     menu.options.ignore_session = True
@@ -980,7 +980,7 @@ class TheTextAroundAMarkerInAJsonOrGraphQLValueIsKept(unittest.TestCase):
     self._options = dict((name, getattr(menu.options, name)) for name in ("data", "ignore_session", "test_parameter", "skip_parameter", "batch", "skip_empty", "prefix", "suffix"))
     self._calls = (controller.injection_process, controller.check_for_stored_sessions)
     controller.injection_process = self._record
-    controller.check_for_stored_sessions = lambda url, name, method: (url, name)
+    controller.check_for_stored_sessions = lambda url, name, method, place=None: (url, name)
     menu.options.ignore_session = menu.options.batch = True
     menu.options.test_parameter = menu.options.skip_parameter = menu.options.prefix = menu.options.suffix = None
     menu.options.skip_empty = False
@@ -1057,7 +1057,7 @@ class ANameTestedInAnEarlierPassIsNotSaidToBeMissing(unittest.TestCase):
     self._options = dict((name, getattr(menu.options, name)) for name in ("data", "ignore_session", "test_parameter", "skip_parameter", "batch", "skip_empty", "shellshock", "method"))
     self._calls = (controller.injection_process, controller.check_for_stored_sessions)
     controller.injection_process = lambda url, name, *args, **kwargs: self.tested.append(name)
-    controller.check_for_stored_sessions = lambda url, name, method: (url, name)
+    controller.check_for_stored_sessions = lambda url, name, method, place=None: (url, name)
     menu.options.ignore_session = menu.options.batch = True
     menu.options.test_parameter = menu.options.skip_parameter = menu.options.method = menu.options.data = None
     menu.options.skip_empty = menu.options.shellshock = False
@@ -1122,8 +1122,8 @@ class AHeaderFoundBeforeAtAPlaceOfItsValueIsTestedFirst(unittest.TestCase):
                    settings.CUSTOM_INJECTION_MARKER, dict(settings.VALUE_INJECTION_POINTS), settings.USER_AGENT_INJECTION,
                    settings.REFERER_INJECTION, settings.HOST_INJECTION, list(settings.TESTABLE_PARAMETERS_LIST), list(settings.SKIP_PARAMETERS_LIST))
     self.order = []
-    controller.has_stored_session = lambda url, name, method: name == "referer#2"
-    controller.check_for_stored_sessions = lambda url, name, method: (self.order.append(name), (url, name))[1]
+    controller.has_stored_session = lambda url, name, method, place=None: name == "referer#2"
+    controller.check_for_stored_sessions = lambda url, name, method, place=None: (self.order.append(name), (url, name))[1]
     controller.injection_process = lambda *args, **kwargs: False
     menu.options.agent, menu.options.referer, menu.options.host = "ua", "a*b*", "h"
     menu.options.test_parameter = menu.options.skip_parameter = None

@@ -270,7 +270,9 @@ def init_request(url, http_request_method):
   if redirect_url and redirect_url != url and settings.FOLLOW_REDIRECT:
     redirect_url = redirection.do_check(url, redirect_url)
     if redirect_url is not None and settings.FOLLOW_REDIRECT:
-      if from_http_error:
+      leaving, origin = _urllib.parse.urlparse(redirect_url), _urllib.parse.urlparse(url)
+      # Only on the target's own host, over no weaker a scheme and in scope: the run's cookie, credentials and headers go wherever the target is.
+      if from_http_error and leaving.netloc.lower() == origin.netloc.lower() and not (origin.scheme == "https" and leaving.scheme != "https") and checks.in_scope(redirect_url):
         url = redirect_url
 
   # The header names where we started, and a redirect has moved us since.

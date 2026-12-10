@@ -1342,3 +1342,128 @@ class AProxyListOutlivesADeadEntry(unittest.TestCase):
     self.assertNotIn("Unable to connect", out)
     self.assertIn("Changing the proxy", out)
     self.assertTrue(carried)
+
+
+def placed_target(timeline=None):
+  """
+  A target that answers the marked questions on 'addr' wherever it is carried - the address, the body
+  or a cookie - and, at '/sid.php', keeps the answer for '/show.php' to give, as a second-order page.
+  Each path asked is written to 'timeline' too, shared between targets to tell whose turn it was.
+  """
+  kept = {"answer": "up"}
+
+  def respond(handler, number):
+    from urllib.parse import urlparse, parse_qs, unquote
+    entry = handler.server_requests[number]
+    path = urlparse(handler.path).path
+    if timeline is not None:
+      timeline.append((server.port, path))
+    values = [(parse_qs(urlparse(handler.path).query).get("addr") or [""])[0],
+              (parse_qs(entry["body"].decode("latin-1")).get("addr") or [""])[0],
+              unquote(entry["headers"].get("cookie", ""))]
+    answer = "down" if any("qqno" in value for value in values) else "up"
+    if path == "/show.php":
+      reply(handler, "<html><body><b>" + kept["answer"] + "</b></body></html>")
+    elif path == "/sid.php":
+      kept["answer"] = answer
+      reply(handler, "<html><body>saved</body></html>")
+    else:
+      reply(handler, "<html><body><b>" + answer + "</b></body></html>")
+
+  server = Server(lambda handler, number: (setattr(handler, "server_requests", server.requests), respond(handler, number)))
+  return server
+
+
+def placed_requests(server, place):
+  from urllib.parse import urlparse
+  if place == "query":
+    return [_ for _ in server.requests if "qq" in urlparse(_["path"]).query]
+  if place == "body":
+    return [_ for _ in server.requests if b"qq" in _["body"]]
+  return [_ for _ in server.requests if "qq" in _["headers"].get("cookie", "")]
+
+
+class TheSameNameInAnotherPlaceIsTestedOnItsOwn(unittest.TestCase):
+  """
+  A finding was looked up by its name and method alone, so the run's first finding stood in for the
+  same name in the address, the body or a cookie: reported again as resumed and never tested.
+  """
+  ARGUMENTS = ["--technique=b", "--os=unix", "--skip-heuristics", "--skip-waf"]
+
+  def test_the_body_and_the_address_are_each_tested_in_one_run(self):
+    with placed_target() as server:
+      output = run_commix(["-u", server.url("/s.php?addr=1"), "--data=addr=1", "--answers=keep testing=Y"] + self.ARGUMENTS,
+                          before=MARKED_QUESTIONS, timeout=120)
+      tested = (len(placed_requests(server, "query")), len(placed_requests(server, "body")))
+    self.assertTrue(all(tested), tested)
+    self.assertEqual(2, output.count("appears to be injectable"))
+    # Each named by its own place, the address's not by the request's verb.
+    self.assertIn("Parameter: addr (GET)", output)
+    self.assertIn("Parameter: addr (POST)", output)
+
+  def test_the_address_and_a_cookie_are_each_tested_in_one_run(self):
+    with placed_target() as server:
+      output = run_commix(["-u", server.url("/s.php?addr=1"), "--cookie=addr=1", "--level=2", "--answers=keep testing=Y"] + self.ARGUMENTS,
+                          before=MARKED_QUESTIONS, timeout=120)
+      tested = (len(placed_requests(server, "query")), len(placed_requests(server, "cookie")))
+    self.assertTrue(all(tested), tested)
+    self.assertEqual(2, output.count("appears to be injectable"))
+
+  def test_a_finding_in_the_address_is_not_resumed_for_the_body_on_the_next_run(self):
+    work = tempfile.mkdtemp(prefix="commix-synthetic-")
+    try:
+      with placed_target() as server:
+        run_commix(["-u", server.url("/s.php?addr=1"), "--data=x=1", "-p", "addr"] + self.ARGUMENTS, before=MARKED_QUESTIONS, timeout=120, output_dir=work)
+        del server.requests[:]
+        output = run_commix(["-u", server.url("/s.php"), "--data=addr=1"] + self.ARGUMENTS, before=MARKED_QUESTIONS, timeout=120, output_dir=work)
+        tested = len(placed_requests(server, "body"))
+    finally:
+      shutil.rmtree(work, ignore_errors=True)
+    self.assertTrue(tested)
+    self.assertIn("appears to be injectable", output)
+
+
+  def test_a_resumed_cookie_finding_is_reported_as_a_cookie(self):
+    work = tempfile.mkdtemp(prefix="commix-synthetic-")
+    try:
+      with placed_target() as server:
+        arguments = ["-u", server.url("/s.php"), "--cookie=addr=1", "--level=2"] + self.ARGUMENTS
+        run_commix(arguments, before=MARKED_QUESTIONS, timeout=120, output_dir=work)
+        output = run_commix(arguments, before=MARKED_QUESTIONS, timeout=120, output_dir=work)
+    finally:
+      shutil.rmtree(work, ignore_errors=True)
+    self.assertIn("Resumed the following injection point(s)", output)
+    self.assertIn("Parameter: addr (Cookie)", output)
+    self.assertNotIn("(HTTP Header)", output)
+
+
+class AResumedFindingsOptionsStayWithItsTarget(unittest.TestCase):
+  """
+  A resumed finding puts back the '--second-url' it was made with. The next target of a bulk run was
+  still read from that page - another host's - and was missed.
+  """
+  ARGUMENTS = ["--technique=b", "--os=unix", "--skip-heuristics", "--skip-waf"]
+
+  def test_the_next_target_is_not_read_from_the_first_ones_second_order_page(self):
+    work = tempfile.mkdtemp(prefix="commix-synthetic-")
+    listing = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
+    try:
+      timeline = []
+      with placed_target(timeline) as first, placed_target(timeline) as second:
+        run_commix(["-u", first.url("/sid.php?addr=1"), "--second-url=" + first.url("/show.php")] + self.ARGUMENTS,
+                   before=MARKED_QUESTIONS, timeout=120, output_dir=work)
+        listing.write(first.url("/sid.php?addr=1") + "\n" + second.url("/s.php?addr=1") + "\n")
+        listing.close()
+        del timeline[:]
+        output = run_commix(["-m", listing.name] + self.ARGUMENTS, before=MARKED_QUESTIONS, timeout=120, output_dir=work)
+        # The first target's own replay reads its page; only what is asked once the second one's turn has come counts.
+        turn = [_[0] for _ in timeline].index(second.port) if second.port in [_[0] for _ in timeline] else len(timeline)
+        read_from_first = len([_ for _ in timeline[turn:] if _ == (first.port, "/show.php")])
+        tested_second = len(placed_requests(second, "query"))
+    finally:
+      os.unlink(listing.name)
+      shutil.rmtree(work, ignore_errors=True)
+    self.assertIn("put back for this run", output)
+    self.assertEqual(0, read_from_first)
+    self.assertTrue(tested_second)
+    self.assertIn("appears to be injectable", output)

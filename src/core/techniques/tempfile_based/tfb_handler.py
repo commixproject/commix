@@ -33,6 +33,9 @@ else is the channel to ask it with.
 """
 _ORACLE_CHANNEL_CACHE = {}
 
+# The created file each confirmed channel was calibrated on, for asking it again later.
+_ORACLE_FILES = {}
+
 """
 The payload builder for whichever sink is filling the file - the shell's own on an OS command
 injection, the evaluated language's grammar on a code injection - the same choice this technique's
@@ -115,14 +118,15 @@ def _calibrate_file_oracle(separator, prefix, suffix, whitespace, http_request_m
       continue
     # Both questions again with a tag one character longer: a page that echoes the question answers by its text, not by what ran.
     fresh_tag = ''.join(random.choice(string.ascii_uppercase) for _ in range(len(TAG) + 1))
-    echoed = False
+    fresh = []
     for holds in (True, False):
       fresh_payload = _oracle_payloads().oracle_decision(separator, fresh_tag, len(fresh_tag), OUTPUT_TEXTFILE, holds=holds)
-      fresh_answer, vuln_parameter = bb_injector.answer(fresh_payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
-      if fresh_answer is not holds:
-        echoed = True
-        break
-    if echoed:
+      fresh_page, fresh_code, vuln_parameter, prefix, suffix, _ = bb_injector.page_of(fresh_payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
+      fresh.append((fresh_page, fresh_code))
+    # Only what the reworded pair gives back the same way is read from here on.
+    if not checks.answers_survive_rewording(fresh[0][0], fresh[1][0]):
+      continue
+    if checks.boolean_oracle(fresh[0][0], fresh[0][1]) is not True or checks.boolean_oracle(fresh[1][0], fresh[1][1]) is not False:
       continue
     return bb_handler.Channel(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter), vuln_parameter, reported_payload_true
 
@@ -193,10 +197,38 @@ def try_oracle_confirm(separator, prefix, suffix, whitespace, http_request_metho
     # Seeded here so extraction, later, finds this same channel already calibrated instead of
     # calibrating a second time now that the parameter it landed on is known.
     _ORACLE_CHANNEL_CACHE[(url, vuln_parameter, separator)] = channel
+    _ORACLE_FILES[(url, vuln_parameter, separator)] = OUTPUT_TEXTFILE
     checks.remember_oracle((url, vuln_parameter, settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED, separator))
     # The value actually sent, folded in during calibration - a fresh, unfolded recomputation here
     # would report a payload that replaces the parameter's value instead of following it.
     return reported_payload, vuln_parameter
+  finally:
+    settings.TIME_RELATED_ATTACK = previous
+
+"""
+A finding confirmed through the oracle asked again with questions it has not seen, through its own
+channel: True only where every pair comes back the way it was asked.
+"""
+def oracle_reasked(url, vuln_parameter, separator, pairs):
+  key = (url, vuln_parameter, separator)
+  channel, output_file = _ORACLE_CHANNEL_CACHE.get(key), _ORACLE_FILES.get(key)
+  if not channel or not output_file:
+    return True
+  from src.core.techniques.boolean_based import bb_injector
+  checks.restore_oracle((url, vuln_parameter, settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED, separator))
+  previous = settings.TIME_RELATED_ATTACK
+  settings.TIME_RELATED_ATTACK = False
+  try:
+    for _ in range(pairs):
+      tag = "".join(random.choice(string.ascii_uppercase) for _ in range(7))
+      for holds in (True, False):
+        payload = _oracle_payloads().oracle_decision(separator, tag, len(tag), output_file, holds=holds)
+        if not payload:
+          return True
+        answer, _ = bb_injector.answer(payload, channel.prefix, channel.suffix, channel.whitespace, channel.http_request_method, channel.url, channel.vuln_parameter)
+        if answer is not holds:
+          return False
+    return True
   finally:
     settings.TIME_RELATED_ATTACK = previous
 

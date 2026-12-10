@@ -197,6 +197,59 @@ class ResponseTimeSample(unittest.TestCase):
     self.refuse_with(500)
     self.assertIsNone(requests.quick_response_time_sample("http://127.0.0.1/x.php?a=1", "GET"))
 
+class ARequestWithoutAPayloadCarriesNoTag(unittest.TestCase):
+  """
+  The page and the response times a payload is read against come from requests with the payload
+  left out. The tag that says where the payload goes is left out with it wherever it sits - in the
+  URL while a body is also sent, in front of or inside the value, in a JSON body or in the path - so
+  the target is asked about the value the user gave, not about one it may refuse.
+  """
+  def setUp(self):
+    self._state = (menu.options.data, settings.TESTABLE_VALUE, settings.CUSTOM_INJECTION_MARKER, settings.VERBOSITY_LEVEL,
+                   headers.send_raw, headers.apply_request_policy, headers.do_check)
+    headers.apply_request_policy = lambda *a, **k: None
+    headers.do_check = lambda *a, **k: None
+    settings.VERBOSITY_LEVEL = 0
+    self.sent = []
+    def send_raw(request, policy=True):
+      self.sent.append((request.full_url, request.data.decode() if request.data else None))
+      return io.BytesIO(b"page")
+    headers.send_raw = send_raw
+
+  def tearDown(self):
+    (menu.options.data, settings.TESTABLE_VALUE, settings.CUSTOM_INJECTION_MARKER, settings.VERBOSITY_LEVEL,
+     headers.send_raw, headers.apply_request_policy, headers.do_check) = self._state
+
+  # What each of the three requests without a payload sends for this URL and body.
+  def _sent(self, url, data=None, value="127.0.0.1", marker=False):
+    menu.options.data, settings.TESTABLE_VALUE, settings.CUSTOM_INJECTION_MARKER = data, value, marker
+    self.sent = []
+    requests.page_without_payload(url, "POST" if data else "GET")
+    requests.quick_response_time_sample(url, "POST" if data else "GET")
+    requests._measure_response_time_with_auth_handling(url, "POST" if data else "GET")
+    self.assertEqual(3, len(self.sent))
+    return self.sent
+
+  def test_a_url_parameter_tested_while_a_body_is_sent(self):
+    sent = self._sent("http://t/vhost?addr=127.0.0.1" + settings.INJECT_TAG + "&b=2", data="x=1")
+    self.assertEqual([("http://t/vhost?addr=127.0.0.1&b=2", "x=1")] * 3, sent)
+
+  def test_a_marker_in_front_of_the_value(self):
+    sent = self._sent("http://t/vhost?addr=" + settings.INJECT_TAG + "127.0.0.1", marker=True)
+    self.assertEqual([("http://t/vhost?addr=127.0.0.1", None)] * 3, sent)
+
+  def test_a_marker_inside_the_value(self):
+    sent = self._sent("http://t/vhost?addr=127.0" + settings.INJECT_TAG + ".0.1", marker=True)
+    self.assertEqual([("http://t/vhost?addr=127.0.0.1", None)] * 3, sent)
+
+  def test_a_marker_in_a_json_body(self):
+    sent = self._sent("http://t/vhost", data='{"addr": "' + settings.INJECT_TAG + '127.0.0.1", "x": "1"}', marker=True)
+    self.assertEqual([("http://t/vhost", '{"addr": "127.0.0.1", "x": "1"}')] * 3, sent)
+
+  def test_a_marker_in_the_path(self):
+    sent = self._sent("http://t/" + settings.INJECT_TAG + "127.0.0.1/vhost", marker=True)
+    self.assertEqual([("http://t/127.0.0.1/vhost", None)] * 3, sent)
+
 class AnHttpProxyFollowsARedirect(unittest.TestCase):
   """
   An HTTP proxy is named on each request, so the request a redirect builds went straight to the
@@ -1173,3 +1226,247 @@ class TheProtectionCheckReadsAPageWithoutTheMarker(unittest.TestCase):
     settings.USER_DEFINED_POST_DATA = "addr=127.0.0.1*"
     request = main.build_request("http://t/x.php?a=1*", "POST")
     self.assertEqual(("http://t/x.php?a=1*", b"addr=127.0.0.1*"), (request.get_full_url(), request.data))
+
+"""
+A loopback server that records each request it is sent and answers with what 'answer' returns for it.
+"""
+class _Loopback(object):
+  def __init__(self, answer, tls=None):
+    self.seen = []
+    owner = self
+    class Handler(BaseHTTPRequestHandler):
+      def log_message(self, *args):
+        pass
+      def _any(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        owner.seen.append((self.path, dict((name.lower(), value) for name, value in self.headers.items())))
+        code, fields, page = answer(self, body)
+        self.send_response(code)
+        for name, value in fields:
+          self.send_header(name, value)
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+      do_GET = do_POST = _any
+    self.server = HTTPServer(("127.0.0.1", 0), Handler)
+    if tls:
+      self.server.socket = tls.wrap_socket(self.server.socket, server_side=True)
+    self.netloc = "127.0.0.1:" + str(self.server.server_address[1])
+    self.thread = threading.Thread(target=self.server.serve_forever)
+    self.thread.daemon = True
+    self.thread.start()
+
+  def close(self):
+    self.server.shutdown()
+    self.server.server_close()
+
+"""
+Save every setting, option and the installed opener a test changes, and put them back afterwards.
+"""
+class _RunState(unittest.TestCase):
+  def setUp(self):
+    import copy
+    import urllib.request as stdlib_request
+    from src.core.requests import authentication
+    self.stdlib_request, self.authentication = stdlib_request, authentication
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = copy.deepcopy(vars(menu.options))
+    self._kept = (stdlib_request._opener, settings.print_data_to_stdout, vars(authentication).get("cookie_jar"))
+    settings.print_data_to_stdout = lambda text: None
+    menu.options.batch, menu.options.ignore_proxy, menu.options.tor, menu.options.proxy_cred = True, False, False, None
+    self.servers = []
+
+  def tearDown(self):
+    for server in self.servers:
+      server.close()
+    self.stdlib_request._opener, settings.print_data_to_stdout, jar = self._kept
+    if "cookie_jar" in vars(self.authentication):
+      self.authentication.cookie_jar = jar
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    self.proxy_module().configure()
+
+  def proxy_module(self):
+    from src.core.requests import proxy
+    return proxy
+
+  def serve(self, answer, tls=None):
+    server = _Loopback(answer, tls)
+    self.servers.append(server)
+    return server
+
+  # A proxy that asks for 'needs' (when given), and hands the request on to the host it names, marked as having come through it.
+  def proxy(self, needs=None):
+    def answer(handler, body):
+      given = handler.headers.get("Proxy-Authorization")
+      if needs and given != "Basic " + base64.b64encode(needs.encode()).decode():
+        return 407, [("Proxy-Authenticate", 'Basic realm="p"')], b"proxy"
+      fields = dict((name, value) for name, value in handler.headers.items() if name.lower() not in ("proxy-authorization", "connection", "host"))
+      fields["X-Via-Proxy"] = "1"
+      onward = _urllib.request.Request(handler.path, data=body or None, headers=fields, method=handler.command)
+      try:
+        response = _urllib.request.build_opener(_urllib.request.ProxyHandler({})).open(onward, timeout=10)
+        return response.getcode(), [(name, value) for name, value in response.headers.items() if name.lower() in ("set-cookie", "www-authenticate")], response.read()
+      except _urllib.error.HTTPError as error:
+        return error.code, [(name, value) for name, value in error.headers.items() if name.lower() in ("set-cookie", "www-authenticate")], error.read()
+    return self.serve(answer)
+
+  # A target that sets a cookie on its login page, and asks for Digest credentials where 'digest' is set.
+  def target(self, digest=False, tls=None):
+    def answer(handler, body):
+      if digest and not (handler.headers.get("Authorization") or "").startswith('Digest username="u"'):
+        return 401, [("WWW-Authenticate", 'Digest realm="r", nonce="abc123", qop="auth"')], b"auth"
+      if handler.path.startswith("/login"):
+        return 200, [("Set-Cookie", "sess=ok; Path=/")], b"logged in"
+      return 200, [], b"page"
+    return self.serve(answer, tls)
+
+  # The opener the run installs at its start: the proxy it began with, without its credentials.
+  def install_run_opener(self):
+    handlers = [_urllib.request.HTTPSHandler(context=settings.unverified_context())]
+    if menu.options.proxy:
+      handlers.insert(0, _urllib.request.ProxyHandler({"http": menu.options.proxy}))
+    _urllib.request.install_opener(_urllib.request.build_opener(*handlers))
+
+  def use_proxy(self, server, cred=None):
+    menu.options.proxy, menu.options.proxy_cred, settings.PROXY_SCHEME = server.netloc, cred, "http"
+    settings.PROXY_LIST[:] = []
+
+  def direct(self, server):
+    return [path for path, fields in server.seen if "x-via-proxy" not in fields]
+
+class ARedirectToAnotherHostDoesNotMoveTheRun(_RunState):
+  """
+  A target that redirected to another host answering with an error status had the whole run moved
+  there, and every request after it took the cookie, the credentials and the user's headers with it.
+  """
+  def setUp(self):
+    _RunState.setUp(self)
+    self.other = self.serve(lambda handler, body: (int(handler.path.split("c=")[-1]), [], b"error"))
+    self.first = self.serve(self._first)
+    menu.options.ignore_proxy, menu.options.proxy = True, None
+    menu.options.cookie, menu.options.header, menu.options.host = "sid=S1", "X-Api-Key: S2", None
+    menu.options.auth_type, menu.options.auth_cred, menu.options.scope = "basic", "u:p", r"127\.0\.0\.1"
+    settings.FOLLOW_REDIRECT = True
+
+  def _first(self, handler, body):
+    if handler.path.startswith("/redir"):
+      return 302, [("Location", self.location)], b"moved"
+    return int(handler.path.split("c=")[-1]), [], b"error"
+
+  def _init(self, location):
+    from src.core import main
+    self.location = location
+    url = "http://" + self.first.netloc + "/redir?addr=1"
+    request, final = main.init_request(url, "GET")
+    return url, request, final
+
+  def _credentials(self, server):
+    return [path for path, fields in server.seen if set(fields) & set(("cookie", "authorization", "x-api-key"))]
+
+  def test_the_other_host_is_sent_nothing_of_the_run_s(self):
+    for code in (401, 403, 500):
+      with self.subTest(code=code):
+        del self.other.seen[:]
+        url, request, final = self._init("http://localhost:" + self.other.netloc.split(":")[1] + "/code?c=" + str(code))
+        try:
+          headers.send_raw(request)
+        except _urllib.error.HTTPError:
+          pass
+        self.assertEqual((url, self.first.netloc, self.first.netloc), (final, request.host, menu.options.host))
+        self.assertTrue(self.other.seen)
+        self.assertEqual([], self._credentials(self.other))
+        menu.options.host = None
+
+  def test_a_redirect_on_the_same_host_still_moves_the_run(self):
+    url, request, final = self._init("/code?c=500")
+    self.assertEqual("http://" + self.first.netloc + "/code?c=500", final)
+
+class ARequestTimedOrReadOnItsOwnGoesTheRunsWay(_RunState):
+  """
+  The requests a caller times or reads itself went out over whatever opener was installed: the proxy
+  the run began with and without its credentials, around the proxy altogether where Digest or an
+  '--auth-url' login was in use, and with certificate checks the rest of the run does not make.
+  """
+  def test_an_authenticating_proxy_is_given_its_credentials(self):
+    proxy, target = self.proxy(needs="u:p"), self.target()
+    self.use_proxy(proxy, "u:p")
+    self.install_run_opener()
+    url = "http://" + target.netloc + "/blind?addr=127.0.0.1"
+    self.assertIsNotNone(requests.quick_response_time_sample(url, "GET"))
+    self.assertEqual(200, headers.send_raw(_urllib.request.Request(url)).getcode())
+    self.assertEqual(2, len(proxy.seen))
+    self.assertTrue(all(fields.get("proxy-authorization") for path, fields in proxy.seen))
+    self.assertEqual([], self.direct(target))
+
+  def test_digest_goes_through_the_proxy(self):
+    proxy, target = self.proxy(), self.target(digest=True)
+    self.use_proxy(proxy)
+    menu.options.url = "http://" + target.netloc + "/"
+    menu.options.auth_type, menu.options.auth_cred = "digest", "u:p"
+    self.install_run_opener()
+    self.assertEqual(200, headers.send_raw(_urllib.request.Request(menu.options.url + "blind?addr=1")).getcode())
+    self.assertTrue(proxy.seen)
+    self.assertEqual([], self.direct(target))
+
+  def test_digest_goes_through_an_http_tor_proxy(self):
+    proxy, target = self.proxy(), self.target(digest=True)
+    self.use_proxy(proxy)
+    menu.options.tor, menu.options.tor_type = True, settings.PROXY_TYPE.HTTP
+    menu.options.url = "http://" + target.netloc + "/"
+    menu.options.auth_type, menu.options.auth_cred = "digest", "u:p"
+    self.assertEqual(200, headers.send_raw(_urllib.request.Request(menu.options.url + "blind?addr=1")).getcode())
+    self.assertTrue(proxy.seen)
+    self.assertEqual([], self.direct(target))
+
+  def test_an_auth_url_login_and_what_follows_go_through_the_proxy(self):
+    from src.core.requests import authentication
+    proxy, target = self.proxy(), self.target()
+    self.use_proxy(proxy)
+    self.install_run_opener()
+    menu.options.auth_url, menu.options.auth_data = "http://" + target.netloc + "/login", "user=u&pass=p"
+    authentication.authentication_process("GET")
+    headers.send_raw("http://" + target.netloc + "/page").read()
+    self.assertEqual(2, len(target.seen))
+    self.assertEqual([], self.direct(target))
+    # The cookie the login was answered with still goes along with what is sent after it.
+    self.assertEqual("sess=ok", target.seen[-1][1].get("cookie"))
+
+  def test_the_proxy_the_list_moved_on_to_is_the_one_used(self):
+    first, second, target = self.proxy(needs="a:1"), self.proxy(needs="b:2"), self.target()
+    settings.PROXY_LIST[:] = [("http", "a:1", "127.0.0.1", first.netloc.split(":")[1]), ("http", "b:2", "127.0.0.1", second.netloc.split(":")[1])]
+    settings.PROXY_LIST_INDEX, settings.PROXY_LIST_CRED = 0, None
+    proxy_module = self.proxy_module()
+    proxy_module.apply_proxy_from_list()
+    self.install_run_opener()
+    url = "http://" + target.netloc + "/blind?addr=1"
+    self.assertEqual(200, headers.send_raw(_urllib.request.Request(url)).getcode())
+    proxy_module.rotate_proxy()
+    self.assertEqual(200, headers.send_raw(_urllib.request.Request(url)).getcode())
+    self.assertEqual((1, 1), (len(first.seen), len(second.seen)))
+    self.assertEqual([], self.direct(target))
+
+  def test_digest_over_a_self_signed_certificate_is_answered(self):
+    import ssl
+    import tempfile
+    import subprocess
+    folder = tempfile.mkdtemp()
+    self.addCleanup(__import__("shutil").rmtree, folder)
+    key, cert = folder + "/k.pem", folder + "/c.pem"
+    try:
+      subprocess.check_call(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=127.0.0.1"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+      self.skipTest("no 'openssl' to make a certificate with")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    target = self.target(digest=True, tls=context)
+    menu.options.ignore_proxy, menu.options.proxy = True, None
+    menu.options.url = "https://" + target.netloc + "/"
+    menu.options.auth_type, menu.options.auth_cred = "digest", "u:p"
+    self.install_run_opener()
+    self.assertIsNotNone(requests.quick_response_time_sample(menu.options.url + "blind?addr=127.0.0.1", "GET"))
+    self.assertTrue(target.seen[-1][1].get("authorization", "").startswith("Digest "))

@@ -3086,42 +3086,323 @@ class ACharacterReadThroughAnInconsistentTargetIsConfirmed(_SettingsSnapshot):
     self.assertTrue(self.handler._ask(channel, "q"))
     self.assertTrue(self.handler._anomaly.seen and settings.BOOLEAN_JITTER_SEEN)
 
-class AFileReadBackThroughThePageIsNotConfirmedOnAnEcho(unittest.TestCase):
+# A page around what a test renders, and two things it can render: a digest of the question, and an answer that ran.
+def _page(body):
+  return "<html><body><h1>Item lookup</h1><p>Static intro text for the item page.</p>" + body + "<p>Footer text.</p></body></html>"
+
+def _digest(tag, holds):
+  import hashlib
+  return "<p>h=" + hashlib.md5((tag + str(holds)).encode()).hexdigest() + "</p>"
+
+def _exit_answer(tag, holds):
+  return "<p>Item exists.</p>" if holds else "<p>No such item.</p>"
+
+class AFileReadBackThroughThePageIsNotConfirmedOnAnEcho(_SettingsSnapshot):
   """
-  The tempfile technique can confirm a boundary through the page instead of a delay. A page that
-  only echoes the value answered that oracle by the text of the question it repeated, and an
-  echo-only sink was reported injectable - the boolean technique already asks again with other
-  digits, which tells the two apart.
+  The tempfile technique can confirm a boundary through the page instead of a delay. A page whose
+  content follows the text of the question - an echo of it, a digest of the value - answered that
+  oracle by what it was sent rather than by what ran, and was reported injectable: the two answers
+  asked again with other text are what tell the two apart.
   """
   def setUp(self):
+    _SettingsSnapshot.setUp(self)
     from src.core.techniques.tempfile_based import tfb_handler
     from src.core.techniques.boolean_based import bb_injector
     self.tfb, self.bb = tfb_handler, bb_injector
-    self._saved = (tfb_handler._oracle_shapes, tfb_handler._oracle_payloads, bb_injector.page_of, bb_injector.answer,
-                   checks.calibrate_boolean_oracle, checks.boolean_oracle, settings.BOOLEAN_PRINTED_STATE)
+    self._saved = (tfb_handler._oracle_shapes, tfb_handler._oracle_payloads, bb_injector.page_of, bb_injector.answer)
     class _Payloads(object):
       def oracle_decision(self, separator, tag, length, output_file, holds=True):
         return (tag, holds)
     tfb_handler._oracle_shapes = lambda: (True,)
     tfb_handler._oracle_payloads = lambda: _Payloads()
-    bb_injector.page_of = lambda payload, prefix, suffix, *args: ("T" if payload[1] else "F", 200, "p", prefix, suffix, payload)
-    checks.calibrate_boolean_oracle = lambda *args: True
-    checks.boolean_oracle = lambda page, code=None: page == "T"
+    settings.DYNAMIC_MARKINGS, settings.REFLECTED_VALUE_MARKER = [], None
 
   def tearDown(self):
-    (self.tfb._oracle_shapes, self.tfb._oracle_payloads, self.bb.page_of, self.bb.answer,
-     checks.calibrate_boolean_oracle, checks.boolean_oracle, settings.BOOLEAN_PRINTED_STATE) = self._saved
+    (self.tfb._oracle_shapes, self.tfb._oracle_payloads, self.bb.page_of, self.bb.answer) = self._saved
+    _SettingsSnapshot.tearDown(self)
 
-  def _channel(self, echoes):
-    # An echo answers by the text it is sent: right for the tag it was taught on, the other way for any other.
-    self.bb.answer = lambda payload, prefix, suffix, *args: ((payload[1] if (payload[0] == "TAGX" or not echoes) else not payload[1]), "p")
-    return self.tfb._calibrate_file_oracle(";", "", "", " ", "GET", "http://t/", "p", "/tmp/f", "TAGX")[0]
+  def _channel(self, render):
+    page = lambda payload: _page(render(payload[0], payload[1]))
+    self.bb.page_of = lambda payload, prefix, suffix, *args: (page(payload), 200, "p", prefix, suffix, payload)
+    self.bb.answer = lambda payload, *args: (checks.boolean_oracle(page(payload), 200), "p")
+    return self.tfb._calibrate_file_oracle(";", "", "", " ", "GET", "http://t/", "p", "/tmp/f", "TAGXYZ")[0]
+
+  def _calibrated(self, render, times=40):
+    # Read side by side, two digests are a coin flip; asked as often as a sweep asks, one agrees.
+    return [_ for _ in range(times) if self._channel(render) is not None]
 
   def test_an_echo_is_not_a_channel(self):
-    self.assertIsNone(self._channel(echoes=True))
+    self.assertEqual([], self._calibrated(lambda tag, holds: "<p>You asked whether " + tag + " is " + str(len(tag) + (0 if holds else 1)) + " long</p>"))
+
+  def test_a_digest_of_the_question_is_not_a_channel(self):
+    self.assertEqual([], self._calibrated(_digest))
 
   def test_a_page_that_runs_the_command_still_is(self):
-    self.assertIsNotNone(self._channel(echoes=False))
+    self.assertEqual(40, len(self._calibrated(_exit_answer)))
+
+  def test_a_page_that_runs_the_command_beside_a_digest_still_is(self):
+    self.assertEqual(40, len(self._calibrated(lambda tag, holds: _exit_answer(tag, holds) + _digest(tag, holds))))
+    # And only the answer is read from then on, not the digest beside it.
+    self.assertFalse([_ for _ in settings.BOOLEAN_TRUE_MARKERS + settings.BOOLEAN_FALSE_MARKERS if "h=" in _])
+
+class AnAnswerIsOnlyWhatSurvivesRewording(_SettingsSnapshot):
+  """
+  What the two calibrated answers still say when asked again with other text: a region that follows
+  the question's own text is not an answer, and a page made only of those has none to read.
+  """
+  OPTIONS = ("string", "not_string", "regexp", "code", "titles", "text_only")
+
+  def setUp(self):
+    _SettingsSnapshot.setUp(self)
+    for name in self.OPTIONS:
+      setattr(menu.options, name, None)
+    settings.DYNAMIC_MARKINGS, settings.REFLECTED_VALUE_MARKER = [], None
+
+  def _survives(self, render):
+    self.assertTrue(checks.calibrate_boolean_oracle(_page(render("ABCDEF", True)), _page(render("ABCDEF", False))))
+    return checks.answers_survive_rewording(_page(render("GHIJKLM", True)), _page(render("GHIJKLM", False)))
+
+  def test_the_same_two_pages_again_keep_the_oracle_as_it_was(self):
+    self.assertTrue(checks.calibrate_boolean_oracle(_page(_exit_answer("A", True)), _page(_exit_answer("A", False))))
+    markers = (list(settings.BOOLEAN_TRUE_MARKERS), list(settings.BOOLEAN_FALSE_MARKERS))
+    self.assertTrue(checks.answers_survive_rewording(_page(_exit_answer("B", True)), _page(_exit_answer("B", False))))
+    self.assertEqual(markers, (settings.BOOLEAN_TRUE_MARKERS, settings.BOOLEAN_FALSE_MARKERS))
+
+  def test_a_digest_of_the_question_does_not(self):
+    self.assertFalse(self._survives(_digest))
+
+  def test_a_token_that_moves_on_its_own_does_not(self):
+    import random
+    self.assertFalse(self._survives(lambda tag, holds: "<p>token=" + str(random.randint(10 ** 8, 10 ** 9)) + "</p>"))
+
+  def test_an_answer_beside_a_digest_does_and_only_the_answer_is_kept(self):
+    self.assertTrue(self._survives(lambda tag, holds: _exit_answer(tag, holds) + _digest(tag, holds)))
+    self.assertTrue(settings.BOOLEAN_TRUE_MARKERS)
+    self.assertFalse([_ for _ in settings.BOOLEAN_TRUE_MARKERS + settings.BOOLEAN_FALSE_MARKERS if "h=" in _])
+    self.assertIs(True, checks.boolean_oracle(_page(_exit_answer("NOPQRST", True) + _digest("NOPQRST", True))))
+    self.assertIs(False, checks.boolean_oracle(_page(_exit_answer("NOPQRST", False) + _digest("NOPQRST", False))))
+
+  def test_an_answer_on_its_own_line_right_above_a_bare_digest_does(self):
+    import hashlib
+    # What ran, then the digest of the value on the next line with nothing between: only the answer's own line is read.
+    page = lambda tag, holds: "<html><body>static\n" + ("ok\nItem exists.\n" if holds else "ok\n") + "h=" + hashlib.sha512((tag + str(holds)).encode()).hexdigest() + "\n</body></html>"
+    self.assertTrue(checks.calibrate_boolean_oracle(page("ABCDEF", True), page("ABCDEF", False)))
+    self.assertTrue(checks.answers_survive_rewording(page("GHIJKLM", True), page("GHIJKLM", False)))
+    self.assertEqual((["\nItem exists.\n"], []), (settings.BOOLEAN_TRUE_MARKERS, settings.BOOLEAN_FALSE_MARKERS))
+    # Read by that line on every later question, not by a likeness the digest moves.
+    for tag in ("NOPQRST", "UVWXYZA", "BCDEFGH", "IJKLMNO", "PQRSTUV", "WXYZABC", "DEFGHIJ", "KLMNOPQ", "RSTUVWX", "YZABCDE"):
+      self.assertEqual((True, False), (checks.boolean_oracle(page(tag, True)), checks.boolean_oracle(page(tag, False))))
+
+  def test_a_bare_digest_on_a_line_of_its_own_does_not(self):
+    import hashlib
+    self.assertFalse(self._survives(lambda tag, holds: "\nh=" + hashlib.md5((tag + str(holds)).encode()).hexdigest() + "\n"))
+
+  def test_an_oracle_the_user_named_is_read_as_named(self):
+    self.assertTrue(checks.calibrate_boolean_oracle(_page(_digest("A", True)), _page(_digest("A", False))))
+    menu.options.string = "Item"
+    self.assertTrue(checks.answers_survive_rewording(_page(_digest("B", True)), _page(_digest("B", False))))
+
+class ABooleanFindingIsNotConfirmedOnADigestOfTheQuestion(_SettingsSnapshot):
+  """
+  The boolean technique reads its fresh pair the same way, and a page printing a digest of the value
+  was confirmed on it about one sweep in six.
+  """
+  OPTIONS = ("eval_sink", "titles", "text_only")
+
+  class _Confirmed(Exception):
+    pass
+
+  def setUp(self):
+    _SettingsSnapshot.setUp(self)
+    import unittest.mock as mock
+    from src.core.controller import handler
+    from src.core.techniques.boolean_based import bb_injector
+    menu.options.eval_sink = menu.options.titles = menu.options.text_only = None
+    settings.LOAD_SESSION, settings.REPLACE_VALUE, settings.REFLECTED_VALUE_MARKER = False, False, None
+    class _Payloads(object):
+      def decision(self, separator, tag, length, holds=True):
+        return (tag, holds, settings.BOOLEAN_PRINTED_STATE)
+    def confirmed(*args):
+      raise self._Confirmed()
+    self.render = None
+    page = lambda payload: _page(self.render(payload[0], payload[1], payload[2]))
+    self._patches = [
+      mock.patch.object(checks, "boolean_based_payloads", lambda: _Payloads()),
+      mock.patch.object(checks, "boolean_oracle_given", lambda: False),
+      mock.patch.object(checks, "comparison_baseline", lambda *args: _page("<pre></pre>")),
+      mock.patch.object(checks, "sink_boundaries", lambda: ([""], [""], [";"])),
+      mock.patch.object(checks, "chainable_separators", lambda separators: separators),
+      mock.patch.object(checks, "prime_whitespace_tampers", lambda: None),
+      mock.patch.object(checks, "injection_process", lambda *args, **kwargs: None),
+      mock.patch.object(checks, "unexploitable_point", lambda *args, **kwargs: None),
+      mock.patch.object(checks, "confirm_boundary", confirmed),
+      mock.patch.object(settings, "print_data_to_stdout", lambda text: None),
+      mock.patch.object(handler, "_announce_technique", lambda *args: None),
+      mock.patch.object(handler, "_boundary_combinations", lambda *args, **kwargs: iter([(" ", "", "", ";")])),
+      mock.patch.object(bb_injector, "page_of", lambda payload, prefix, suffix, *args: (page(payload), 200, "p", prefix, suffix, payload)),
+      mock.patch.object(bb_injector, "answer", lambda payload, *args: (checks.boolean_oracle(page(payload), 200), "p")),
+    ]
+    for patch in self._patches:
+      patch.start()
+    self.handler = handler
+
+  def tearDown(self):
+    for patch in self._patches:
+      patch.stop()
+    _SettingsSnapshot.tearDown(self)
+
+  def _confirmed(self, render, times=40):
+    self.render = render
+    found = 0
+    for _ in range(times):
+      settings.DYNAMIC_MARKINGS, settings.DYNAMIC_MARKINGS_RESAMPLED = [], False
+      try:
+        self.handler.do_boolean_based_process("http://t/?p=1", 1, "f", "GET", "blind", "boolean-based")
+      except self._Confirmed:
+        found += 1
+    return found
+
+  # A sink that prints what ran: the marker on a true answer, nothing on a false one.
+  def _printed(self, tag, holds, printed):
+    return "<pre>" + ("MARKERTEXT" if holds and printed else "") + "</pre>"
+
+  def test_a_digest_of_the_question_is_not_confirmed(self):
+    self.assertEqual(0, self._confirmed(lambda tag, holds, printed: "<pre></pre>" + _digest(tag, holds)))
+
+  def test_a_sink_that_prints_what_ran_still_is(self):
+    self.assertEqual(40, self._confirmed(self._printed))
+
+  def test_a_sink_that_prints_what_ran_beside_a_digest_still_is(self):
+    self.assertEqual(40, self._confirmed(lambda tag, holds, printed: self._printed(tag, holds, printed) + _digest(tag, holds)))
+
+# A tempfile finding whose created file is read back through a calibrated page oracle.
+class _AFileReadThroughThePage(_SettingsSnapshot):
+  OPTIONS = ("string", "not_string", "regexp", "code")
+
+  def setUp(self):
+    _SettingsSnapshot.setUp(self)
+    from src.core.techniques.tempfile_based import tfb_handler
+    from src.core.techniques.boolean_based import bb_handler
+    self.tfb = tfb_handler
+    self._caches = (dict(tfb_handler._ORACLE_CHANNEL_CACHE), dict(tfb_handler._ORACLE_FILES), tfb_handler._oracle_payloads)
+    menu.options.string = menu.options.not_string = menu.options.regexp = menu.options.code = None
+    settings.CHECKING_PARAMETER, settings.LOAD_SESSION = "GET parameter 'addr'", False
+    settings.CONFIRMED_BOUNDARY = {settings.CHECKING_PARAMETER: ("", "", ";", " ")}
+    self.boolean_row = (settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, "type", "addr", "", "GET", 1, None)
+    self.file_row = (settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED, "type", "addr", "", "GET", 2, None)
+    self.channel = bb_handler.Channel(";", "", "", " ", "GET", "http://t/", "addr")
+    class _Payloads(object):
+      def oracle_decision(self, separator, tag, length, output_file, holds=True):
+        return ("file", output_file, tag, holds)
+    tfb_handler._oracle_payloads = lambda: _Payloads()
+
+  def tearDown(self):
+    self.tfb._ORACLE_CHANNEL_CACHE.clear()
+    self.tfb._ORACLE_CHANNEL_CACHE.update(self._caches[0])
+    self.tfb._ORACLE_FILES.clear()
+    self.tfb._ORACLE_FILES.update(self._caches[1])
+    self.tfb._oracle_payloads = self._caches[2]
+    _SettingsSnapshot.tearDown(self)
+
+  def _read_through_the_page(self):
+    self.tfb._ORACLE_CHANNEL_CACHE[("http://t/", "addr", ";")] = self.channel
+    self.tfb._ORACLE_FILES[("http://t/", "addr", ";")] = "/tmp/OUTPUT.txt"
+
+class AFileReadBackThroughThePageIsAskedAgainLikeABooleanFinding(_AFileReadThroughThePage):
+  """
+  A tempfile finding confirmed through the page oracle is a page oracle's answer, not the tag coming
+  back - yet it was treated as proving itself, and its presence spared the boolean finding of the
+  same pass the re-ask that takes a coin-flip answer back.
+  """
+  def _checked(self, rows, answers):
+    from src.core.techniques.boolean_based import bb_injector
+    from src.core.controller import injector
+    from src.utils import session_handler
+    asked = []
+    settings.CONFIRMED_INJECTION_POINTS = list(rows)
+    real = (bb_injector.answer, checks.restore_oracle, session_handler.discard_injection_points, settings.print_data_to_stdout, injector.false_positive_check)
+    def answer(payload, *args):
+      asked.append(payload)
+      return answers(payload, len(asked)), "addr"
+    bb_injector.answer, checks.restore_oracle = answer, lambda key: None
+    session_handler.discard_injection_points = lambda *args: None
+    settings.print_data_to_stdout = lambda text: None
+    injector.false_positive_check = lambda *args, **kwargs: asked.append("delay") or (None, None)
+    try:
+      checks.final_false_positive_check("http://t/", "GET", "addr", 1, 0)
+    finally:
+      bb_injector.answer, checks.restore_oracle, session_handler.discard_injection_points, settings.print_data_to_stdout, injector.false_positive_check = real
+    return asked, len(settings.CONFIRMED_INJECTION_POINTS)
+
+  def test_it_no_longer_spares_a_boolean_finding_beside_it(self):
+    self._read_through_the_page()
+    asked, kept = self._checked((self.boolean_row, self.file_row), lambda payload, n: False)
+    self.assertEqual(0, kept)
+    # The boolean finding asked first, then the file read back through its own channel - never a delay.
+    self.assertTrue(asked and not isinstance(asked[0], tuple))
+    self.assertTrue([_ for _ in asked if isinstance(_, tuple) and _[0] == "file"])
+    self.assertNotIn("delay", asked)
+
+  def test_it_stands_where_every_fresh_pair_comes_back_as_asked(self):
+    self._read_through_the_page()
+    asked, kept = self._checked((self.file_row,), lambda payload, n: payload[3])
+    self.assertEqual((2 * settings.BOOLEAN_RECHECK_PAIRS, 1), (len(asked), kept))
+    # Asked about the file it was calibrated on, with a tag of its own each pair.
+    self.assertEqual(set(["/tmp/OUTPUT.txt"]), set(_[1] for _ in asked))
+    self.assertEqual(settings.BOOLEAN_RECHECK_PAIRS, len(set(_[2] for _ in asked)))
+
+  def test_it_is_taken_back_where_one_comes_back_the_other_way(self):
+    self._read_through_the_page()
+    self.assertEqual(0, self._checked((self.file_row,), lambda payload, n: payload[3] != (n == 3))[1])
+
+  def test_a_file_confirmed_by_a_delay_still_stands_for_the_parameter(self):
+    asked, kept = self._checked((self.boolean_row, self.file_row), lambda payload, n: False)
+    self.assertEqual(([], 2), (asked, kept))
+
+class TheFileOracleIsAskedAgainThroughItsOwnChannel(_AFileReadThroughThePage):
+  """
+  The re-ask of a file read back through the page, on its own.
+  """
+  def _reasked(self, answers):
+    from src.core.techniques.boolean_based import bb_injector
+    asked = []
+    real = (bb_injector.answer, checks.restore_oracle)
+    def answer(payload, *args):
+      asked.append((payload, args))
+      return answers(payload, len(asked)), "addr"
+    bb_injector.answer, checks.restore_oracle = answer, lambda key: None
+    try:
+      return self.tfb.oracle_reasked("http://t/", "addr", ";", 2), asked
+    finally:
+      bb_injector.answer, checks.restore_oracle = real
+
+  def test_every_pair_as_asked_holds(self):
+    self._read_through_the_page()
+    held, asked = self._reasked(lambda payload, n: payload[3])
+    self.assertEqual((True, 4), (held, len(asked)))
+    # Sent through the channel the oracle was calibrated on.
+    self.assertEqual(set([("", "", " ", "GET", "http://t/", "addr")]), set(_[1] for _ in asked))
+
+  def test_the_first_answer_the_other_way_ends_it(self):
+    self._read_through_the_page()
+    held, asked = self._reasked(lambda payload, n: payload[3] != (n == 2))
+    self.assertEqual((False, 2), (held, len(asked)))
+
+  def test_no_channel_takes_nothing_back(self):
+    self.assertEqual((True, []), self._reasked(lambda payload, n: False))
+
+  def test_the_file_a_confirmation_was_calibrated_on_is_the_one_asked_about(self):
+    real = (self.tfb._oracle_eligible, self.tfb._calibrate_file_oracle, self.tfb._announce_channel, checks.remember_oracle)
+    self.tfb._oracle_eligible = lambda separator: True
+    self.tfb._calibrate_file_oracle = lambda *args: (self.channel, "addr", "payload")
+    self.tfb._announce_channel, checks.remember_oracle = lambda channel: None, lambda key: None
+    try:
+      self.tfb.try_oracle_confirm(";", "", "", " ", "GET", "http://t/", "addr", "/tmp/CALIBRATED.txt", "TAG")
+    finally:
+      self.tfb._oracle_eligible, self.tfb._calibrate_file_oracle, self.tfb._announce_channel, checks.remember_oracle = real
+    held, asked = self._reasked(lambda payload, n: payload[3])
+    self.assertEqual((True, 4), (held, len(asked)))
+    self.assertEqual(set(["/tmp/CALIBRATED.txt"]), set(_[0][1] for _ in asked))
 
 class OnlyAWholeRegexValueIsOfferedBoundaries(unittest.TestCase):
   """
@@ -3360,3 +3641,95 @@ class AStoppedPoolCancelsWhatIsStillQueued(unittest.TestCase):
   def test_no_keyword_newer_than_the_oldest_python_supported_reaches_the_pool(self):
     import inspect
     self.assertNotIn("cancel_futures=", inspect.getsource(self.injector))
+
+class TheOtherParametersAreTestedWhenTheUserSaysSo(unittest.TestCase):
+  """
+  A marked place is listed with the names '-p' gave while its own pass runs. Answering that the other
+  parameters are to be processed too has to leave that list as '-p' wrote it, or the pass for them
+  tests only the marked place - which it has already done - and a vulnerable parameter next to it
+  never receives a request. Answered no, nothing else is tested; given '-p', only what it names is.
+  """
+  def setUp(self):
+    from src.core.controller import controller
+    from src.core.requests import parameters
+    from src.utils import common
+    self.controller, self.parameters, self.common = controller, parameters, common
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = dict((name, getattr(menu.options, name)) for name in ("data", "ignore_session", "test_parameter", "skip_parameter", "batch", "skip_empty", "shellshock", "method", "cookie", "agent"))
+    self._calls = (controller.injection_process, controller.check_for_stored_sessions, common.read_input)
+    controller.injection_process = lambda url, name, *args, **kwargs: self.tested.append(name)
+    controller.check_for_stored_sessions = lambda url, name, method, place=None: (url, name)
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    self.controller.injection_process, self.controller.check_for_stored_sessions, self.common.read_input = self._calls
+
+  def _reset(self, answer, test_parameter):
+    menu.options.ignore_session = menu.options.batch = True
+    menu.options.skip_parameter = menu.options.method = menu.options.data = menu.options.cookie = menu.options.agent = None
+    menu.options.skip_empty = menu.options.shellshock = False
+    menu.options.test_parameter = test_parameter
+    for name in ("IS_JSON", "IS_XML", "IS_MULTIPART", "IS_GRAPHQL", "COOKIE_INJECTION", "USER_DEFINED_POST_DATA", "HTTP_METHOD", "SKIP_NON_CUSTOM_PARAMS"):
+      setattr(settings, name, None)
+    settings.IGNORE_USER_DEFINED_POST_DATA = False
+    settings.TESTED_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST = [], []
+    settings.TESTABLE_PARAMETERS_LIST = checks.parse_parameter_list(test_parameter) if test_parameter else []
+    settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST, settings.METHODS_WITH_NON_LISTED_PARAMS = [], []
+    settings.VALUE_INJECTION_POINTS, settings.PATH_INJECTION_POINTS = {}, {}
+    self.common.read_input = lambda message, **kwargs: answer
+    self.tested = []
+
+  def _get_pass(self, url):
+    found = self.parameters.do_GET_check(url, settings.HTTPMETHOD.GET)
+    if found:
+      self.controller.do_injection(found, settings.HTTPMETHOD.GET, url, settings.HTTPMETHOD.GET, "f", 1)
+
+  def _post_pass(self, url, body):
+    settings.USER_DEFINED_POST_DATA = menu.options.data = body
+    self.controller.post_request(url, settings.HTTPMETHOD.POST, "f", 1)
+
+  # The marked place's own pass, the question, and the pass for the other parameters, as a run makes them.
+  def _run(self, mark, sweep, answer, test_parameter=None):
+    import io, contextlib
+    self._reset(answer, test_parameter)
+    with contextlib.redirect_stdout(io.StringIO()):
+      settings.CUSTOM_INJECTION_MARKER = True
+      mark()
+      checks.process_non_custom()
+      if not settings.SKIP_NON_CUSTOM_PARAMS:
+        settings.CUSTOM_INJECTION_MARKER = False
+        sweep()
+    return self.tested
+
+  def _assert_answers(self, mark, sweep, marked):
+    self.assertEqual(marked + ["id", "z"], self._run(mark, sweep, "Y"))
+    self.assertEqual(marked, self._run(mark, sweep, "N"))
+    self.assertEqual(marked + ["z"], self._run(mark, sweep, "Y", test_parameter="z"))
+
+  def test_a_url_marker_leaves_the_other_url_parameters_to_be_tested(self):
+    url = "http://t/a.php?q=1*&id=1&z=1"
+    self._assert_answers(lambda: self._get_pass(url), lambda: self._get_pass(url), ["q"])
+
+  def test_a_body_marker_leaves_the_other_body_parameters_to_be_tested(self):
+    url = "http://t/a.php"
+    self._assert_answers(lambda: self._post_pass(url, "q=1*&id=1&z=1"), lambda: self._post_pass(url, "q=1*&id=1&z=1"), ["q"])
+
+  def test_a_body_marker_leaves_the_url_parameters_to_be_tested(self):
+    url = "http://t/a.php?id=1&z=1"
+    self._assert_answers(lambda: self.parameters.vuln_POST_param("q=1" + settings.INJECT_TAG, url), lambda: self._get_pass(url), [])
+
+  def test_a_cookie_marker_leaves_the_url_parameters_to_be_tested(self):
+    url = "http://t/a.php?id=1&z=1"
+    self._assert_answers(lambda: self.parameters.specify_cookie_parameter("s=1" + settings.INJECT_TAG), lambda: self._get_pass(url), [])
+
+  def test_a_header_marker_leaves_the_url_parameters_to_be_tested(self):
+    url = "http://t/a.php?id=1&z=1"
+    self._assert_answers(lambda: self.parameters.specify_user_agent_parameter("x" + settings.ASTERISK_MARKER), lambda: self._get_pass(url), [])
+
+  def test_a_header_marker_leaves_the_body_parameters_to_be_tested(self):
+    url = "http://t/a.php"
+    self._assert_answers(lambda: self.parameters.specify_header_injection_parameter("1" + settings.ASTERISK_MARKER, "X-A"), lambda: self._post_pass(url, "id=1&z=1"), [])

@@ -288,12 +288,14 @@ def discard_injection_points(url, http_request_method, points):
       if not table_exists(conn, table):
         return
       clause, url_params = url_match(url)
+      _ensure_place(conn, table)
+      in_place, place_params = place_clause()
       for point in points:
         technique, vuln_parameter = point[0], point[2] or ""
-        conn.execute("DELETE FROM \"" + table + "\" WHERE " + clause + " AND technique = ? AND vuln_parameter = ? AND http_request_method = ?;",
-                     url_params + (str(technique), str(vuln_parameter), str(http_request_method)))
-        left = conn.execute("SELECT 1 FROM \"" + table + "\" WHERE " + clause + " AND vuln_parameter = ? AND http_request_method = ? LIMIT 1;",
-                            url_params + (str(vuln_parameter), str(http_request_method))).fetchone()
+        conn.execute("DELETE FROM \"" + table + "\" WHERE " + clause + " AND technique = ? AND vuln_parameter = ? AND http_request_method = ?" + in_place + ";",
+                     url_params + (str(technique), str(vuln_parameter), str(http_request_method)) + place_params)
+        left = conn.execute("SELECT 1 FROM \"" + table + "\" WHERE " + clause + " AND vuln_parameter = ? AND http_request_method = ?" + in_place + " LIMIT 1;",
+                            url_params + (str(vuln_parameter), str(http_request_method)) + place_params).fetchone()
         if left is None and vuln_parameter not in emptied:
           emptied.append(vuln_parameter)
       conn.commit()
@@ -325,8 +327,10 @@ def clear(url):
       if conn.execute("SELECT name FROM sqlite_master WHERE name = ? AND type = 'table';", (table,)).fetchone() is None:
         return
 
+      # The same name in the address and in the body are two points, which the address up to its query does not tell apart.
+      _ensure_place(conn, table)
       query = ("SELECT MAX(id) FROM \"" + table + "\" GROUP BY " + URL_UP_TO_QUERY +
-               ", technique, vuln_parameter, http_header, http_request_method;")
+               ", technique, vuln_parameter, http_header, http_request_method, place;")
       cursor = conn.execute(query)
 
       # Collect the ids to keep as strings
@@ -361,6 +365,44 @@ def _ensure_columns(conn, table, columns):
       conn.execute("ALTER TABLE \"" + table + "\" ADD COLUMN " + name + " " + declaration + ";")
 
 """
+Where a stored point was found, for a row that does not record it: a cookie or a header names itself
+in it, and a parameter is the address's where the address carries the marker, else the body's.
+"""
+def derived_place(url, http_header):
+  if http_header:
+    if http_header == settings.COOKIE.lower():
+      return settings.COOKIE
+    for place in (settings.USER_AGENT, settings.REFERER, settings.HOST):
+      if http_header.split("#")[0] == place.lower():
+        return place
+    return settings.CUSTOM_HEADER_PLACE
+  return settings.HTTPMETHOD.GET if settings.INJECT_TAG in str(url or "") else settings.HTTPMETHOD.POST
+
+"""
+Add the place to a table of stored points, filled in for the rows written before it was recorded, so
+every lookup can match on it.
+"""
+def _ensure_place(conn, table):
+  _ensure_columns(conn, table, (("place", "VARCHAR DEFAULT ''"),))
+  rows = conn.execute("SELECT rowid, url, http_header FROM \"" + table + "\" WHERE place IS NULL OR place = '';").fetchall()
+  for rowid, url, http_header in rows:
+    conn.execute("UPDATE \"" + table + "\" SET place = ? WHERE rowid = ?;", (derived_place(url, http_header), rowid))
+  if rows:
+    conn.commit()
+
+"""
+The condition that keeps a lookup to the place being tested, where one is known.
+"""
+def place_clause(place=None, unrecorded=False):
+  place = settings.INJECTION_PLACE if place is None else place
+  if not place:
+    return "", ()
+  # A row from before the place was recorded holds nothing to tell it by, so it answers to any place.
+  if unrecorded:
+    return " AND (place = ? OR place = '')", (str(place),)
+  return " AND place = ?", (str(place),)
+
+"""
 Store details of a successful injection point into the session database.
 Includes various metadata such as technique, payload, timing, vulnerability status, HTTP method, headers, and cookies.
 """
@@ -386,20 +428,21 @@ def import_injection_points(url, technique, injection_type, filename, separator,
                    "target_os VARCHAR, file_deleted VARCHAR DEFAULT '', web_root VARCHAR DEFAULT '', tmp_path VARCHAR DEFAULT '', "
                    "second_url VARCHAR DEFAULT '', second_req VARCHAR DEFAULT '', csrf_token VARCHAR DEFAULT '', "
                    "csrf_url VARCHAR DEFAULT '', csrf_method VARCHAR DEFAULT '', csrf_data VARCHAR DEFAULT '', "
-                   "value_encoding VARCHAR DEFAULT '', value_replaced VARCHAR DEFAULT '', tamper_state VARCHAR DEFAULT '');")
+                   "value_encoding VARCHAR DEFAULT '', value_replaced VARCHAR DEFAULT '', tamper_state VARCHAR DEFAULT '', place VARCHAR DEFAULT '');")
 
       # The options a stored payload was made with, for a session file that predates them.
       _ensure_columns(conn, table, (("second_url", "VARCHAR DEFAULT ''"), ("second_req", "VARCHAR DEFAULT ''"), ("csrf_token", "VARCHAR DEFAULT ''"),
                                     ("csrf_url", "VARCHAR DEFAULT ''"), ("csrf_method", "VARCHAR DEFAULT ''"), ("csrf_data", "VARCHAR DEFAULT ''"),
                                     ("value_encoding", "VARCHAR DEFAULT ''"), ("value_replaced", "VARCHAR DEFAULT ''"),
                                     ("tamper_state", "VARCHAR DEFAULT ''")))
+      _ensure_place(conn, table)
 
       # Check if an exact matching record already exists to avoid duplicates
       query_check = ("SELECT 1 FROM \"" + table + "\" WHERE url = ? AND technique = ? AND injection_type = ? AND separator = ? AND "
                      "shell = ? AND vuln_parameter = ? AND prefix = ? AND suffix = ? AND TAG = ? AND interpreter = ? AND payload = ? AND "
                      "http_header = ? AND http_request_method = ? AND url_time_response = ? AND timesec = ? AND exec_time = ? AND "
                      "output_length = ? AND is_vulnerable = ? AND data = ? AND cookie = ? AND tamper = ? AND target_os = ? AND web_root = ? AND tmp_path = ? AND "
-                     "second_url = ? AND second_req = ? AND csrf_token = ? AND csrf_url = ? AND csrf_method = ? AND csrf_data = ? AND value_encoding = ? AND value_replaced = ? AND tamper_state = ? LIMIT 1;")
+                     "second_url = ? AND second_req = ? AND csrf_token = ? AND csrf_url = ? AND csrf_method = ? AND csrf_data = ? AND value_encoding = ? AND value_replaced = ? AND tamper_state = ? AND place = ? LIMIT 1;")
 
       params = (str(url), str(technique), str(injection_type), str(separator), str(shell), str(vuln_parameter or ""),
                 str(prefix), str(suffix), str(TAG), str(interpreter), str(payload), str(settings.HTTP_HEADER),
@@ -409,7 +452,7 @@ def import_injection_points(url, technique, injection_type, filename, separator,
                 str(menu.options.second_url or ""), str(menu.options.second_req or ""), str(settings.CSRF_TOKEN_ORIGINAL or ""),
                 str(menu.options.csrf_url or ""), str(menu.options.csrf_method or ""), str(menu.options.csrf_data or ""),
                 json.dumps(settings.VALUE_ENCODING) if settings.VALUE_ENCODING else "", "1" if settings.REPLACE_VALUE else "",
-                checks.finding_tamper_state())
+                checks.finding_tamper_state(), str(settings.INJECTION_PLACE or derived_place(url, settings.HTTP_HEADER)))
 
       if settings.BASE64_PADDING in params[0]:
         params = (params[0].replace(settings.BASE64_PADDING, _urllib.parse.quote(settings.BASE64_PADDING)),) + params[1:]
@@ -421,8 +464,8 @@ def import_injection_points(url, technique, injection_type, filename, separator,
         conn.execute("INSERT INTO \"" + table + "\" (url, technique, injection_type, separator, "
                      "shell, vuln_parameter, prefix, suffix, TAG, interpreter, payload, http_header, http_request_method, "
                      "url_time_response, timesec, exec_time, output_length, is_vulnerable, data, cookie, tamper, target_os, web_root, tmp_path, "
-                     "second_url, second_req, csrf_token, csrf_url, csrf_method, csrf_data, value_encoding, value_replaced, tamper_state) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
+                     "second_url, second_req, csrf_token, csrf_url, csrf_method, csrf_data, value_encoding, value_replaced, tamper_state, place) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
         conn.commit()
 
     # Any stand-in for the parameter's value is recorded with the finding rather than before it, so
@@ -490,7 +533,7 @@ def has_stored_shellshock(url):
 Retrieve a summary string of all unique injection techniques that have been successfully applied
 and stored in the session for the given URL.
 """
-def applied_techniques(url, http_request_method, check_parameter=None):
+def applied_techniques(url, http_request_method, check_parameter=None, place=None):
   techniques = []
   code_sink_stored = False
   try:
@@ -498,8 +541,11 @@ def applied_techniques(url, http_request_method, check_parameter=None):
       table = table_name(url) + "_ip"
       if table_exists(conn, table):
         clause, url_params = url_match(url)
-        query = "SELECT technique, vuln_parameter, http_header FROM \"" + table + "\" WHERE " + clause + " AND http_request_method = ?;"
-        cursor = conn.execute(query, url_params + (http_request_method,)).fetchall()
+        _ensure_place(conn, table)
+        # Narrowed by the parameter's own place along with its name, as a parameter's findings are.
+        in_place, place_params = place_clause(place) if check_parameter is not None else ("", ())
+        query = "SELECT technique, vuln_parameter, http_header FROM \"" + table + "\" WHERE " + clause + " AND http_request_method = ?" + in_place + ";"
+        cursor = conn.execute(query, url_params + (http_request_method,) + place_params).fetchall()
         for session in cursor:
           # What one parameter was found injectable through says nothing about another one's.
           if check_parameter is not None and check_parameter not in session[1:3]:
@@ -590,7 +636,7 @@ def has_any_stored_technique(url, http_request_method):
 """
 Find a stored injection point matching the URL, parameter, and HTTP method, then restore its settings.
 """
-def check_stored_injection_points(url, check_parameter, http_request_method):
+def check_stored_injection_points(url, check_parameter, http_request_method, place=None):
   try:
     found = False
     vuln_parameter = check_parameter
@@ -609,10 +655,12 @@ def check_stored_injection_points(url, check_parameter, http_request_method):
 
       cursor = conn.cursor()
 
-      # Fetch stored sessions for matching URL
+      # Fetch stored sessions for matching URL, in the place being tested: one of the same name elsewhere is another point.
+      _ensure_place(conn, table)
+      in_place, place_params = place_clause(place)
       base_url = split_url(url)
-      query = "SELECT * FROM \"" + table + "\" WHERE (url = ? OR url LIKE ? ESCAPE '\\');"
-      cursor.execute(query, (base_url, escape_like(base_url) + "?%"))
+      query = "SELECT * FROM \"" + table + "\" WHERE (url = ? OR url LIKE ? ESCAPE '\\')" + in_place + ";"
+      cursor.execute(query, (base_url, escape_like(base_url) + "?%") + place_params)
       sessions = cursor.fetchall()
 
       for session in sessions:
@@ -666,7 +714,7 @@ def check_stored_injection_points(url, check_parameter, http_request_method):
 """
 Fetch all stored injection points in one query, keyed by technique.
 """
-def load_stored_techniques(url, check_parameter, http_request_method):
+def load_stored_techniques(url, check_parameter, http_request_method, place=None):
   stored = {}
   try:
     with _session_connection() as conn:
@@ -675,9 +723,11 @@ def load_stored_techniques(url, check_parameter, http_request_method):
         return stored
 
       cursor = conn.cursor()
+      _ensure_place(conn, table)
+      in_place, place_params = place_clause(place)
       base_url = split_url(url)
-      query = "SELECT * FROM \"" + table + "\" WHERE (url = ? OR url LIKE ? ESCAPE '\\') AND http_request_method = ?;"
-      cursor.execute(query, (base_url, escape_like(base_url) + "?%", http_request_method))
+      query = "SELECT * FROM \"" + table + "\" WHERE (url = ? OR url LIKE ? ESCAPE '\\') AND http_request_method = ?" + in_place + ";"
+      cursor.execute(query, (base_url, escape_like(base_url) + "?%", http_request_method) + place_params)
 
       for session in cursor.fetchall():
         row = session[1:]
@@ -916,9 +966,11 @@ def check_file_deleted(url, technique, vuln_parameter, http_request_method):
         return False
       cursor = conn.cursor()
       clause, url_params = url_match(url)
+      _ensure_place(conn, table)
+      in_place, place_params = place_clause()
       query = ("SELECT file_deleted FROM \"" + table + "\" WHERE " + clause + " AND technique = ? AND "
-               "(vuln_parameter = ? OR http_header = ?) AND http_request_method = ? LIMIT 1;")
-      cursor.execute(query, url_params + (technique, vuln_parameter, vuln_parameter, http_request_method))
+               "(vuln_parameter = ? OR http_header = ?) AND http_request_method = ?" + in_place + " LIMIT 1;")
+      cursor.execute(query, url_params + (technique, vuln_parameter, vuln_parameter, http_request_method) + place_params)
       row = cursor.fetchone()
       return bool(row and row[0])
   except Exception:
@@ -934,9 +986,11 @@ def mark_file_deleted(url, technique, vuln_parameter, http_request_method):
       if not table_exists(conn, table):
         return
       clause, url_params = url_match(url)
+      _ensure_place(conn, table)
+      in_place, place_params = place_clause()
       conn.execute("UPDATE \"" + table + "\" SET file_deleted = '1' WHERE " + clause + " AND technique = ? AND "
-                   "(vuln_parameter = ? OR http_header = ?) AND http_request_method = ?;",
-                   url_params + (technique, vuln_parameter, vuln_parameter, http_request_method))
+                   "(vuln_parameter = ? OR http_header = ?) AND http_request_method = ?" + in_place + ";",
+                   url_params + (technique, vuln_parameter, vuln_parameter, http_request_method) + place_params)
       conn.commit()
   except Exception:
     pass
@@ -951,21 +1005,22 @@ def store_cmd(url, cmd, shell, vuln_parameter):
       with _session_connection() as conn:
         table = table_name(url) + "_ir"
         conn.execute("CREATE TABLE IF NOT EXISTS \"" + table + "\" "
-                     "(cmd VARCHAR, output VARCHAR, vuln_parameter VARCHAR, url VARCHAR DEFAULT '');")
+                     "(cmd VARCHAR, output VARCHAR, vuln_parameter VARCHAR, url VARCHAR DEFAULT '', place VARCHAR DEFAULT '');")
         # The address the output came back from, which the table was keyed without - named for the
         # host alone, one page's answers were handed back as another's.
-        _ensure_columns(conn, table, (("url", "VARCHAR DEFAULT ''"),))
+        _ensure_columns(conn, table, (("url", "VARCHAR DEFAULT ''"), ("place", "VARCHAR DEFAULT ''")))
+        in_place, place_params = place_clause(unrecorded=True)
         encoded_cmd = base64.b64encode(cmd.encode(settings.DEFAULT_CODEC)).decode()
         # One row per command and place, the way the tables holding a single fact about the target
         # already keep one. Inserted without this, a command asked again on a later run left its
         # answer beside the one before it rather than in its place: the read takes the last row, so
         # the answer was right and the table grew by a row for every repeat all the same.
-        conn.execute("DELETE FROM \"" + table + "\" WHERE cmd = ? AND vuln_parameter = ? AND url = ?;",
-                     (encoded_cmd, vuln_parameter, split_url(url)))
-        conn.execute("INSERT INTO \"" + table + "\" (cmd, output, vuln_parameter, url) VALUES (?, ?, ?, ?)",
+        conn.execute("DELETE FROM \"" + table + "\" WHERE cmd = ? AND vuln_parameter = ? AND url = ?" + in_place + ";",
+                     (encoded_cmd, vuln_parameter, split_url(url)) + place_params)
+        conn.execute("INSERT INTO \"" + table + "\" (cmd, output, vuln_parameter, url, place) VALUES (?, ?, ?, ?, ?)",
                      (encoded_cmd,
                       base64.b64encode(shell.encode(settings.DEFAULT_CODEC)).decode(),
-                      vuln_parameter, split_url(url)))
+                      vuln_parameter, split_url(url), str(settings.INJECTION_PLACE or "")))
         conn.commit()
     except (sqlite3.OperationalError, sqlite3.DatabaseError) as err_msg:
       settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
@@ -983,9 +1038,12 @@ def export_stored_cmd(url, cmd, vuln_parameter):
     with _session_connection() as conn:
       table = table_name(url) + "_ir"
       encoded_cmd = base64.b64encode(cmd.encode(settings.DEFAULT_CODEC)).decode()
-      # Matched on the address too: one host's pages are not one another's answers.
-      query = "SELECT output FROM \"" + table + "\" WHERE cmd = ? AND vuln_parameter = ? AND url = ?;"
-      cursor = conn.execute(query, (encoded_cmd, vuln_parameter, split_url(url))).fetchall()
+      # Matched on the address and the place too: one host's pages, or one place's parameter, are not one another's answers.
+      _ensure_columns(conn, table, (("place", "VARCHAR DEFAULT ''"),))
+      in_place, place_params = place_clause(unrecorded=True)
+      # The place's own answer is read last, so it is the one kept over one recorded without a place.
+      query = "SELECT output FROM \"" + table + "\" WHERE cmd = ? AND vuln_parameter = ? AND url = ?" + in_place + " ORDER BY place != '';"
+      cursor = conn.execute(query, (encoded_cmd, vuln_parameter, split_url(url)) + place_params).fetchall()
     for session in cursor:
       output = base64.b64decode(session[0])
     try:
@@ -1157,9 +1215,12 @@ def import_testable_value_status(url, vuln_parameter, http_request_method, place
   try:
     with _session_connection() as conn:
       table = table_name(url) + "_tv"
-      conn.execute("CREATE TABLE IF NOT EXISTS \"" + table + "\" (vuln_parameter VARCHAR, http_request_method VARCHAR, placeholder VARCHAR);")
-      conn.execute("DELETE FROM \"" + table + "\" WHERE vuln_parameter = ? AND http_request_method = ?;", (vuln_parameter, http_request_method))
-      conn.execute("INSERT INTO \"" + table + "\" (vuln_parameter, http_request_method, placeholder) VALUES (?, ?, ?)", (vuln_parameter, http_request_method, placeholder))
+      conn.execute("CREATE TABLE IF NOT EXISTS \"" + table + "\" (vuln_parameter VARCHAR, http_request_method VARCHAR, placeholder VARCHAR, place VARCHAR DEFAULT '');")
+      # Kept per place, as the finding it goes with is.
+      _ensure_columns(conn, table, (("place", "VARCHAR DEFAULT ''"),))
+      in_place, place_params = place_clause(unrecorded=True)
+      conn.execute("DELETE FROM \"" + table + "\" WHERE vuln_parameter = ? AND http_request_method = ?" + in_place + ";", (vuln_parameter, http_request_method) + place_params)
+      conn.execute("INSERT INTO \"" + table + "\" (vuln_parameter, http_request_method, placeholder, place) VALUES (?, ?, ?, ?)", (vuln_parameter, http_request_method, placeholder, str(settings.INJECTION_PLACE or "")))
       conn.commit()
   except (sqlite3.OperationalError, sqlite3.DatabaseError):
     pass
@@ -1174,7 +1235,9 @@ def clear_testable_value_status(url, vuln_parameter, http_request_method):
       table = table_name(url) + "_tv"
       if not table_exists(conn, table):
         return
-      conn.execute("DELETE FROM \"" + table + "\" WHERE vuln_parameter = ? AND http_request_method = ?;", (vuln_parameter, http_request_method))
+      _ensure_columns(conn, table, (("place", "VARCHAR DEFAULT ''"),))
+      in_place, place_params = place_clause(unrecorded=True)
+      conn.execute("DELETE FROM \"" + table + "\" WHERE vuln_parameter = ? AND http_request_method = ?" + in_place + ";", (vuln_parameter, http_request_method) + place_params)
       conn.commit()
   except (sqlite3.OperationalError, sqlite3.DatabaseError):
     pass
@@ -1188,7 +1251,10 @@ def check_stored_testable_value(url, vuln_parameter, http_request_method):
       table = table_name(url) + "_tv"
       if not table_exists(conn, table):
         return None
-      row = conn.execute("SELECT placeholder FROM \"" + table + "\" WHERE vuln_parameter = ? AND http_request_method = ?;", (vuln_parameter, http_request_method)).fetchone()
+      _ensure_columns(conn, table, (("place", "VARCHAR DEFAULT ''"),))
+      in_place, place_params = place_clause(unrecorded=True)
+      # The place's own stand-in first, over one recorded without a place.
+      row = conn.execute("SELECT placeholder FROM \"" + table + "\" WHERE vuln_parameter = ? AND http_request_method = ?" + in_place + " ORDER BY place = '';", (vuln_parameter, http_request_method) + place_params).fetchone()
       return row[0] if row else None
   except (sqlite3.OperationalError, sqlite3.DatabaseError):
     return None

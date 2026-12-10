@@ -189,6 +189,38 @@ class ConsentCarriesAcrossTargets(unittest.TestCase):
     # one - which is what the reset exists for.
     self.assertEqual("", settings.TARGET_ARCH)
 
+class WhatAResumedFindingPutInPlaceIsGivenBackBeforeTheNextTarget(unittest.TestCase):
+  """
+  A resumed finding puts back the options it was made with ('--second-url', '--csrf-url'), undone at
+  the next parameter. The next target was started from a record of them emptied rather than put back,
+  so every target after it read its answers from the first one's second-order or token page.
+  """
+  def setUp(self):
+    from src.core.parse import cmdline as menu
+    self.options = menu.options
+    self._baseline = dict(settings._TARGET_STATE_BASELINE)
+    self._saved = (self.options.second_url, self.options.csrf_url, settings.REPLAYED_STATE_PRIOR)
+    settings._TARGET_STATE_BASELINE.clear()
+    settings.REPLAYED_STATE_PRIOR = {}
+    self.options.second_url, self.options.csrf_url = None, None
+
+  def tearDown(self):
+    settings._TARGET_STATE_BASELINE.clear()
+    settings._TARGET_STATE_BASELINE.update(self._baseline)
+    (self.options.second_url, self.options.csrf_url, settings.REPLAYED_STATE_PRIOR) = self._saved
+
+  def test_the_options_a_replay_replaced_are_the_runs_own_again(self):
+    from src.core.controller import checks
+    # The first call records the baseline, every call after it is the next target starting.
+    settings.reset_target_state()
+    for name, stored in (("second_url", "http://a/show"), ("csrf_url", "http://a/token")):
+      checks.remember_before_replay(self.options, name)
+      setattr(self.options, name, stored)
+    settings.reset_target_state()
+    self.assertIsNone(self.options.second_url)
+    self.assertIsNone(self.options.csrf_url)
+    self.assertEqual({}, settings.REPLAYED_STATE_PRIOR)
+
 if __name__ == "__main__":
   unittest.main()
 

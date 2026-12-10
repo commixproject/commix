@@ -770,3 +770,143 @@ class AStoredTechniqueNarrowsOnlyItsOwnParameter(SessionFixture):
     self.assertEqual("b", session_handler.applied_techniques(self.URL, "GET", "c"))
     self.assertEqual("", session_handler.applied_techniques(self.URL, "GET", "b"))
     self.assertEqual("br", "".join(sorted(session_handler.applied_techniques(self.URL, "GET"))))
+
+class AFindingIsResumedOnlyInThePlaceItWasMadeIn(SessionFixture):
+  """
+  The same name in the address, the body and a cookie is three parameters. Looked up by its name and
+  method alone, a finding made in one place stood in for the others: they were reported as resumed and
+  never tested, and the sweep at the end kept only one of two findings.
+  """
+  ADDRESS = "http://t/a.php?addr=127.0.0.1"
+
+  def setUp(self):
+    SessionFixture.setUp(self)
+    self._saved = (getattr(settings, "INJECTION_PLACE", ""), settings.HTTP_HEADER, menu.options.cookie, settings.LOAD_SESSION)
+
+  def tearDown(self):
+    (settings.INJECTION_PLACE, settings.HTTP_HEADER, menu.options.cookie, settings.LOAD_SESSION) = self._saved
+    SessionFixture.tearDown(self)
+
+  def _store(self, place, technique=settings.INJECTION_TECHNIQUE.RESULTS_BASED):
+    # Written the way each pass writes it: the marker where the parameter is carried.
+    url, menu.options.data, menu.options.cookie, settings.HTTP_HEADER = self.ADDRESS, None, None, ""
+    if place == settings.HTTPMETHOD.GET:
+      url += "INJECT_HERE"
+    elif place == settings.HTTPMETHOD.POST:
+      menu.options.data = "addr=127.0.0.1INJECT_HERE"
+    else:
+      menu.options.cookie, settings.HTTP_HEADER = "addr=127.0.0.1INJECT_HERE", settings.COOKIE.lower()
+    settings.INJECTION_PLACE = place
+    session_handler.import_injection_points(
+      url, technique, settings.INJECTION_TYPE.RESULTS_BASED_CI,
+      "", ";", True, "addr", "", "", "TAG", False, "127.0.0.1;echo TAG;", "POST", 0, 0, 0, 0, "1")
+    menu.options.data, menu.options.cookie, settings.HTTP_HEADER = None, None, ""
+
+  def _resumed(self, place):
+    return list(session_handler.load_stored_techniques(self.ADDRESS, "addr", "POST", place).values())
+
+  def _rows(self):
+    table = session_handler.table_name(self.URL) + "_ip"
+    with sqlite3.connect(settings.SESSION_FILE) as conn:
+      return conn.execute("SELECT COUNT(*) FROM \"" + table + "\";").fetchone()[0]
+
+  def test_a_finding_in_the_address_is_not_resumed_for_the_body_or_a_cookie(self):
+    self._store(settings.HTTPMETHOD.GET)
+    self.assertEqual([], self._resumed(settings.HTTPMETHOD.POST))
+    self.assertEqual([], self._resumed(settings.COOKIE))
+    self.assertEqual(1, len(self._resumed(settings.HTTPMETHOD.GET)))
+
+  def test_a_finding_in_the_body_is_not_resumed_for_the_address(self):
+    self._store(settings.HTTPMETHOD.POST)
+    self.assertEqual([], self._resumed(settings.HTTPMETHOD.GET))
+    self.assertEqual(1, len(self._resumed(settings.HTTPMETHOD.POST)))
+
+  def test_a_cookie_finding_is_not_resumed_for_the_address(self):
+    self._store(settings.COOKIE)
+    self.assertEqual([], self._resumed(settings.HTTPMETHOD.GET))
+    self.assertEqual(1, len(self._resumed(settings.COOKIE)))
+
+  def test_the_parameter_in_another_place_is_left_to_be_tested(self):
+    self._store(settings.COOKIE)
+    url, parameter = session_handler.check_stored_injection_points(self.ADDRESS, "addr", "POST", settings.HTTPMETHOD.GET)
+    self.assertIs(False, settings.LOAD_SESSION)
+    self.assertEqual((self.ADDRESS, "addr"), (url, parameter))
+
+  def test_a_technique_narrows_only_the_place_it_was_found_in(self):
+    self._store(settings.HTTPMETHOD.GET, settings.INJECTION_TECHNIQUE.RESULTS_BASED)
+    self._store(settings.HTTPMETHOD.POST, settings.INJECTION_TECHNIQUE.BOOLEAN_BASED)
+    self.assertEqual("r", session_handler.applied_techniques(self.ADDRESS, "POST", "addr", settings.HTTPMETHOD.GET))
+    self.assertEqual("b", session_handler.applied_techniques(self.ADDRESS, "POST", "addr", settings.HTTPMETHOD.POST))
+
+  def test_the_sweep_keeps_the_finding_of_each_place(self):
+    self._store(settings.HTTPMETHOD.GET)
+    self._store(settings.HTTPMETHOD.POST)
+    session_handler.clear(self.URL)
+    self.assertEqual(2, self._rows())
+
+  def test_a_discarded_finding_takes_back_only_its_own_place(self):
+    self._store(settings.HTTPMETHOD.GET)
+    self._store(settings.HTTPMETHOD.POST)
+    settings.INJECTION_PLACE = settings.HTTPMETHOD.GET
+    point = (settings.INJECTION_TECHNIQUE.RESULTS_BASED, "type", "addr", "payload", "POST", 1, "title")
+    session_handler.discard_injection_points(self.ADDRESS, "POST", [point])
+    self.assertEqual(1, self._rows())
+    self.assertEqual(1, len(self._resumed(settings.HTTPMETHOD.POST)))
+
+  def test_a_removed_output_file_is_marked_for_its_own_place_only(self):
+    self._store(settings.HTTPMETHOD.GET, settings.INJECTION_TECHNIQUE.FILE_BASED)
+    self._store(settings.HTTPMETHOD.POST, settings.INJECTION_TECHNIQUE.FILE_BASED)
+    settings.INJECTION_PLACE = settings.HTTPMETHOD.GET
+    session_handler.mark_file_deleted(self.ADDRESS, settings.INJECTION_TECHNIQUE.FILE_BASED, "addr", "POST")
+    self.assertTrue(session_handler.check_file_deleted(self.ADDRESS, settings.INJECTION_TECHNIQUE.FILE_BASED, "addr", "POST"))
+    settings.INJECTION_PLACE = settings.HTTPMETHOD.POST
+    self.assertFalse(session_handler.check_file_deleted(self.ADDRESS, settings.INJECTION_TECHNIQUE.FILE_BASED, "addr", "POST"))
+
+  def test_a_stand_in_is_kept_for_its_own_place(self):
+    settings.INJECTION_PLACE = settings.HTTPMETHOD.GET
+    session_handler.import_testable_value_status(self.URL, "addr", "POST", "ABC")
+    settings.INJECTION_PLACE = settings.HTTPMETHOD.POST
+    self.assertIsNone(session_handler.check_stored_testable_value(self.URL, "addr", "POST"))
+    settings.INJECTION_PLACE = settings.HTTPMETHOD.GET
+    self.assertEqual("ABC", session_handler.check_stored_testable_value(self.URL, "addr", "POST"))
+
+  def test_a_command_answer_is_kept_for_its_own_place(self):
+    settings.INJECTION_PLACE = settings.HTTPMETHOD.GET
+    session_handler.store_cmd(self.URL, "id", "uid=33(www-data)", "addr")
+    settings.INJECTION_PLACE = settings.HTTPMETHOD.POST
+    self.assertIsNone(session_handler.export_stored_cmd(self.URL, "id", "addr"))
+    settings.INJECTION_PLACE = settings.HTTPMETHOD.GET
+    self.assertEqual("uid=33(www-data)", session_handler.export_stored_cmd(self.URL, "id", "addr"))
+
+class AFindingStoredBeforeItsPlaceWasRecordedResumesItsOwnPlace(SessionFixture):
+  """
+  A session file written before the place was recorded is read by where each row carries the marker:
+  a cookie or a header names itself, a parameter is the address's when the address holds the marker.
+  """
+  OLD_COLUMNS = ("(id INTEGER PRIMARY KEY, url VARCHAR, technique VARCHAR, injection_type VARCHAR, separator VARCHAR, "
+                 "shell VARCHAR, vuln_parameter VARCHAR, prefix VARCHAR, suffix VARCHAR, TAG VARCHAR, interpreter VARCHAR, "
+                 "payload VARCHAR, http_header VARCHAR, http_request_method VARCHAR, url_time_response INTEGER, "
+                 "timesec INTEGER, exec_time INTEGER, output_length INTEGER, is_vulnerable VARCHAR, data VARCHAR, cookie VARCHAR)")
+
+  def setUp(self):
+    SessionFixture.setUp(self)
+    table = session_handler.table_name(self.URL) + "_ip"
+    with sqlite3.connect(settings.SESSION_FILE) as conn:
+      conn.execute("CREATE TABLE \"" + table + "\" " + self.OLD_COLUMNS + ";")
+      for url, http_header, data, cookie in (("http://t/a.php?addr=127.0.0.1INJECT_HERE", "", "", ""),
+                                             ("http://t/a.php", "", "addr=1INJECT_HERE", ""),
+                                             ("http://t/a.php", "cookie", "", "addr=2INJECT_HERE")):
+        conn.execute("INSERT INTO \"" + table + "\" (url, technique, injection_type, vuln_parameter, payload, http_header, "
+                     "http_request_method, data, cookie) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                     (url, settings.INJECTION_TECHNIQUE.RESULTS_BASED, settings.INJECTION_TYPE.RESULTS_BASED_CI, "addr",
+                      "payload", http_header, "POST", data, cookie))
+      conn.commit()
+
+  def _resumed(self, place):
+    return [(row[0], row[18], row[19]) for row in session_handler.load_stored_techniques(self.URL, "addr", "POST", place).values()]
+
+  def test_each_place_resumes_its_own_row(self):
+    self.assertEqual([("http://t/a.php?addr=127.0.0.1INJECT_HERE", "", "")], self._resumed(settings.HTTPMETHOD.GET))
+    self.assertEqual([("http://t/a.php", "addr=1INJECT_HERE", "")], self._resumed(settings.HTTPMETHOD.POST))
+    self.assertEqual([("http://t/a.php", "", "addr=2INJECT_HERE")], self._resumed(settings.COOKIE))
+    self.assertEqual([], self._resumed(settings.USER_AGENT))

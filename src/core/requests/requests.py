@@ -248,9 +248,9 @@ Best-effort: a target that will not answer this leaves the caller with what it a
 def page_without_payload(url, http_request_method):
   try:
     if menu.options.data:
-      request = _urllib.request.Request(url, menu.options.data.replace(settings.TESTABLE_VALUE + settings.INJECT_TAG, settings.TESTABLE_VALUE).encode(settings.DEFAULT_CODEC), method=http_request_method)
+      request = _urllib.request.Request(checks.remove_tags(url), checks.remove_tags(menu.options.data).encode(settings.DEFAULT_CODEC), method=http_request_method)
     else:
-      request = _urllib.request.Request(url.replace(settings.TESTABLE_VALUE + settings.INJECT_TAG, settings.TESTABLE_VALUE), method=http_request_method)
+      request = _urllib.request.Request(checks.remove_tags(url), method=http_request_method)
     headers.do_check(request)
     _attach_injection_point_placeholder(request)
     headers.apply_request_policy()
@@ -265,9 +265,9 @@ A single, best-effort clean response-time sample; returns None on failure instea
 def quick_response_time_sample(url, http_request_method):
   try:
     if menu.options.data:
-      request = _urllib.request.Request(url, menu.options.data.replace(settings.TESTABLE_VALUE + settings.INJECT_TAG, settings.TESTABLE_VALUE).encode(settings.DEFAULT_CODEC), method=http_request_method)
+      request = _urllib.request.Request(checks.remove_tags(url), checks.remove_tags(menu.options.data).encode(settings.DEFAULT_CODEC), method=http_request_method)
     else:
-      request = _urllib.request.Request(url.replace(settings.TESTABLE_VALUE + settings.INJECT_TAG, settings.TESTABLE_VALUE), method=http_request_method)
+      request = _urllib.request.Request(checks.remove_tags(url), method=http_request_method)
     headers.do_check(request)
     _attach_injection_point_placeholder(request)
     # Paced before the clock starts, so the delay this run keeps is not measured as the target's.
@@ -306,9 +306,9 @@ def _measure_response_time_with_auth_handling(url, http_request_method):
 
   # Check if defined POST data
   if menu.options.data:
-    request = _urllib.request.Request(url, menu.options.data.replace(settings.TESTABLE_VALUE + settings.INJECT_TAG, settings.TESTABLE_VALUE).encode(settings.DEFAULT_CODEC), method=http_request_method)
+    request = _urllib.request.Request(checks.remove_tags(url), checks.remove_tags(menu.options.data).encode(settings.DEFAULT_CODEC), method=http_request_method)
   else:
-    request = _urllib.request.Request(url.replace(settings.TESTABLE_VALUE + settings.INJECT_TAG, settings.TESTABLE_VALUE), method=http_request_method)
+    request = _urllib.request.Request(checks.remove_tags(url), method=http_request_method)
 
   headers.do_check(request)
   _attach_injection_point_placeholder(request)

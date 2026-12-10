@@ -858,12 +858,16 @@ def do_boolean_based_process(url, timesec, filename, http_request_method, inject
     on exactly where the page depends on the text sent, and identically where it depends on what ran.
     """
     fresh_tag = ''.join(random.choice(string.ascii_uppercase) for _ in range(len(TAG) + 1))
+    fresh = []
     for holds in (True, False):
       fresh_payload = payloads.decision(separator, fresh_tag, len(fresh_tag), holds=holds)
       if not fresh_payload:
         break
-      fresh_answer, _ = injector.answer(fresh_payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
-      if fresh_answer is not holds:
+      fresh.append(injector.page_of(fresh_payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)[:2])
+    # Only what the reworded pair gives back the same way is read from here on.
+    reworded = len(fresh) < 2 or checks.answers_survive_rewording(fresh[0][0], fresh[1][0])
+    for holds, (fresh_page, fresh_code) in zip((True, False), fresh):
+      if not reworded or checks.boolean_oracle(fresh_page, fresh_code) is not holds:
         # Said once for the sweep: on a page that echoes what it is given, every boundary is turned away for the same reason.
         if not echo_said:
           echo_said.append(True)
