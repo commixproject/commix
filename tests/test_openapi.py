@@ -35,7 +35,7 @@ SPEC = {"swagger": "2.0", "info": {"title": "t", "version": "1"}, "host": "h", "
 OPTIONS_STATE = ("openapi", "openapi_base", "openapi_tags", "scope", "method", "proxy", "ignore_proxy", "tor",
                  "cookie", "agent", "header", "headers", "auth_type", "auth_cred", "random_agent", "mobile", "har")
 SETTINGS_STATE = ("SKIPPED_OUT_OF_SCOPE", "MULTI_REQUEST_TARGETS", "PROXY_SCHEME", "EXTRA_HTTP_HEADERS",
-                  "USER_AGENT_SETTLED", "BROWSER_LIKE_HEADERS")
+                  "USER_AGENT_SETTLED", "BROWSER_LIKE_HEADERS", "REDIRECT_CODE")
 
 class _ASpecification(unittest.TestCase):
   def setUp(self):
@@ -188,6 +188,61 @@ class TheSpecificationIsFetchedTheWayTheRunSendsItsRequests(_ASpecification):
     finally:
       del har.ENTRIES[:]
       har.ENTRIES.extend(saved)
+
+class ARedirectedSpecificationIsFollowedAsTheRunsOwnRequests(_ASpecification):
+  """
+  Redirected to another host, the document was fetched around '--proxy' with the run's cookie,
+  credentials and headers handed to that host.
+  """
+  def setUp(self):
+    super(ARedirectedSpecificationIsFollowedAsTheRunsOwnRequests, self).setUp()
+    seen = self.seen = []
+    body = json.dumps(SPEC).encode()
+
+    # A proxy answering for both hosts: the first redirects to the second, which serves the document.
+    class Proxy(BaseHTTPRequestHandler):
+      def do_GET(self):
+        seen.append((self.path, dict((name.lower(), value) for name, value in self.headers.items())))
+        if self.path.startswith("http://127.0.0.1"):
+          self.send_response(302)
+          self.send_header("Location", "http://localhost:1/spec.json")
+          self.send_header("Content-Length", "0")
+          self.end_headers()
+          return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+      def log_message(self, *args):
+        pass
+
+    self.httpd = HTTPServer(("127.0.0.1", 0), Proxy)
+    self.thread = threading.Thread(target=self.httpd.serve_forever)
+    self.thread.daemon = True
+    self.thread.start()
+    menu.options.proxy, settings.PROXY_SCHEME = "127.0.0.1:" + str(self.httpd.server_address[1]), "http"
+    menu.options.openapi = "http://127.0.0.1:1/redir"
+    menu.options.cookie, menu.options.header = "sid=abc", "X-Api-Key: k1"
+    menu.options.auth_type, menu.options.auth_cred = "basic", "u:pw"
+    settings.REDIRECT_CODE = ""
+
+  def tearDown(self):
+    self.httpd.shutdown()
+    self.httpd.server_close()
+    super(ARedirectedSpecificationIsFollowedAsTheRunsOwnRequests, self).tearDown()
+
+  def test_it_goes_through_the_proxy_without_the_credentials(self):
+    content, origin = openapi._read_specification()
+    self.assertEqual(SPEC, json.loads(content))
+    self.assertEqual(["http://127.0.0.1:1/redir", "http://localhost:1/spec.json"], [path for path, sent in self.seen])
+    first, second = self.seen[0][1], self.seen[1][1]
+    self.assertEqual(("sid=abc", "k1", True), (first.get("cookie"), first.get("x-api-key"), "authorization" in first))
+    self.assertEqual((None, None, None), (second.get("cookie"), second.get("x-api-key"), second.get("authorization")))
+
+  def test_the_first_target_is_not_taken_for_redirected(self):
+    openapi._read_specification()
+    self.assertEqual("", settings.REDIRECT_CODE)
 
 if __name__ == '__main__':
   unittest.main()

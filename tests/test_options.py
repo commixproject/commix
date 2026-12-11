@@ -321,6 +321,22 @@ class TheRequestFileIsReadAsWritten(unittest.TestCase):
     target = self._target("GET /a.php?x=1 HTTP/1.1\nHost: example.com:443\n\n")
     self.assertTrue(target["url"].startswith("https://"))
 
+  def test_a_path_is_reached_at_the_host_even_where_its_query_names_that_host(self):
+    for host in ("example.com", "example.com:8080"):
+      target = self._target("GET /a.php?back=http://" + host + "/home&x=1 HTTP/1.1\nHost: " + host + "\n\n")
+      self.assertEqual("http://" + host + "/a.php?back=http://" + host + "/home&x=1", target["url"])
+
+  def test_a_line_naming_its_own_address_is_kept_as_written(self):
+    target = self._target("GET http://other.example/a.php?x=1 HTTP/1.1\nHost: example.com\n\n")
+    self.assertEqual("http://other.example/a.php?x=1", target["url"])
+
+  def test_a_har_entry_naming_its_host_in_the_query_is_reached_there(self):
+    import json
+    from src.core.parse import request as parser
+    entry = {"request": {"method": "GET", "url": "http://example.com/a.php?back=http://example.com/home&x=1", "headers": [], "queryString": []}}
+    text = parser._split_requests(json.dumps({"log": {"entries": [entry]}}))[0]
+    self.assertEqual("http://example.com/a.php?back=http://example.com/home&x=1", self._target(text)["url"])
+
   def test_a_scheme_named_without_credentials_is_not_an_error(self):
     target = self._target("GET /a.php?x=1 HTTP/1.1\nHost: example.com\nAuthorization: Basic\n\n")
     self.assertIsNone(target["auth_cred"])

@@ -279,10 +279,11 @@ def _parse_request(request, request_file):
   if not target["host"]:
     return None
 
-  if len(_urllib.parse.urlparse(request_url).scheme) == 0:
+  # A line naming a path only is reached at the Host the request names, wherever else that name appears in it.
+  if request_url.startswith("/"):
+    request_url = scheme + target["host"] + request_url
+  elif len(_urllib.parse.urlparse(request_url).scheme) == 0:
     request_url = scheme + request_url
-  if not target["host"] in request_url:
-    request_url = request_url.replace(scheme, scheme + target["host"])
   target["url"] = checks.check_http_s(request_url)
 
   if _is_static_request(target["method"], target["url"]):

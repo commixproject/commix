@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "381"
+REVISION = "382"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -2753,6 +2753,9 @@ RESULTS_BASED_VERIFY_ROUNDS = 2
 
 # Prefix marking an interrupted command result.
 PARTIAL_VALUE_MARKER = "\x02COMMIX_PARTIAL\x02"
+
+# Off while a command that is never answered from the session runs, so no earlier partial result is read for it either.
+RESUME_PARTIAL_OUTPUT = True
 
 # Max characters shown at once in the live progress line.
 # Below this a line is a label rather than a sentence, and says too little to name an answer by.

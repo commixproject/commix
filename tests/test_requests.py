@@ -1470,3 +1470,93 @@ class ARequestTimedOrReadOnItsOwnGoesTheRunsWay(_RunState):
     self.install_run_opener()
     self.assertIsNotNone(requests.quick_response_time_sample(menu.options.url + "blind?addr=127.0.0.1", "GET"))
     self.assertTrue(target.seen[-1][1].get("authorization", "").startswith("Digest "))
+
+
+class ARequestSentAsideIsRecordedLikeAnyOther(unittest.TestCase):
+  """
+  Timing samples and the login go out past the run's own opener: counted, but missing from '-t' and
+  the HAR, which then held fewer requests than the target received and numbers with gaps.
+  """
+  def setUp(self):
+    import os, tempfile
+    from src.utils import har
+    self.har, self.os = har, os
+    class Handler(BaseHTTPRequestHandler):
+      def do_GET(self):
+        code, body = (404, b"gone") if self.path.startswith("/gone") else (200, b"page body")
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+      def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.send_response(200)
+        self.send_header("Set-Cookie", "sess=ok; Path=/")
+        self.send_header("Content-Length", "9")
+        self.end_headers()
+        self.wfile.write(b"logged in")
+      def log_message(self, *args):
+        pass
+    self.httpd = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=self.httpd.serve_forever)
+    thread.daemon = True
+    thread.start()
+    self.base = "http://127.0.0.1:" + str(self.httpd.server_address[1])
+    self.directory = tempfile.mkdtemp(prefix="commix-raw-")
+    from src.core.requests import authentication
+    self.authentication = authentication
+    import urllib.request as stdlib_request
+    self.stdlib_request = stdlib_request
+    self._jar, self._installed = authentication.cookie_jar, stdlib_request._opener
+    self._options = dict((name, getattr(menu.options, name, None)) for name in ("traffic_file", "har", "proxy", "ignore_proxy", "tor", "auth_url", "auth_data", "cookie"))
+    self._total, self._entries = settings.TOTAL_OF_REQUESTS, list(har.ENTRIES)
+    del har.ENTRIES[:]
+    menu.options.proxy = menu.options.tor = None
+    menu.options.ignore_proxy = True
+    menu.options.traffic_file = os.path.join(self.directory, "traffic.txt")
+    menu.options.har = os.path.join(self.directory, "run.har")
+    settings.TOTAL_OF_REQUESTS = 0
+
+  def tearDown(self):
+    import shutil
+    self.httpd.shutdown()
+    self.httpd.server_close()
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    settings.TOTAL_OF_REQUESTS = self._total
+    self.authentication.cookie_jar = self._jar
+    self.stdlib_request._opener = self._installed
+    del self.har.ENTRIES[:]
+    self.har.ENTRIES.extend(self._entries)
+    shutil.rmtree(self.directory, ignore_errors=True)
+
+  def test_an_answer_and_a_refusal_are_both_recorded_and_still_read(self):
+    response = headers.send_raw(self.base + "/page", policy=False)
+    self.assertEqual(b"page body", response.read())
+    response.close()
+    with self.assertRaises(_urllib.error.HTTPError) as refused:
+      headers.send_raw(self.base + "/gone", policy=False)
+    self.assertEqual(b"gone", refused.exception.read())
+    refused.exception.close()
+    traffic = open(menu.options.traffic_file).read()
+    self.assertEqual(["HTTP request [#1]:", "HTTP request [#2]:"], [_ for _ in traffic.splitlines() if _.startswith("HTTP request")])
+    self.assertIn("HTTP response [#1] (200):", traffic)
+    self.assertIn("HTTP response [#2] (404):", traffic)
+    self.assertIn("GET /page HTTP/1.1", traffic)
+    self.assertIn("page body", traffic)
+    self.assertEqual([200, 404], [entry["response"]["status"] for entry in self.har.ENTRIES])
+
+  def test_the_login_is_recorded_and_counted(self):
+    menu.options.auth_url, menu.options.auth_data = self.base + "/login", "user=u&pass=p"
+    self.authentication.authentication_process("GET").close()
+    self.assertEqual(1, settings.TOTAL_OF_REQUESTS)
+    self.assertIn("HTTP request [#1]:", open(menu.options.traffic_file).read())
+    self.assertEqual([("POST", 200)], [(entry["request"]["method"], entry["response"]["status"]) for entry in self.har.ENTRIES])
+    self.assertTrue(menu.options.cookie.startswith("sess=ok"))
+
+  def test_nothing_is_read_ahead_when_nothing_records(self):
+    menu.options.traffic_file = menu.options.har = None
+    response = headers.send_raw(self.base + "/page", policy=False)
+    self.assertEqual(b"page body", response.read())
+    response.close()
+    self.assertEqual([], self.har.ENTRIES)

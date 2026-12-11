@@ -19,7 +19,6 @@ from src.utils import settings
 from src.utils import session_handler
 from src.core.controller import checks
 from src.core.controller import execution
-from src.thirdparty.six.moves import urllib as _urllib
 
 """
 Write to a file on the target host.
@@ -48,9 +47,8 @@ def file_write(separator, maxlen, TAG, cmd, prefix, suffix, whitespace, timesec,
     injector = execution.select_injector(technique)
     fire = execution.make_simple_execute_cmd(injector, separator, maxlen, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, url_time_response, technique, OUTPUT_TEXTFILE)
     cmd = checks.write_content(content, dest_to_write)
-    if settings.TIME_RELATED_ATTACK:
-      cmd = cmd + _urllib.parse.quote(separator) + settings.FILE_READ + dest_to_write
-    elif technique == settings.INJECTION_TECHNIQUE.FILE_BASED:
+    # Nothing is read back with the write: its size, asked next, says whether it arrived.
+    if technique == settings.INJECTION_TECHNIQUE.FILE_BASED and not settings.TIME_RELATED_ATTACK:
       cmd = cmd + settings.SINGLE_WHITESPACE + settings.COMMENT
     shell = fire(cmd)
   cmd = checks.check_file_size(dest_to_write)

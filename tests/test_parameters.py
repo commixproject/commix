@@ -372,6 +372,16 @@ class AMultipartBodyGoesOutAsOne(unittest.TestCase):
   def test_it_is_sent_as_multipart_with_its_own_boundary(self):
     self.assertEqual("multipart/form-data; boundary=BB", self._type())
 
+  def test_it_is_sent_as_multipart_before_the_body_is_processed(self):
+    # The first requests go out before the body is recognised as multipart; a target parsing by type refuses any other.
+    settings.IS_MULTIPART = False
+    self.assertEqual("multipart/form-data; boundary=BB", self._type())
+
+  def test_a_form_body_is_not_taken_for_multipart(self):
+    settings.IS_MULTIPART = False
+    menu.options.data = "addr=1&name=a"
+    self.assertEqual(settings.DEFAULT_HTTP_CONTENT_TYPE_VALUE, self._type())
+
   def test_a_type_the_user_names_is_the_one_sent(self):
     menu.options.header = "Content-Type: multipart/form-data; boundary=BB; charset=UTF-8"
     settings.EXTRA_HTTP_HEADERS = True

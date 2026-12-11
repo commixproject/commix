@@ -161,7 +161,11 @@ def make_execute_cmd(injector, separator, maxlen, TAG, prefix, suffix, whitespac
     stored = session_handler.export_stored_cmd(url, cmd, vuln_parameter) if resume else None
     fresh = not checks.usable_stored_cmd(stored) or menu.options.ignore_session
     if fresh:
-      shell = fire(cmd)
+      settings.RESUME_PARTIAL_OUTPUT = resume
+      try:
+        shell = fire(cmd)
+      finally:
+        settings.RESUME_PARTIAL_OUTPUT = True
       if not settings.TIME_RELATED_ATTACK:
         shell = postprocess(shell)
       # An output with characters left unread is not the command's answer; stored, a later run would serve it as one.

@@ -748,6 +748,52 @@ class AFormSentUnencodedIsSaidOnce(unittest.TestCase):
     self.assertEqual(0, self._said('{"a":"1"}'))
 
 
+class AFormBodyLeftUntaggedIsNotTested(unittest.TestCase):
+  """
+  A single form field set aside - a token, or empty under '--skip-empty' - comes back without the tag:
+  tested, it went out unchanged hundreds of times under the name of a parameter.
+  """
+  def setUp(self):
+    import copy
+    from src.core.controller import controller
+    from src.core.parse import cmdline as menu
+    self.controller, self.menu = controller, menu
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = dict((name, getattr(menu.options, name)) for name in ("batch", "data", "skip_urlencode", "test_parameter", "skip_empty"))
+    self._do_injection, self._print = controller.do_injection, settings.print_data_to_stdout
+    self.tested = []
+    controller.do_injection = lambda found, *args, **kwargs: self.tested.extend(found)
+    settings.print_data_to_stdout = lambda text: None
+    menu.options.batch, menu.options.test_parameter, menu.options.skip_urlencode = True, None, False
+    settings.TESTABLE_PARAMETERS_LIST, settings.RANDOMIZE_PARAMETERS_LIST = [], []
+    settings.IS_JSON = settings.IS_XML = settings.IS_MULTIPART = settings.IS_GRAPHQL = False
+
+  def tearDown(self):
+    self.controller.do_injection, settings.print_data_to_stdout = self._do_injection, self._print
+    for name, value in self._options.items():
+      setattr(self.menu.options, name, value)
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+
+  def _tested(self, body, skip_empty=False):
+    self.menu.options.skip_empty = skip_empty
+    settings.USER_DEFINED_POST_DATA = self.menu.options.data = body
+    self.controller.post_request("http://t/x.php", settings.HTTPMETHOD.POST, "", 1)
+    return self.tested
+
+  def test_a_token_alone_is_not_tested(self):
+    self.assertEqual([], self._tested("csrftoken=abc"))
+
+  def test_an_empty_value_skipped_is_not_tested(self):
+    self.assertEqual([], self._tested("name=", skip_empty=True))
+
+  def test_a_field_of_its_own_is_still_tested(self):
+    tested = self._tested("name=a")
+    self.assertEqual(1, len(tested))
+    self.assertIn(settings.INJECT_TAG, tested[0])
+
+
 class AValueWithSeveralMarkersIsOnePlacePerMarker(unittest.TestCase):
   """
   Each marker in a value is a place of its own, as each one in a path is: tested in a pass of its
@@ -1425,3 +1471,106 @@ class EndingTheDetectionPhaseEndsItForEveryParameterLeft(unittest.TestCase):
   def test_no_parameter_after_the_one_it_was_said_on_is_tested(self):
     self.harness._run(settings.HTTPMETHOD.GET, "http://t/a.php?a=1&b=2&c=3")
     self.assertEqual(1, len(self.tested))
+
+
+class AFileWrittenByDelayIsWrittenWhereItWasAsked(unittest.TestCase):
+  """
+  A time-related write was joined to a read of the file by a URL-encoded separator: where the
+  target does not decode it (a header, a JSON body) the file was written as '<dest>%3Bcat'.
+  """
+  def setUp(self):
+    import tempfile
+    from src.core.controller import file_access, execution, checks
+    self.file_access, self.execution, self.checks = file_access, execution, checks
+    self._saved = (execution.select_injector, execution.make_simple_execute_cmd, checks.check_file_to_write, checks.file_write_status, settings.print_data_to_stdout)
+    self._settings = dict((name, getattr(settings, name)) for name in ("TIME_RELATED_ATTACK", "TARGET_OS", "VERBOSITY_LEVEL"))
+    self._cleanup = menu.options.cleanup
+    handle, self.local = tempfile.mkstemp()
+    os.write(handle, b"hi")
+    os.close(handle)
+    self.fired = []
+    execution.select_injector = lambda technique: None
+    execution.make_simple_execute_cmd = lambda *args, **kwargs: (lambda cmd: self.fired.append(cmd) or "2")
+    checks.check_file_to_write = lambda: (self.local, "/tmp/W.txt", "hi")
+    checks.file_write_status = lambda shell, dest, size: True
+    settings.print_data_to_stdout = lambda text: None
+    settings.TIME_RELATED_ATTACK, settings.TARGET_OS, settings.VERBOSITY_LEVEL = True, settings.OS.UNIX, 0
+    menu.options.cleanup = False
+
+  def tearDown(self):
+    (self.execution.select_injector, self.execution.make_simple_execute_cmd, self.checks.check_file_to_write, self.checks.file_write_status, settings.print_data_to_stdout) = self._saved
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    menu.options.cleanup = self._cleanup
+    os.remove(self.local)
+
+  def test_the_write_carries_no_read_of_the_file(self):
+    self.file_access.file_write(";", "", "TAG", "", "", "", " ", 1, "GET", "http://t/", "addr", "", "", "", "", settings.INJECTION_TECHNIQUE.TIME_BASED)
+    self.assertEqual(2, len(self.fired))
+    self.assertEqual(self.checks.write_content("hi", "/tmp/W.txt"), self.fired[0])
+    self.assertNotIn("%3B", self.fired[0])
+    self.assertEqual(self.checks.check_file_size("/tmp/W.txt"), self.fired[1])
+
+
+class AUserCommandIsNotFinishedFromAnInterruptedRun(unittest.TestCase):
+  """
+  A user's command is run afresh every time, yet its time-related reading took the length and the
+  characters an interrupted earlier run left: a different output came back as that one, then stored.
+  """
+  class Looked(Exception):
+    pass
+
+  class Measured(Exception):
+    pass
+
+  def setUp(self):
+    import types
+    from src.core.controller import execution, injector, checks
+    from src.utils import session_handler
+    self.execution, self.injector, self.checks, self.session = execution, injector, checks, session_handler
+    self._saved = (session_handler.export_stored_cmd, injector.retrieval_concurrency, checks.time_related_attaks_msg, checks.warm_up_response_baseline)
+    self._settings = dict((name, getattr(settings, name)) for name in ("RESUME_PARTIAL_OUTPUT", "ADJUST_TIME_DELAY_CHOICE", "TARGET_OS"))
+    self._options = (menu.options.ignore_session, menu.options.disable_stats)
+    looked, measured = self.Looked, self.Measured
+    def export(*args):
+      raise looked()
+    def concurrency():
+      raise measured()
+    session_handler.export_stored_cmd, injector.retrieval_concurrency = export, concurrency
+    checks.time_related_attaks_msg = checks.warm_up_response_baseline = lambda *args, **kwargs: None
+    settings.ADJUST_TIME_DELAY_CHOICE, settings.TARGET_OS = False, settings.OS.UNIX
+    menu.options.ignore_session, menu.options.disable_stats = False, None
+    self.types = types
+
+  def tearDown(self):
+    (self.session.export_stored_cmd, self.injector.retrieval_concurrency, self.checks.time_related_attaks_msg, self.checks.warm_up_response_baseline) = self._saved
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    menu.options.ignore_session, menu.options.disable_stats = self._options
+
+  def _read(self):
+    self.injector.time_related_injection(";", 100, "TAG", "id", "", "", " ", 1, "GET", "http://t/", "a", "", None, None, 0, settings.INJECTION_TECHNIQUE.TIME_BASED)
+
+  def test_an_enumeration_command_still_looks_for_the_partial_result(self):
+    settings.RESUME_PARTIAL_OUTPUT = True
+    self.assertRaises(self.Looked, self._read)
+
+  def test_a_users_command_does_not(self):
+    settings.RESUME_PARTIAL_OUTPUT = False
+    self.assertRaises(self.Measured, self._read)
+
+  def test_only_a_users_command_runs_with_it_off(self):
+    seen = []
+    injector = self.types.SimpleNamespace(injection=lambda *args: seen.append(settings.RESUME_PARTIAL_OUTPUT) or "out")
+    self.session.export_stored_cmd = lambda *args: None
+    saved_store = self.session.store_cmd
+    self.session.store_cmd = lambda *args: None
+    try:
+      for resume in (False, True):
+        run = self.execution.make_execute_cmd(injector, ";", 100, "TAG", "", "", " ", 1, "GET", "http://t/", "a", None, None, 0,
+                                              settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, "", resume=resume)
+        run("id")
+    finally:
+      self.session.store_cmd = saved_store
+    self.assertEqual([False, True], seen)
+    self.assertTrue(settings.RESUME_PARTIAL_OUTPUT)

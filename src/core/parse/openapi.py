@@ -432,7 +432,9 @@ def _fetch(location):
     headers.user_agent()
     settings.USER_AGENT_SETTLED = True
   headers.do_check(request, safe=True)
-  handlers = [_urllib.request.HTTPSHandler(context=settings.unverified_context())]
+  # Followed as the run's own requests are: through the proxy again, with no credentials for another host.
+  from src.core.requests import redirection
+  handlers = [_urllib.request.HTTPSHandler(context=settings.unverified_context()), redirection.RedirectHandler()]
   # Digest is answered by a handler, bound to the document's own address: there may be no target URL yet.
   if menu.options.auth_cred and menu.options.auth_type and menu.options.auth_type.lower() == settings.AUTH_TYPE.DIGEST:
     digest_handler = headers.DigestAuthHandler(_urllib.request.HTTPPasswordMgrWithDefaultRealm())
@@ -450,12 +452,16 @@ def _fetch(location):
     # Named for the scheme of the document itself, the target's own not being known yet.
     proxy.apply_to_request(request, request.type)
   started = time.time()
+  redirect_code = settings.REDIRECT_CODE
   try:
     response = _urllib.request.build_opener(*handlers).open(request, timeout=menu.options.timeout or settings.TIMEOUT)
   except _urllib.error.HTTPError as err:
     # Refused is an answer too, and the file is where the reason for stopping here is looked for.
     har.collect(request, err.code, getattr(err, "reason", ""), err.info(), "", started, time.time())
     raise
+  finally:
+    # A redirect of the document's own is not one the first target answered with.
+    settings.REDIRECT_CODE = redirect_code
   raw = response.read()
   page = checks.decompress_page(raw, response.info().get("Content-Encoding") or "")
   har.collect(request, response.getcode(), getattr(response, "reason", ""), response.info(), page, started, time.time(), raw_body=raw)

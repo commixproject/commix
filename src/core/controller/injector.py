@@ -100,7 +100,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
 
   # An interrupted prior run's partial value carries an already-confirmed length.
   _stored_partial = None
-  if not menu.options.ignore_session:
+  if not menu.options.ignore_session and settings.RESUME_PARTIAL_OUTPUT:
     _candidate = session_handler.export_stored_cmd(url, cmd, vuln_parameter)
     if _candidate is not None and _candidate.startswith(settings.PARTIAL_VALUE_MARKER):
       _stored_partial = _candidate

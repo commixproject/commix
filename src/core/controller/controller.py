@@ -1946,9 +1946,8 @@ def post_request(url, http_request_method, filename, timesec):
     found_parameter_list.append(found_parameter)
     found_parameter = found_parameter_list
 
-  if any((settings.IS_JSON, settings.IS_XML, settings.IS_MULTIPART)):
-    # Remove junk data
-    found_parameter = [x for x in found_parameter if settings.INJECT_TAG in x]
+  # Only a body carrying the tag has a parameter to test: one left without it (skipped, a token, an empty value) would be sent as it is, under its own name.
+  found_parameter = [x for x in found_parameter if settings.INJECT_TAG in x]
 
   # The form keeps its type under '--skip-urlencode', so its parser reads the payload as written.
   if menu.options.skip_urlencode and not settings.SKIP_URLENCODE_WARNED and \

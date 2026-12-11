@@ -406,11 +406,43 @@ def send_raw(request, timeout=None, policy=True):
   hooks.preprocess(request)
   with settings.REQUESTS_LOCK:
     settings.TOTAL_OF_REQUESTS = settings.TOTAL_OF_REQUESTS + 1
-  response = opener.open(request, timeout=timeout or settings.TIMEOUT)
+    number = settings.TOTAL_OF_REQUESTS
+  started = time.time()
+  try:
+    response = opener.open(request, timeout=timeout or settings.TIMEOUT)
+  except _urllib.error.HTTPError as err:
+    _record_raw(request, err, number, started)
+    raise
+  _record_raw(request, response, number, started)
   # Spent from the count the retry budget is measured against, so the budget is grown with it.
   with settings.REQUESTS_LOCK:
     stability.expand_retry_budget()
   return response
+
+"""
+A request sent past the run's own opener, written to '-t' and '--har' under its own number as every
+other one is; the answer is read once here and handed on to its caller unchanged.
+"""
+def _record_raw(request, response, number, started):
+  if not (menu.options.traffic_file or har.active()) or getattr(response, "fp", True) is None:
+    return
+  raw = response.read()
+  response.read = (lambda _b: lambda *a, **kw: _b)(raw)
+  code, response_headers = response.getcode(), response.info()
+  page = checks.decompress_page(raw, response_headers.get("Content-Encoding") or "")
+  if menu.options.traffic_file:
+    sent = [request.get_method() + settings.SINGLE_WHITESPACE + request.selector + " HTTP/1.1"] + [name + ": " + value for name, value in request.header_items()]
+    if request.data:
+      sent.append(request.data.decode(settings.DEFAULT_CODEC, errors="replace") if isinstance(request.data, bytes) else str(request.data))
+    received = [_ for _ in str(response_headers).split(settings.END_LINE.LF) if len(_) > 1]
+    logs.log_traffic("HTTP request [#" + str(number) + "]:")
+    for line in sent:
+      logs.log_traffic(settings.END_LINE.LF + line)
+    logs.log_traffic(settings.END_LINE.LF + "HTTP response [#" + str(number) + "] (" + str(code) + "):")
+    for line in received:
+      logs.log_traffic(settings.END_LINE.LF + line)
+    logs.log_traffic(settings.END_LINE.LF * 2 + str(page) + settings.END_LINE.LF * 2 + "#" * 77 + settings.END_LINE.LF * 2)
+  har.collect(request, code, getattr(response, "reason", ""), response_headers, page, started, time.time(), raw_body=raw)
 
 """
 Never let the client frame a body commix has already framed.
@@ -936,8 +968,8 @@ def do_check(request, safe=False):
       request.add_unredirected_header(settings.CONTENT_TYPE, settings.HTTP_CONTENT_TYPE_XML_HEADER_VALUE)
     elif re.search(settings.GRAPHQL_RECOGNITION_REGEX, menu.options.data):
       request.add_unredirected_header(settings.CONTENT_TYPE, settings.HTTP_CONTENT_TYPE_GRAPHQL_HEADER_VALUE)
-    # A multipart body names the boundary its parts are cut at, which the type has to carry.
-    elif settings.IS_MULTIPART and checks.multipart_boundary(menu.options.data):
+    # A multipart body names the boundary its parts are cut at, which the type has to carry - known from the body, as the others are, before it is processed.
+    elif re.search(settings.MULTIPART_RECOGNITION_REGEX, menu.options.data) and checks.multipart_boundary(menu.options.data):
       request.add_unredirected_header(settings.CONTENT_TYPE, settings.HTTP_CONTENT_TYPE_MULTIPART_HEADER_VALUE + "; boundary=" + checks.multipart_boundary(menu.options.data))
 
   # Default value for "Accept-Encoding" HTTP header

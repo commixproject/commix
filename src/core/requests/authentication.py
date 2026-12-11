@@ -61,7 +61,8 @@ def authentication_process(http_request_method):
     # Out through the proxy and TLS context every other request is given, with the jar the login fills.
     opener = headers.raw_opener(request)
     _urllib.request.install_opener(opener)
-    response = opener.open(request, timeout=settings.TIMEOUT)
+    # Sent, counted and recorded as every other request is, through an opener built the same way.
+    response = headers.send_raw(request)
     # HTTPCookieProcessor only fills the jar after the response is received.
     cookies = ""
     for cookie in cj:
