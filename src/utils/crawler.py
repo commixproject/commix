@@ -154,7 +154,7 @@ Check for URLs in sitemap.xml.
 """
 def sitemap(url, http_request_method, response=None):
   try:
-    if not url.endswith(".xml"):
+    if not url.endswith(".xml") and not menu.options.sitemap_url:
       # Looked for where a site keeps it, at its root, not under the page the crawl started from.
       url = _urllib.parse.urljoin(url, "/" + settings.SITEMAP_XML_FILE)
       response = None
@@ -162,6 +162,8 @@ def sitemap(url, http_request_method, response=None):
     if response is None:
       response = request(url, http_request_method)
     content = checks.process_page_content(response, action="decode")
+    # An entry commented out is not one the site lists.
+    content = re.sub(r"(?s)<!--.*?-->", "", content or "")
     site = url
     for match in re.finditer(r"<loc>\s*([^<]+)", content or ""):
       # An '&' in a sitemap is written '&amp;'; a per-cent escape is left as written.
@@ -334,13 +336,15 @@ def no_usable_links(crawled_hrefs):
 """
 The crawing process.
 """
-def do_process(url, http_request_method):
+def do_process(url, http_request_method, response=None):
   identified_hrefs = False
   if settings.CRAWLED_SKIPPED_URLS_NUM == 0 or settings.CRAWLED_URLS_NUM != 0:
     settings.print_data_to_stdout(settings.END_LINE.CR)
   # Grab the crawled hrefs.
   try:
-    response = request(url, http_request_method)
+    # The answer the start page already gave is read rather than asked for again.
+    if response is None:
+      response = request(url, http_request_method)
     content = checks.process_page_content(response, action="decode")
     match = re.search(r"(?si)<html[^>]*>(.+)</html>", content)
     if match:
@@ -420,7 +424,7 @@ def crawler(url, url_num, crawling_list, http_request_method):
     if not settings.SITEMAP_CHECK or (settings.SITEMAP_CHECK and output_href is None) or int(menu.options.crawldepth or 0) > 0:
       info_msg = "Starting crawler for target URL '" + url + "'" + counter + "."
       settings.print_data_to_stdout(settings.print_info_msg(info_msg))
-      output_href = do_process(url, http_request_method)
+      output_href = do_process(url, http_request_method, response)
       if settings.MULTI_TARGETS and settings.DEFAULT_CRAWLING_DEPTH != 1:
         settings.DEFAULT_CRAWLING_DEPTH = 1
       while settings.DEFAULT_CRAWLING_DEPTH <= int(menu.options.crawldepth):

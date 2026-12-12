@@ -348,5 +348,45 @@ class VersionsCompareNumberByNumber(unittest.TestCase):
     self.assertGreater(update._comparable("4.2", "375"), update._comparable("4.2", "365"))
     self.assertEqual(update._comparable("4.2"), update._comparable("4.2"))
 
+class TheUpdateCheckGoesThroughTheHttpProxy(unittest.TestCase):
+  """
+  The check for a newer version goes out through the run's HTTP proxy, as every other request does.
+  """
+  def setUp(self):
+    self._state = (menu.options.proxy, menu.options.ignore_proxy, settings.PROXY_SCHEME)
+    menu.options.proxy, menu.options.ignore_proxy, settings.PROXY_SCHEME = "127.0.0.1:18093", False, "http"
+
+  def tearDown(self):
+    (menu.options.proxy, menu.options.ignore_proxy, settings.PROXY_SCHEME) = self._state
+
+  def test_the_proxy_handler_is_given(self):
+    built = []
+    class Opener(object):
+      def open(self, request, timeout=None):
+        raise IOError("stopped")
+    saved = update._urllib.request.build_opener
+    update._urllib.request.build_opener = lambda *handlers: built.extend(handlers) or Opener()
+    try:
+      update._latest_version()
+    finally:
+      update._urllib.request.build_opener = saved
+    proxies = [getattr(_, "proxies", None) for _ in built if isinstance(_, update._urllib.request.ProxyHandler)]
+    self.assertEqual([{"https": "127.0.0.1:18093"}], proxies)
+
+  def test_the_proxy_credentials_are_carried(self):
+    sent = []
+    class Opener(object):
+      def open(self, request, timeout=None):
+        sent.append(request.get_header("Proxy-authorization"))
+        raise IOError("stopped")
+    saved, kept = update._urllib.request.build_opener, menu.options.proxy_cred
+    update._urllib.request.build_opener = lambda *handlers: Opener()
+    menu.options.proxy_cred = "user:secret"
+    try:
+      update._latest_version()
+    finally:
+      update._urllib.request.build_opener, menu.options.proxy_cred = saved, kept
+    self.assertEqual(["Basic dXNlcjpzZWNyZXQ="], sent)
+
 if __name__ == "__main__":
   unittest.main()

@@ -13,6 +13,7 @@ the Free Software Foundation, either version 3 of the License, or
 For more see the file 'readme/COPYING' for copying permission.
 """
 
+import io
 import re
 import time
 import random
@@ -71,7 +72,8 @@ Encoding non-ASCII characters (in URL path and query).
 def encode_non_ascii_url(request):
   url = request.get_full_url()
   parts = _urllib.parse.urlsplit(url)
-  path = _urllib.parse.quote(parts.path, safe=settings.SAFE_PATH)
+  # The path as it was typed: only what a request cannot carry as itself is encoded, the payload having been encoded on its own.
+  path = _urllib.parse.quote(parts.path, safe=settings.SKIP_URLENCODE_SAFE_CHARS)
   # Encode query string, preserving delimiters and the parameter delimiter
   query = encoded_query(parts.query)
   # Reconstruct the full URL with encoded path and query
@@ -110,14 +112,22 @@ def http_response(headers, code):
 Print HTTP response headers / Body.
 """
 def print_http_response(response_headers, code, page):
+  write_http_response(response_headers, code, page)
+  # Checked once the answer is written down, so the one the run stops on is recorded like the rest.
+  abort_on_code(code)
+
+"""
+Write an answer down where the traffic is shown or kept - as a "redirect" for a hop the run follows.
+"""
+def write_http_response(response_headers, code, page, kind="response"):
   if settings.VERBOSITY_LEVEL >= 3 or menu.options.traffic_file:
     if settings.VERBOSITY_LEVEL >= 3:
       # Blank line separating this response block from the request block printed before it.
       settings.print_data_to_stdout("")
-      resp_msg = "HTTP response [" + settings.print_request_num(settings.TOTAL_OF_REQUESTS) + "] (" + str(code) + "):"
+      resp_msg = "HTTP " + kind + " [" + settings.print_request_num(settings.TOTAL_OF_REQUESTS) + "] (" + str(code) + "):"
       settings.print_data_to_stdout(settings.print_response_msg(resp_msg))
     if menu.options.traffic_file:
-      resp_msg = "HTTP response [#" + str(settings.TOTAL_OF_REQUESTS) + "] (" + str(code) + "):"
+      resp_msg = "HTTP " + kind + " [#" + str(settings.TOTAL_OF_REQUESTS) + "] (" + str(code) + "):"
       logs.log_traffic(settings.END_LINE.LF + resp_msg)
     http_response(response_headers, code)
   if settings.VERBOSITY_LEVEL >= 4 or menu.options.traffic_file:
@@ -133,7 +143,10 @@ def print_http_response(response_headers, code, page):
     # Blank line closing out this traffic block before whatever's printed next.
     settings.print_data_to_stdout("")
 
-  # Checked once the answer is written down, so the one the run stops on is recorded like the rest.
+"""
+Stop the run on an answer whose code '--abort-code' names, or on the redirect it was reached through.
+"""
+def abort_on_code(code):
   abort_code = code
   try:
     # A redirect this answer was reached through is checked as well as the answer itself.
@@ -414,8 +427,10 @@ def send_raw(request, timeout=None, policy=True):
     response = opener.open(request, timeout=timeout or settings.TIMEOUT)
   except _urllib.error.HTTPError as err:
     _record_raw(request, err, number, started)
+    abort_on_code(err.code)
     raise
   _record_raw(request, response, number, started)
+  abort_on_code(response.getcode())
   # Spent from the count the retry budget is measured against, so the budget is grown with it.
   with settings.REQUESTS_LOCK:
     stability.expand_retry_budget()
@@ -465,6 +480,32 @@ def _request_without_reframing(self, method, url, body=None, headers={}, **kwarg
 _http_client.HTTPConnection.request = _request_without_reframing
 
 """
+A redirect the run follows, written down under the number of the request it answers before the one it asks for goes out.
+"""
+def record_hop(request, fp, code, msg, response_headers):
+  if not (settings.VERBOSITY_LEVEL >= 3 or menu.options.traffic_file or har.active()):
+    return
+  started = time.time()
+  try:
+    raw = fp.read(settings.MAX_PAGE_SIZE) if fp is not None else b""
+  except _http_client.IncompleteRead as err:
+    raw = err.partial
+  except Exception:
+    raw = b""
+  # Left readable, for the answer that stops a redirect loop and is read as an error.
+  try:
+    fp.fp = io.BytesIO(raw)
+    fp.read = fp.fp.read
+  except AttributeError:
+    pass
+  page = checks.decompress_page(raw, response_headers.get("Content-Encoding") or "")
+  if isinstance(page, bytes):
+    page = page.decode(settings.DEFAULT_CODEC, errors="replace")
+  har.collect(request, code, msg, response_headers, page, started, time.time(), raw_body=raw)
+  shown = str(response_headers).strip(settings.END_LINE.LF) + settings.END_LINE.LF + settings.URI_HTTP_HEADER + ": " + request.get_full_url()
+  write_http_response(shown, code, page, "redirect")
+
+"""
 Checking the HTTP Headers & HTTP/S Request.
 """
 def check_http_traffic(request):
@@ -489,8 +530,18 @@ def check_http_traffic(request):
       self._request_part = "head"
       return http_client.request(self, method, url, body, headers, **kwargs)
 
+    # The proxy's CONNECT goes out unshown: it is not part of the request being written down.
+    def _tunnel(self):
+      self._in_tunnel = True
+      try:
+        return http_client._tunnel(self)
+      finally:
+        self._in_tunnel = False
+
     # Write the request out, printing it first where the traffic is being shown.
     def send(self, req):
+      if getattr(self, "_in_tunnel", False):
+        return http_client.send(self, req)
       # Decode request output safely, replacing non-UTF8 bytes instead of crashing.
       headers = req.decode(settings.DEFAULT_CODEC, errors="replace")
       # Headers end with a blank line, so the next send() starts the body.
@@ -571,13 +622,13 @@ def check_http_traffic(request):
 
   # Also route through the configured proxy/Tor, so this fetch is reusable.
   if menu.options.ignore_proxy:
-    opener = _urllib.request.build_opener(_urllib.request.ProxyHandler({}), connection_handler(context=settings.unverified_context()), redirection.RedirectHandler(), *extra_handlers)
+    opener = _urllib.request.build_opener(_urllib.request.ProxyHandler({}), connection_handler(context=settings.unverified_context()), redirection.RedirectHandler(record=record_hop), *extra_handlers)
   elif menu.options.tor and menu.options.tor_type == settings.PROXY_TYPE.HTTP:
     # Both schemes, since a redirect may leave the target's own for the other.
-    opener = _urllib.request.build_opener(_urllib.request.ProxyHandler({"http": menu.options.proxy, "https": menu.options.proxy}), connection_handler(context=settings.unverified_context()), redirection.RedirectHandler(), *extra_handlers)
+    opener = _urllib.request.build_opener(_urllib.request.ProxyHandler({"http": menu.options.proxy, "https": menu.options.proxy}), connection_handler(context=settings.unverified_context()), redirection.RedirectHandler(record=record_hop), *extra_handlers)
   else:
     proxy.apply_to_request(request)
-    opener = _urllib.request.build_opener(connection_handler(context=settings.unverified_context()), redirection.RedirectHandler(), *extra_handlers)
+    opener = _urllib.request.build_opener(connection_handler(context=settings.unverified_context()), redirection.RedirectHandler(record=record_hop), *extra_handlers)
 
   # Last, so what a script is handed is the request as commix would otherwise have sent it.
   hooks.preprocess(request)

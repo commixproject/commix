@@ -239,6 +239,14 @@ class ACommandLineIsReadAsItWasMeant(_ACommandLine):
   def test_a_bare_value_further_on_is_not_a_url(self):
     self.assertEqual(None, self._parsed("--batch", "http://t/?a=1").url)
 
+class TheTorHelpSaysWhatTheCodeDoes(unittest.TestCase):
+  """
+  The help for '--tor-type' and '--tor-port' names the defaults the code uses.
+  """
+  def test_the_default_type_and_ports(self):
+    self.assertIn("SOCKS5 (default)", menu.parser.get_option("--tor-type").help)
+    self.assertIn("9050", menu.parser.get_option("--tor-port").help)
+
 if __name__ == '__main__':
   unittest.main()
 

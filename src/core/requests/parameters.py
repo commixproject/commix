@@ -28,7 +28,7 @@ Get the URL part of the defined URL.
 """
 def get_url_part(url):
   # Find the URL part (scheme:[//host[:port]][/]path)
-  o = _urllib.parse.urlparse(url)
+  o = _urllib.parse.urlsplit(url)
   url_part = o.scheme + "://" + o.netloc + o.path
 
   return url_part
@@ -616,14 +616,18 @@ def configure_post_data_format(parameter, http_request_method):
     if not settings.IS_MULTIPART:
       data_type = "Multipart"
       settings.IS_MULTIPART = checks.process_data(data_type, http_request_method)
-      settings.POST_DATA_PARAM_DELIMITER = ""
+      # A body turned down stays plain data, cut where plain data is cut.
+      if settings.IS_MULTIPART:
+        settings.POST_DATA_PARAM_DELIMITER = ""
 
   # Check if GraphQL document.
   elif checks.is_GraphQL_check(parameter):
     if not settings.IS_GRAPHQL:
       data_type = "GraphQL"
       settings.IS_GRAPHQL = checks.process_data(data_type, http_request_method)
-      settings.POST_DATA_PARAM_DELIMITER = ""
+      # A body turned down stays plain data, cut where plain data is cut.
+      if settings.IS_GRAPHQL:
+        settings.POST_DATA_PARAM_DELIMITER = ""
 
   # Check if XML Object.
   elif checks.is_XML_check(parameter):
@@ -742,9 +746,24 @@ def split_post_parameters(parameter):
 
   if len([s for s in multi_parameters if "=" in s]) == 0 and \
      not any((settings.IS_JSON, settings.IS_XML, settings.IS_GRAPHQL)):
+    # A body with nothing to test in it is plain data sent along, and the run goes on with the places that have something.
+    if other_places_to_test():
+      return [], parameter
     checks.no_parameters_found()
 
   return multi_parameters, parameter
+
+"""
+Whether the request has a place to test besides its body: a URL parameter, or one named or marked elsewhere.
+"""
+def other_places_to_test():
+  url = menu.options.url or ""
+  query = url.split("?", 1)[1].split("#", 1)[0] if "?" in url else ""
+  return "=" in query or \
+         len(settings.TESTABLE_PARAMETERS_LIST) != 0 or \
+         len(settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST) != 0 or \
+         settings.INJECTION_LEVEL == settings.HTTP_HEADER_INJECTION_LEVEL or \
+         (settings.INJECTION_LEVEL == settings.COOKIE_INJECTION_LEVEL and bool(menu.options.cookie))
 
 """
 The text fields of a multipart body, as (name, where its value starts, where it ends).
@@ -994,6 +1013,8 @@ def do_POST_check(parameter, http_request_method):
     return candidates
 
   multi_parameters, parameter = split_post_parameters(parameter)
+  if not multi_parameters:
+    return []
   # The body the element candidates are built on, read before any of them is tagged.
   untagged = settings.POST_DATA_PARAM_DELIMITER.join(multi_parameters).replace(settings.RANDOM_TAG, "")
 

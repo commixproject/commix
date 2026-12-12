@@ -1953,7 +1953,9 @@ def process_page_content(response, action, guard=None):
 
   # Encode page content, in what the page said it is written in - unless the user named a codec of
   # their own with '--codec', which outranks whatever the page declares.
-  chosen = settings.DEFAULT_CODEC if menu.options.codec else (settings.DEFAULT_PAGE_ENCODING or settings.DEFAULT_CODEC)
+  content_type = (response.info().get(settings.CONTENT_TYPE) or "").lower()
+  declared = normalize_charset(content_type.split("charset=")[-1], warn=False) if "charset=" in content_type and not menu.options.codec else None
+  chosen = settings.DEFAULT_CODEC if menu.options.codec else (declared or settings.DEFAULT_PAGE_ENCODING or settings.DEFAULT_CODEC)
   error_occurred = False
   err_msg = ""
   """
@@ -2534,9 +2536,8 @@ Print a summary of every injection point confirmed this run, deferred until quit
 """
 def confirmed_injection_points_summary():
   rows = settings.CONFIRMED_INJECTION_POINTS
-  # The last row's snapshot of the running total is the total for the whole run, since the counter
-  # only grows - so this reads right whether one technique was confirmed or several.
-  header_msg = "Identified the following injection point(s) with a total of " + str(rows[-1][5]) + " HTTP(S) requests:"
+  # Read when printed, so the requests the checks sent after a finding was first confirmed are counted too.
+  header_msg = "Identified the following injection point(s) with a total of " + str(settings.TOTAL_OF_REQUESTS) + " HTTP(S) requests:"
   _injection_points_summary(header_msg, rows)
 
 """
@@ -2850,7 +2851,7 @@ def check_http_s(url):
     if not menu.options.auth_cred:
       menu.options.auth_type = menu.options.auth_type or settings.AUTH_TYPE.BASIC
       menu.options.auth_cred = _urllib.parse.unquote(url_split.username) + ":" + _urllib.parse.unquote(url_split.password)
-    url = url.replace(url_split.netloc,url_split.netloc.split("@")[1])
+    url = url.replace(url_split.netloc,url_split.netloc.rsplit("@", 1)[1])
  
   if settings.SINGLE_WHITESPACE in url:
     url = url.replace(settings.SINGLE_WHITESPACE, _urllib.parse.quote_plus(settings.SINGLE_WHITESPACE))
@@ -3991,7 +3992,8 @@ def check_provided_parameters():
     settings.SKIP_PARAMETERS_LIST = parse_parameter_list(menu.options.skip_parameter)
 
   if menu.options.test_parameter and menu.options.skip_parameter:
-    if any(parameter_named(_, settings.SKIP_PARAMETERS_LIST) for _ in settings.TESTABLE_PARAMETERS_LIST):
+    if any(parameter_named(_, settings.SKIP_PARAMETERS_LIST) for _ in settings.TESTABLE_PARAMETERS_LIST) or \
+       any(header_named(_, settings.TESTABLE_PARAMETERS_LIST) and header_named(_, settings.SKIP_PARAMETERS_LIST) for _ in settings.HTTP_HEADER_ALIASES):
       err_msg = "The options '-p' and '--skip' cannot be used "
       err_msg += "simultaneously for the same parameter(s)."
       settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
@@ -4404,9 +4406,11 @@ def decoded_byte_output(value):
   'caf\xe9'
   """
   try:
-    decoded = value.encode("latin-1").decode("utf-8")
-  except (UnicodeEncodeError, UnicodeDecodeError, AttributeError):
+    raw = value.encode("latin-1")
+  except (UnicodeEncodeError, AttributeError):
     return value
+  # A sequence left whole is still read as its character; a byte that is not stays as it came.
+  decoded = re.sub(u"[\udc80-\udcff]", lambda match: chr(ord(match.group(0)) - 0xdc00), raw.decode("utf-8", "surrogateescape"))
   return decoded if decoded != value else value
 
 def char_pool_expands():
@@ -6372,8 +6376,14 @@ def inferred_boolean_oracle():
             and overlaps_change(candidate, page, regions)
             and candidate in steady)
 
+  # A line is offered only where the true answer reads like the page without a payload and the false one does not.
+  baseline = settings.STAND_IN_PAGE if settings.TESTABLE_VALUE_OPTIMIZED and settings.STAND_IN_PAGE_FOR == settings.TESTABLE_VALUE else settings.ORIGINAL_PAGE
+  reads_as_original = bool(baseline) and comparable_page(baseline) == comparable_page(true_raw) != comparable_page(false_raw)
+
   # A sentence first, being the one worth reading back; then a single word.
   for pattern, sentence, extract in ((r"\A[\w.,! ]+\Z", True, lines), (r"\A\w{2,}\Z", False, words)):
+    if sentence and not reads_as_original:
+      continue
     only = extract(true_raw) - extract(false_raw)
     for candidate in sorted((_.strip() for _ in only if _.strip()), key=len):
       if not re.match(pattern, candidate):
@@ -7192,6 +7202,12 @@ def quoted_cmd(cmd):
   cmd = "\"" + cmd + "\""
   return cmd
 
+# A path as one literal argument: inside double quotes the shell would still expand '$' and backticks.
+def quoted_path(path):
+  for char in ("\\", "\"", "$", "`"):
+    path = path.replace(char, "\\" + char)
+  return "\"" + path + "\""
+
 """
 A Windows path as one argument: a PowerShell command reads it inside single quotes (one written as
 two), and 'certutil' inside double ones - a path with a space in it is otherwise two arguments.
@@ -7277,7 +7293,7 @@ def write_content(content, dest_to_write):
   if settings.TARGET_OS == settings.OS.WINDOWS:
     cmd = settings.WIN_FILE_WRITE_OPERATOR  + win_powershell_path(dest_to_write) + settings.SINGLE_WHITESPACE + "'" + content + "'"
   else:
-    cmd = settings.FILE_WRITE + content + settings.FILE_WRITE_OPERATOR + quoted_cmd(dest_to_write)
+    cmd = settings.FILE_WRITE + content + settings.FILE_WRITE_OPERATOR + quoted_path(dest_to_write)
   return cmd
 
 """
@@ -7294,7 +7310,7 @@ def check_file(remote_file_path):
   if settings.TARGET_OS == settings.OS.WINDOWS:
     cmd = settings.FILE_LIST_WIN + win_powershell_path(remote_file_path)
   else:
-    cmd = settings.FILE_LIST + quoted_cmd(remote_file_path)
+    cmd = settings.FILE_LIST + quoted_path(remote_file_path)
     cmd = add_command_substitution(cmd)
   return cmd
 
@@ -7305,7 +7321,7 @@ def check_file_size(remote_file_path):
   if settings.TARGET_OS == settings.OS.WINDOWS:
     cmd = settings.FILE_SIZE_WIN + win_powershell_path(remote_file_path) + ").Length\""
   else:
-    cmd = settings.FILE_SIZE + quoted_cmd(remote_file_path)
+    cmd = settings.FILE_SIZE + quoted_path(remote_file_path)
     cmd = add_command_substitution(cmd)
   return cmd
 
@@ -7532,9 +7548,9 @@ def file_content_to_read(file_to_read=None):
     cmd = settings.WIN_FILE_READ + win_powershell_path(file_to_read)
   else:
     if settings.EVAL_BASED_STATE:
-      cmd = "(" + settings.FILE_READ + quoted_cmd(file_to_read) + ")"
+      cmd = "(" + settings.FILE_READ + quoted_path(file_to_read) + ")"
     else:
-      cmd = settings.FILE_READ + quoted_cmd(file_to_read)
+      cmd = settings.FILE_READ + quoted_path(file_to_read)
   return cmd, file_to_read
 
 """
@@ -7547,7 +7563,7 @@ def file_readable(separator, timesec, http_request_method, url, vuln_parameter, 
     payloads = time_based_payloads()
   else:
     payloads = tempfile_based_payloads()
-  payload = payloads.condition_check(separator, "-s " + quoted_cmd(file_to_read), timesec, http_request_method)
+  payload = payloads.condition_check(separator, "-s " + quoted_path(file_to_read), timesec, http_request_method)
   if payload is None:
     return True
   exec_time, _, _, _, _ = requests.perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http_request_method, url)
@@ -7652,7 +7668,7 @@ def cleanup_remote_file(execute_cmd, path):
   if settings.TARGET_OS == settings.OS.WINDOWS:
     cmd = settings.WIN_DEL + win_powershell_path(path)
   else:
-    cmd = settings.DEL + quoted_cmd(path)
+    cmd = settings.DEL + quoted_path(path)
   execute_cmd(cmd)
   if path_exists_on_target(execute_cmd(check_file(path))):
     warn_msg = "The file '" + path + "' still appears to exist on the target. Remove it by hand."
@@ -7706,7 +7722,7 @@ def download_file_bytes(execute_cmd, remote_file):
   if settings.TARGET_OS == settings.OS.WINDOWS:
     cmd = settings.WIN_FILE_READ_B64 + remote_file.replace("\\", "\\\\") + "'))\""
   else:
-    cmd = settings.FILE_READ_B64 + quoted_cmd(remote_file)
+    cmd = settings.FILE_READ_B64 + quoted_path(remote_file)
   encoded = execute_cmd(cmd)
   if not encoded:
     return None, False
@@ -7734,7 +7750,7 @@ def file_read_encoded(execute_cmd, file_to_read, technique=None):
   if settings.TARGET_OS == settings.OS.WINDOWS:
     cmd = settings.WIN_FILE_READ_B64 + file_to_read.replace("\\", "\\\\") + "'))\""
   else:
-    cmd = settings.FILE_READ_B64 + quoted_cmd(file_to_read)
+    cmd = settings.FILE_READ_B64 + quoted_path(file_to_read)
   try:
     encoded, fresh = execute_cmd(cmd)
   except Exception:

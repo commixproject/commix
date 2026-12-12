@@ -226,6 +226,13 @@ class TestableValue(unittest.TestCase):
       self.controller.session_handler.check_stored_testable_value = stored
       settings.TESTABLE_VALUE_OPTIMIZED = False
 
+class APathParameterIsKept(unittest.TestCase):
+  """
+  A parameter carried in the path (';jsessionid=') is part of the address every request goes to.
+  """
+  def test_the_url_part_keeps_a_path_parameter(self):
+    self.assertEqual("http://h/p;jsessionid=1", parameters.get_url_part("http://h/p;jsessionid=1?a=1"))
+
 if __name__ == "__main__":
   unittest.main()
 
@@ -1049,3 +1056,79 @@ class AnXmlAttributeIsNamedByItsBareNameToo(unittest.TestCase):
     body = '<root><item csrf_token="abc">1</item></root>'
     for name in ("item@csrf_token", "csrf_token"):
       self.assertEqual(["item@csrf_token"], self._tested(body=body, tested=[name]), name)
+
+class ABodyTheUserTurnsDownIsLeftAsPlainData(unittest.TestCase):
+  """
+  Answering "n" to processing a multipart or GraphQL body leaves it as plain data, cut where plain
+  data is cut: the run goes on with the places that are left rather than ending at the split.
+  """
+  MULTIPART = ('--BB\r\nContent-Disposition: form-data; name="x"\r\n\r\ny\r\n'
+               '--BB\r\nContent-Disposition: form-data; name="host"\r\n\r\n127.0.0.1\r\n--BB--\r\n')
+  GRAPHQL = 'query { ping(addr: "1") { out } }'
+
+  def setUp(self):
+    import copy
+    from unittest import mock
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = dict((name, getattr(menu.options, name)) for name in ("batch", "skip_empty", "data", "test_parameter"))
+    menu.options.batch, menu.options.skip_empty, menu.options.test_parameter = True, False, None
+    settings.IS_MULTIPART = settings.IS_GRAPHQL = settings.IS_JSON = settings.IS_XML = False
+    settings.IGNORE_USER_DEFINED_POST_DATA = False
+    settings.POST_DATA_PARAM_DELIMITER = "&"
+    self.answer = "n"
+    # The question as the run asks it, answered here.
+    def process_data(data_type, http_request_method):
+      if self.answer == "n":
+        settings.IGNORE_USER_DEFINED_POST_DATA = True
+        return False
+      return True
+    self._patch = mock.patch.object(parameters.checks, "process_data", side_effect=process_data)
+    self._patch.start()
+
+  def tearDown(self):
+    self._patch.stop()
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+
+  def test_a_declined_multipart_body_is_cut_as_plain_data(self):
+    try:
+      parameters.do_POST_check(self.MULTIPART, "POST")
+    except SystemExit:
+      self.fail("a declined multipart body ended the run")
+    self.assertFalse(settings.IS_MULTIPART)
+    self.assertEqual("&", settings.POST_DATA_PARAM_DELIMITER)
+
+  def test_a_declined_graphql_body_keeps_the_plain_delimiter(self):
+    parameters.configure_post_data_format(self.GRAPHQL, "POST")
+    self.assertFalse(settings.IS_GRAPHQL)
+    self.assertEqual("&", settings.POST_DATA_PARAM_DELIMITER)
+
+  def _declined(self, body, url):
+    kept = (menu.options.url, menu.options.cookie, settings.INJECTION_LEVEL, list(settings.TESTABLE_PARAMETERS_LIST), list(settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST))
+    menu.options.url, menu.options.cookie, settings.INJECTION_LEVEL = url, None, 1
+    del settings.TESTABLE_PARAMETERS_LIST[:], settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST[:]
+    try:
+      return parameters.do_POST_check(body, "POST")
+    finally:
+      menu.options.url, menu.options.cookie, settings.INJECTION_LEVEL, settings.TESTABLE_PARAMETERS_LIST[:], settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST[:] = kept
+
+  def test_a_declined_body_leaves_the_url_parameters_to_test(self):
+    for body in ('{"addr":"1"}', '<r><addr>1</addr></r>', self.GRAPHQL):
+      try:
+        found = self._declined(body, "http://h.example/x.php?q=x")
+      except SystemExit:
+        self.fail("a declined body ended the run with URL parameters left")
+      self.assertEqual([], found)
+
+  def test_a_declined_body_with_no_other_place_still_ends_the_run(self):
+    with self.assertRaises(SystemExit):
+      self._declined('{"addr":"1"}', "http://h.example/x.php")
+
+  def test_an_accepted_multipart_body_is_still_cut_at_its_parts(self):
+    self.answer = "y"
+    parameters.configure_post_data_format(self.MULTIPART, "POST")
+    self.assertTrue(settings.IS_MULTIPART)
+    self.assertEqual("", settings.POST_DATA_PARAM_DELIMITER)

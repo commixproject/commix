@@ -42,6 +42,10 @@ class RedirectHandler(_urllib.request.HTTPRedirectHandler, object):
   Subclass the HTTPRedirectHandler to make it use our
   Request also on the redirected URL
   """
+  # Where given, 'record' writes down a hop the run follows before the request it asks for is sent.
+  def __init__(self, record=None):
+    self.record = record
+
   def redirect_request(self, request, fp, code, msg, headers, newurl):
     if code in (301, 302, 303, 307, 308):
       settings.REDIRECT_CODE = code
@@ -49,6 +53,8 @@ class RedirectHandler(_urllib.request.HTTPRedirectHandler, object):
         # Not following a redirect is our own decision to remember, not one the user asked for.
         settings.WARNED_HTTP_ERROR_CODES.add(int(code))
         return None
+      if self.record:
+        self.record(request, fp, code, msg, headers)
       target = newurl.replace(' ', '%20')
       carried = dict(request.headers)
       """

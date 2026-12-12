@@ -393,13 +393,13 @@ request.add_option("--tor-port",
                 action="store",
                 dest="tor_port",
                 default=False,
-                help="Set Tor proxy port (Default: 8118).")
+                help="Set Tor proxy port (Default: 9050/9150, or 8123/8118 for HTTP).")
 
 request.add_option("--tor-type",
                 action="store",
                 dest="tor_type",
                 default=None,
-                help="Set Tor proxy type (HTTP (default), SOCKS4 or SOCKS5).")
+                help="Set Tor proxy type (HTTP, SOCKS4 or SOCKS5 (default)).")
 
 request.add_option("--check-tor",
                 action="store_true",

@@ -153,6 +153,9 @@ Name the proxy on one request, where it is an HTTP proxy - a SOCKS one is alread
 def apply_to_request(request, scheme=None):
   if not menu.options.proxy or is_socks():
     return
+  # Named before the proxy is, or the request sent down an HTTPS tunnel names the proxy as its host.
+  if request.type == "https" and not request._tunnel_host and not request.has_header(settings.HOST):
+    request.add_unredirected_header(settings.HOST, request.host)
   request.set_proxy(menu.options.proxy, scheme or settings.SCHEME)
   _authorize(request)
 

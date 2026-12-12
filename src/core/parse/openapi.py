@@ -18,7 +18,6 @@ import re
 import json
 import time
 
-from src.utils import har
 from src.utils import settings
 from src.core.parse import cmdline as menu
 from src.thirdparty import six
@@ -457,15 +456,16 @@ def _fetch(location):
     response = _urllib.request.build_opener(*handlers).open(request, timeout=menu.options.timeout or settings.TIMEOUT)
   except _urllib.error.HTTPError as err:
     # Refused is an answer too, and the file is where the reason for stopping here is looked for.
-    har.collect(request, err.code, getattr(err, "reason", ""), err.info(), "", started, time.time())
+    headers._record_raw(request, err, 0, started)
     raise
   finally:
     # A redirect of the document's own is not one the first target answered with.
     settings.REDIRECT_CODE = redirect_code
+  # Written down as #0: the document is not one of the run's requests, and is not counted as one.
+  headers._record_raw(request, response, 0, started)
   raw = response.read()
-  page = checks.decompress_page(raw, response.info().get("Content-Encoding") or "")
-  har.collect(request, response.getcode(), getattr(response, "reason", ""), response.info(), page, started, time.time(), raw_body=raw)
-  return page
+  # With the address it was finally read from, which a relative server address is taken against.
+  return checks.decompress_page(raw, response.info().get("Content-Encoding") or ""), response.geturl()
 
 """
 The document itself, from wherever it was pointed at.
@@ -476,7 +476,7 @@ def _read_specification():
     info_msg = "Fetching the OpenAPI (Swagger) specification from '" + location + "'."
     settings.print_data_to_stdout(settings.print_info_msg(info_msg))
     try:
-      content = _fetch(location)
+      content, location = _fetch(location)
     except Exception as err:
       err_msg = "Unable to fetch the specification from '" + location + "' (" + str(err) + ")."
       settings.print_data_to_stdout(settings.print_critical_msg(err_msg))

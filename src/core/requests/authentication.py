@@ -25,6 +25,7 @@ from src.utils import settings
 from src.utils import session_handler
 from src.core.requests import headers
 from src.core.requests import redirection
+from src.core.requests import proxy
 from src.utils import common
 from src.core.controller import checks
 from src.thirdparty.colorama import Style
@@ -141,10 +142,11 @@ def _try_credentials_once(url, realm, http_request_method, authentication_type, 
     elif menu.options.tor and menu.options.tor_type == settings.PROXY_TYPE.HTTP:
       opener = _urllib.request.build_opener(_urllib.request.ProxyHandler({settings.SCHEME: menu.options.proxy}), *handlers)
     else:
-      if menu.options.proxy:
-        request.set_proxy(menu.options.proxy, settings.SCHEME)
       opener = _urllib.request.build_opener(*handlers)
     headers.do_check(request)
+    # Named after the headers are settled, since settling them rewrites the address the proxy was named on.
+    if not menu.options.ignore_proxy and not (menu.options.tor and menu.options.tor_type == settings.PROXY_TYPE.HTTP):
+      proxy.apply_to_request(request, request.type)
     # Sent with the attempt itself, as the run sends them, rather than looked up by the realm of a challenge.
     if basic:
       request.add_header(settings.AUTHORIZATION, "Basic " + b64encode((username + ":" + password).encode(settings.DEFAULT_CODEC)).decode())

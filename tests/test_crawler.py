@@ -104,6 +104,18 @@ class EachCrawlDepthReachesOneLevelFurther(_ASite):
     self.assertEqual(set(["http://h/p1.php?a=1", "http://h/p2.php?b=1"]), self._fetched(2))
     self.assertEqual(set(["http://h/p1.php?a=1", "http://h/p2.php?b=1", "http://h/p3.php?c=1"]), self._fetched(3))
 
+class TheStartPageIsAskedForOnce(_ASite):
+  """
+  The page a crawl starts from was asked for twice: once to see it answers, and again to read its links.
+  """
+  pages = {
+    "http://h/index.html": "<html><a href='p.php?a=1'>1</a></html>",
+  }
+
+  def test_the_answer_it_gave_is_read_for_its_links(self):
+    self.assertEqual(["http://h/p.php?a=1"], self._crawl())
+    self.assertEqual(1, self.requested.count("http://h/index.html"))
+
 class WhatASitemapNamesIsKept(_ASite):
   """
   The addresses a sitemap listed were thrown away at the end of the crawl, so '-x' always ended on
@@ -219,6 +231,55 @@ class ASitemapIsHeldToWhatALinkIsHeldTo(_ASite):
     menu.options.scope = r"s\.php"
     self.assertEqual(["http://h/s.php?id=1"], self._crawl("http://h/sitemap.xml", depth=0))
 
+class _ASitemap(_ASite):
+  def setUp(self):
+    super(_ASitemap, self).setUp()
+    settings.SITEMAP_CHECK = True
+
+class ACommentedOutEntryIsNotListed(_ASitemap):
+  """
+  An entry a sitemap has commented out is not one the site lists.
+  """
+  pages = {"http://h/sitemap.xml": "<urlset><url><loc>http://h/s.php?id=1</loc></url>"
+                                   "<!-- <url><loc>http://h/old.php?id=1</loc></url> --></urlset>"}
+
+  def test_a_commented_out_loc_is_not_harvested(self):
+    self.assertEqual(["http://h/s.php?id=1"], self._crawl("http://h/sitemap.xml", depth=0))
+
+class TheSitemapGivenIsTheOneRead(_ASitemap):
+  """
+  A sitemap named with '-x' is read from where it was named, whatever its name ends in.
+  """
+  pages = {"http://h/map.php": "<urlset><url><loc>http://h/s.php?id=1</loc></url></urlset>"}
+
+  def setUp(self):
+    super(TheSitemapGivenIsTheOneRead, self).setUp()
+    self._sitemap_url = menu.options.sitemap_url
+    menu.options.sitemap_url = "http://h/map.php"
+
+  def tearDown(self):
+    menu.options.sitemap_url = self._sitemap_url
+    super(TheSitemapGivenIsTheOneRead, self).tearDown()
+
+  def test_a_sitemap_not_ending_in_xml_is_read_as_given(self):
+    self.assertEqual(["http://h/s.php?id=1"], self._crawl("http://h/map.php", depth=0))
+    self.assertNotIn("http://h/sitemap.xml", self.requested)
+
+class MinedNamesAreJoinedByTheRunsDelimiter(unittest.TestCase):
+  """
+  Names tried as parameters follow the query with the delimiter the run was given.
+  """
+  def setUp(self):
+    self._delimiter = settings.URL_PARAM_DELIMITER
+    settings.URL_PARAM_DELIMITER = ";"
+
+  def tearDown(self):
+    settings.URL_PARAM_DELIMITER = self._delimiter
+
+  def test_the_names_follow_the_query_with_its_own_delimiter(self):
+    url = mining._with("http://h/?a=1;b=2", ["debug", "cmd"])
+    self.assertEqual(3, url.partition("?")[2].count(";"))
+    self.assertNotIn("&", url)
 
 if __name__ == '__main__':
   unittest.main()

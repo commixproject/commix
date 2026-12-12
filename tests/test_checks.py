@@ -696,6 +696,100 @@ class SkippedValueIsAccountedFor(unittest.TestCase):
     settings.VERBOSITY_LEVEL = 0
     self.assertNotIn("was not required", self.summarise(True, "JGX"))
 
+
+class TheSummaryCountsEveryRequestSent(SkippedValueIsAccountedFor):
+  """
+  The total was the count when the finding was first confirmed, so the requests the checks after it
+  sent were left out of it.
+  """
+  def setUp(self):
+    super(TheSummaryCountsEveryRequestSent, self).setUp()
+    self._total = settings.TOTAL_OF_REQUESTS
+
+  def tearDown(self):
+    settings.TOTAL_OF_REQUESTS = self._total
+    super(TheSummaryCountsEveryRequestSent, self).tearDown()
+
+  def test_the_total_is_the_one_when_printed(self):
+    settings.TOTAL_OF_REQUESTS = 80
+    output = self.summarise(False, "127.0.0.1")
+    self.assertIn("with a total of 80 HTTP(S) requests", output)
+
+
+class ALineIsOfferedOnlyWhereTheTrueAnswerReadsLikeThePage(unittest.TestCase):
+  """
+  The line offered as '--string' was taken from the true answer whatever the page without a payload read
+  like, so a value replaced by the payload had a line of its own answer offered.
+  """
+  TRUE, FALSE = "<p>Host is up and running</p>", "<p>Host is down</p>"
+
+  def setUp(self):
+    names = ("BOOLEAN_PRINTED_STATE", "BOOLEAN_TRUE_RAW", "BOOLEAN_FALSE_RAW", "BOOLEAN_TRUE_CODE", "BOOLEAN_FALSE_CODE",
+             "ORIGINAL_PAGE", "TESTABLE_VALUE_OPTIMIZED", "DYNAMIC_MARKINGS", "REFLECTED_VALUE_MARKER")
+    self._state = dict((name, getattr(settings, name)) for name in names)
+    self._options = (menu.options.titles, menu.options.text_only)
+    menu.options.titles = menu.options.text_only = None
+    settings.BOOLEAN_PRINTED_STATE, settings.TESTABLE_VALUE_OPTIMIZED = False, False
+    settings.BOOLEAN_TRUE_CODE = settings.BOOLEAN_FALSE_CODE = None
+    settings.DYNAMIC_MARKINGS, settings.REFLECTED_VALUE_MARKER = [], None
+    settings.BOOLEAN_TRUE_RAW, settings.BOOLEAN_FALSE_RAW = self.TRUE, self.FALSE
+
+  def tearDown(self):
+    for name, value in self._state.items():
+      setattr(settings, name, value)
+    menu.options.titles, menu.options.text_only = self._options
+
+  def test_the_line_where_the_true_answer_is_the_page(self):
+    settings.ORIGINAL_PAGE = self.TRUE
+    self.assertIn("Host is up and running", checks.inferred_boolean_oracle())
+
+  def test_no_line_where_the_true_answer_is_a_page_of_its_own(self):
+    settings.ORIGINAL_PAGE = "<p>Enter an address</p>"
+    hint = checks.inferred_boolean_oracle()
+    self.assertNotIn("Host is up and running", hint)
+    self.assertTrue(hint.startswith("--string="))
+
+class AWrittenCopyIsReadInThePagesOwnCharset(unittest.TestCase):
+  """
+  The copy of a page written out was read in the charset the page before it declared.
+  """
+  class _Page(object):
+    def __init__(self, body, content_type):
+      from email.message import Message
+      self.body, self.headers = body, Message()
+      self.headers["Content-Type"] = content_type
+    def read(self, *args):
+      return self.body
+    def info(self):
+      return self.headers
+    def close(self):
+      pass
+
+  def setUp(self):
+    self._saved = (settings.DEFAULT_PAGE_ENCODING, menu.options.codec, settings.print_data_to_stdout)
+    menu.options.codec = None
+    settings.print_data_to_stdout = lambda text: None
+
+  def tearDown(self):
+    settings.DEFAULT_PAGE_ENCODING, menu.options.codec, settings.print_data_to_stdout = self._saved
+
+  def _copy(self, before, page):
+    checks.decode_page_body(before.body, before)
+    return checks.process_page_content(page, action="encode")
+
+  def test_a_latin_page_after_a_utf8_one(self):
+    before = self._Page(u"<p>café</p>".encode("utf-8"), "text/html; charset=utf-8")
+    self.assertIn(u"café", self._copy(before, self._Page(b"<p>caf\xe9</p>", "text/html; charset=iso-8859-1")))
+
+  def test_a_utf8_page_after_a_latin_one(self):
+    before = self._Page(b"<p>caf\xe9</p>", "text/html; charset=iso-8859-1")
+    self.assertIn(u"café", self._copy(before, self._Page(u"<p>café</p>".encode("utf-8"), "text/html; charset=utf-8")))
+
+  def test_codec_still_outranks_the_page(self):
+    menu.options.codec = "utf-8"
+    before = self._Page(b"<p>x</p>", "text/html; charset=utf-8")
+    self.assertNotIn(u"café", self._copy(before, self._Page(b"<p>caf\xe9</p>", "text/html; charset=iso-8859-1")))
+
 class PagesComparedByTitleAlone(unittest.TestCase):
   """
   What '--titles' compares, where everything around the title moves by itself.
@@ -1186,6 +1280,16 @@ class ALowFixesInTheChecks(unittest.TestCase):
     finally:
       menu.options.auth_cred, menu.options.auth_type = state
 
+  def test_an_at_sign_typed_into_the_password_leaves_the_host_whole(self):
+    state = (menu.options.auth_cred, menu.options.auth_type)
+    try:
+      menu.options.auth_cred = menu.options.auth_type = None
+      url = checks.check_http_s("http://user:p@ss@t.example/a.php?x=1")
+      self.assertEqual("http://t.example/a.php?x=1", url)
+      self.assertEqual("user:p@ss", menu.options.auth_cred)
+    finally:
+      menu.options.auth_cred, menu.options.auth_type = state
+
 class ARemainingLowFixesInTheChecks(unittest.TestCase):
   def test_a_length_alone_is_an_oracle_only_where_a_length_is_what_is_read(self):
     state = (menu.options.lengths, menu.options.null_connection)
@@ -1307,6 +1411,51 @@ class AnUnknownOSFollowsTheAnswerNotTheBanner(unittest.TestCase):
       self.assertEqual([settings.OS.UNIX], targets)
     finally:
       checks_module.define_target_os = original
+
+class AHeaderSkippedAndTestedUnderTwoNames(unittest.TestCase):
+  """
+  A header named by '-p' under one of its names and by '--skip' under another is the same header.
+  """
+  def setUp(self):
+    self._state = (menu.options.test_parameter, menu.options.skip_parameter, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST, settings.print_data_to_stdout)
+    settings.print_data_to_stdout = lambda *args: None
+
+  def tearDown(self):
+    (menu.options.test_parameter, menu.options.skip_parameter, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST, settings.print_data_to_stdout) = self._state
+
+  def test_an_alias_clash_is_refused(self):
+    menu.options.test_parameter, menu.options.skip_parameter = "ua", "User-Agent"
+    with self.assertRaises(SystemExit):
+      checks.check_provided_parameters()
+
+  def test_a_parameter_differing_only_in_case_is_not_a_clash(self):
+    menu.options.test_parameter, menu.options.skip_parameter = "id", "ID"
+    checks.check_provided_parameters()
+
+class AnUnfinishedCharacterLeavesTheRestReadable(unittest.TestCase):
+  """
+  One byte that does not finish its character leaves every whole one in the output read as text.
+  """
+  def test_whole_sequences_are_still_read(self):
+    self.assertEqual("caf?\xa9 r\xe9sum\xe9", checks.decoded_byte_output("caf?\xa9 r\xc3\xa9sum\xc3\xa9"))
+    self.assertEqual("caf\xe9", checks.decoded_byte_output("caf\xe9"))
+
+class APathIsOneLiteralArgument(unittest.TestCase):
+  """
+  A path is one literal argument to the shell: '$', backticks, quotes and backslashes in it are not expanded.
+  """
+  def test_shell_characters_in_a_path_are_not_expanded(self):
+    import os, subprocess, tempfile
+    with tempfile.TemporaryDirectory() as folder:
+      for name in ("a$HOME.txt", "b`true`.txt", "c\"q.txt", "d\\e.txt"):
+        path = os.path.join(folder, name)
+        with open(path, "w") as f:
+          f.write("x" * 7)
+        out = subprocess.run(["/bin/sh", "-c", settings.FILE_READ + checks.quoted_path(path)], stdout=subprocess.PIPE).stdout
+        self.assertEqual(b"x" * 7, out, name)
+
+  def test_an_ordinary_path_is_quoted_as_before(self):
+    self.assertEqual(checks.quoted_cmd("/var/www/a b.txt"), checks.quoted_path("/var/www/a b.txt"))
 
 if __name__ == "__main__":
   unittest.main()

@@ -671,6 +671,13 @@ class AGivenUpTimeoutIsNotReadAsADelay(unittest.TestCase):
     finally:
       settings.PROBE_RESPONSE_TIMES[:], settings.RESPONSE_TIMES[:] = state
 
+class ARedirectToHttpsNamesItsOwnHost(AnHttpProxyFollowsARedirect):
+  """
+  A redirect to an HTTPS address through an HTTP proxy names the new host, not the proxy, as the host it asks.
+  """
+  def test_a_redirect_to_https_names_its_own_host_not_the_proxy(self):
+    self.assertEqual("other.example", self._redirected("https://other.example/next").get_header("Host"))
+
 if __name__ == "__main__":
   unittest.main()
 
@@ -1560,3 +1567,19 @@ class ARequestSentAsideIsRecordedLikeAnyOther(unittest.TestCase):
     self.assertEqual(b"page body", response.read())
     response.close()
     self.assertEqual([], self.har.ENTRIES)
+
+class ThePathIsSentAsItWasTyped(unittest.TestCase):
+  """
+  A ';' or '=' typed into the path was re-encoded on every request, so '/p;jsessionid=1' was asked for as another address.
+  """
+  def _sent(self, url):
+    return headers.encode_non_ascii_url(_urllib.request.Request(url)).get_full_url()
+
+  def test_a_parameter_in_the_path_is_left_as_typed(self):
+    self.assertEqual("http://h/p;jsessionid=1?a=1", self._sent("http://h/p;jsessionid=1?a=1"))
+
+  def test_what_a_request_cannot_carry_is_still_encoded(self):
+    self.assertEqual("http://h/a%20b/caf%C3%A9/%01", self._sent(u"http://h/a b/café/\x01"))
+
+  def test_an_encoded_payload_is_not_encoded_again(self):
+    self.assertEqual("http://h/rest/1%3Bid", self._sent("http://h/rest/1%3Bid"))

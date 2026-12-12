@@ -754,7 +754,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
       resolved = dict((pos, ordinal) for pos, ordinal in results_by_position.items()
                       if ordinal is not None and ordinal != UNRESOLVED_POSITION)
       if len(resolved) >= len(positions) and not settings.INCOMPLETE_OUTPUT:
-        value = "".join(chr(resolved[pos]) for pos in positions)
+        value = checks.decoded_byte_output("".join(chr(resolved[pos]) for pos in positions))
       else:
         # Recorded against the measured length: every position this run was willing to read can be
         # resolved and the output still be the shorter part of a longer one.
@@ -801,7 +801,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
 
       # The halving itself, over the ordinals the character can still be.
       def _bisect_chars(force_full=False):
-        lo = min_ord - 1
+        lo = floor = settings.LOWEST_BYTE if checks.char_pool_expands() else min_ord - 1
         hi = max_ord
         # Confirm the fast path twice; threaded mode re-raises so only the main thread prompts.
         while True:
@@ -904,7 +904,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
             if threaded:
               raise
             _interrupted()
-        return (lo, True) if lo >= min_ord else (None, True)
+        return (lo, True) if lo > floor else (None, True)
 
       ascii_char, from_full_range = _bisect_chars()
 
@@ -1811,6 +1811,8 @@ def resolved_ordinal(asks, char_pool, expands=True):
   126
   >>> resolved_ordinal(lambda _: False, pool) is None
   True
+  >>> resolved_ordinal(lambda _: _ <= 7, pool), resolved_ordinal(lambda _: _ <= 7, pool, expands=False) is None
+  (7, True)
   """
   def _halve(lo, hi):
     while hi - lo > 1:
@@ -1822,12 +1824,13 @@ def resolved_ordinal(asks, char_pool, expands=True):
     return lo
 
   top = max(char_pool)
-  lo = _halve(min(char_pool) - 1, top)
+  floor = settings.LOWEST_BYTE if expands else min(char_pool) - 1
+  lo = _halve(floor, top)
   if lo == top - 1 and asks(top):
     lo = top
     if expands and asks(top + 1) and not asks(settings.HIGHEST_BYTE + 1):
       lo = _halve(top, settings.HIGHEST_BYTE + 1)
-  return lo if lo >= min(char_pool) else None
+  return lo if lo > floor else None
 
 def injection_results(response, TAG, cmd, technique, url, OUTPUT_TEXTFILE, timesec):
 

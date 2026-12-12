@@ -1147,14 +1147,105 @@ class TheAnswerARunStopsOnIsWrittenDown(TheTrafficIsWrittenDown):
     answer, hits, said = self._sent(self._redirecting)
     self.assertEqual("SystemExit", answer)
     self.assertIn("Aborting due to detected HTTP code '302'", said)
-    self.assertIn("] (200):", self._traffic())
-    self.assertNotIn("] (302):", self._traffic())
+    self.assertIn("HTTP response [#7] (200):", self._traffic())
+    self.assertNotIn("HTTP response [#6] (302):", self._traffic())
 
   def test_an_answer_not_named_goes_on_as_before(self):
     settings.ABORT_CODE = [500]
     answer, hits, said = self._sent(lambda handler, number: reply(handler, "page"))
     self.assertEqual(((200, b"page"), 1), (answer, hits))
     self.assertEqual([200], self._recorded_codes())
+
+
+class ARedirectFollowedIsWrittenDownAsItsOwnAnswer(TheTrafficIsWrittenDown):
+  """
+  A redirect the run followed was written nowhere: the request it answered was left open in '-t', the
+  next one glued after it, and the HAR had no entry for it.
+  """
+  def test_the_hop_closes_the_request_it_answers(self):
+    answer, hits, said = self._sent(self._redirecting)
+    written = self._traffic()
+    self.assertEqual(((200, b"login page"), 2), (answer, hits))
+    self.assertLess(written.index("HTTP redirect [#6] (302):"), written.index("HTTP request [#7]:"))
+    self.assertEqual(2, written.count("#" * 77))
+    self.assertIn("Location: /login", written)
+    self.assertEqual([302, 200], self._recorded_codes())
+
+  def test_the_hop_is_shown_with_the_traffic(self):
+    import io, email, contextlib
+    from src.core.requests import headers
+    from src.thirdparty.six.moves import urllib as _urllib
+    self.menu.options.traffic_file, self.menu.options.har = None, None
+    verbosity = settings.VERBOSITY_LEVEL
+    settings.VERBOSITY_LEVEL = 3
+    try:
+      with contextlib.redirect_stdout(io.StringIO()) as said:
+        headers.record_hop(_urllib.request.Request("http://h.example/a"), io.BytesIO(b"moved"), 301, "Moved", email.message_from_string("Location: /b\n\n"))
+    finally:
+      settings.VERBOSITY_LEVEL = verbosity
+    self.assertIn("HTTP redirect [", said.getvalue())
+    self.assertIn("(301):", said.getvalue())
+
+  def test_nothing_is_read_where_nothing_is_kept(self):
+    import email
+    from src.core.requests import headers
+    from src.thirdparty.six.moves import urllib as _urllib
+    self.menu.options.traffic_file, self.menu.options.har = None, None
+    reads = []
+    class Unread(object):
+      def read(self, *args):
+        reads.append(args)
+        return b""
+    headers.record_hop(_urllib.request.Request("http://h.example/a"), Unread(), 302, "Found", email.message_from_string("Location: /b\n\n"))
+    self.assertEqual([], reads)
+
+  def test_the_body_stays_readable_after_it_is_written(self):
+    import io, email
+    from src.core.requests import headers
+    from src.thirdparty.six.moves import urllib as _urllib
+    class Answer(io.BytesIO):
+      pass
+    answer = Answer(b"moved")
+    headers.record_hop(_urllib.request.Request("http://h.example/a"), answer, 302, "Found", email.message_from_string("Location: /b\n\n"))
+    self.assertEqual(b"moved", answer.read())
+
+
+class AnAbortCodeIsReadOnARequestSentOnItsOwn(TheTrafficIsWrittenDown):
+  """
+  The requests a caller times or reads itself (the timing samples, the login) were never checked against
+  '--abort-code', so a run whose session expired there went on.
+  """
+  def _raw(self, respond):
+    import io, contextlib
+    from src.core.requests import headers
+    from src.thirdparty.six.moves import urllib as _urllib
+    with Server(respond) as server, contextlib.redirect_stdout(io.StringIO()) as said:
+      try:
+        answer = headers.send_raw(_urllib.request.Request(server.url("/x.php?addr=1")), policy=False).getcode()
+      except SystemExit:
+        answer = "SystemExit"
+      except _urllib.error.HTTPError as err:
+        answer = err.code
+    return answer, len(server.requests), said.getvalue()
+
+  def test_an_error_answer_it_names_ends_the_run_once_written_down(self):
+    settings.ABORT_CODE = [403]
+    answer, hits, said = self._raw(lambda handler, number: reply(handler, "denied", code=403))
+    self.assertEqual(("SystemExit", 1), (answer, hits))
+    self.assertIn("Aborting due to detected HTTP code '403'", said)
+    self.assertEqual(1, self._traffic().count("HTTP response [#6] (403):"))
+    self.assertEqual([403], self._recorded_codes())
+
+  def test_a_success_answer_it_names_ends_the_run_too(self):
+    settings.ABORT_CODE = [200]
+    answer, hits, said = self._raw(lambda handler, number: reply(handler, "page"))
+    self.assertEqual(("SystemExit", 1), (answer, hits))
+    self.assertEqual([200], self._recorded_codes())
+
+  def test_an_answer_not_named_is_handed_back(self):
+    settings.ABORT_CODE = [500]
+    self.assertEqual((403, 1), self._raw(lambda handler, number: reply(handler, "denied", code=403))[:2])
+    self.assertEqual((200, 1), self._raw(lambda handler, number: reply(handler, "page"))[:2])
 
 
 class ARequestIsWrittenDownAsItWasSent(TheTrafficIsWrittenDown):

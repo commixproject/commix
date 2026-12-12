@@ -290,6 +290,111 @@ class AStoredOutputIsServedOnlyWhereItIsSaidToBe(unittest.TestCase):
     self.assertEqual([], self.sent)
     self.assertTrue(any("session" in str(line) and "--ignore-session" in str(line) for line in self.said))
 
+class _ATimeRelatedRead(unittest.TestCase):
+  """
+  The single-threaded time-related read driven against a stand-in target that answers late for the bytes given.
+  """
+  class Quit(Exception):
+    pass
+
+  def _read(self, data, stored_partial=None, quit_at_end=False):
+    import io, types, contextlib
+    from unittest import mock
+    from src.core.controller import injector, checks, execution
+    from src.core.requests import requests
+    from src.utils import session_handler
+    stored = []
+    fake = types.SimpleNamespace(get_length=lambda sep, cmd, cand, *a, **k: ("L", cand), condition_check=lambda *a, **k: ("L", 0),
+                                 get_char=lambda sep, cmd, pos, cand, *a, **k: (pos, cand, k.get("operator", "-le")))
+    # Late (100) for a length or an ordinal the stand-in output satisfies, on time (0) otherwise.
+    def perform(prefix, suffix, whitespace, payload, vuln_parameter, *args):
+      if payload[0] == "L":
+        return (100 if payload[1] <= len(data) else 0), vuln_parameter, payload, prefix, suffix
+      pos, cand, op = payload
+      late = cand <= data[pos - 1] if op == "-le" else cand == data[pos - 1]
+      return (100 if late else 0), vuln_parameter, payload, prefix, suffix
+    real_display = checks.progress_display_text
+    def display(chars, furthest, total):
+      if quit_at_end and furthest == total:
+        raise KeyboardInterrupt()
+      return real_display(chars, furthest, total)
+    def quit_now(*args):
+      raise self.Quit()
+    patches = [mock.patch.object(execution, "select_payloads_module", lambda technique: fake),
+               mock.patch.object(session_handler, "export_stored_cmd", lambda *args: stored_partial),
+               mock.patch.object(session_handler, "store_cmd", lambda url, cmd, value, vuln_parameter: stored.append(value)),
+               mock.patch.object(injector, "retrieval_concurrency", lambda: 1),
+               mock.patch.object(checks, "time_related_attaks_msg", lambda *args, **kwargs: None),
+               mock.patch.object(checks, "warm_up_response_baseline", lambda *args, **kwargs: None),
+               mock.patch.object(checks, "handle_exploitation_interrupt", quit_now),
+               mock.patch.object(checks, "progress_display_text", display),
+               mock.patch.object(requests, "perform_injection", perform),
+               mock.patch.object(menu.options, "ignore_session", False),
+               mock.patch.object(menu.options, "disable_stats", True),
+               mock.patch.object(settings, "ADJUST_TIME_DELAY_CHOICE", False),
+               mock.patch.object(settings, "TARGET_OS", settings.OS.UNIX),
+               mock.patch.object(settings, "RESUME_PARTIAL_OUTPUT", True),
+               mock.patch.object(settings, "CALIBRATED_TIMESEC", None)]
+    patches += [mock.patch.object(settings, name, getattr(settings, name)) for name in ("DETECTION_PHASE", "EXPLOITATION_PHASE", "INCOMPLETE_OUTPUT", "JITTER_SEEN", "ADJUST_TIME_DELAY_DISABLED")]
+    for patch in patches:
+      patch.start()
+    result = None
+    try:
+      with contextlib.redirect_stdout(io.StringIO()):
+        if quit_at_end:
+          self.assertRaises(self.Quit, injector.time_related_injection, ";", 100, "TAG", "id", "", "", " ", 1, "GET", "http://t/", "a", "", None, None, 0, settings.INJECTION_TECHNIQUE.TIME_BASED)
+        else:
+          result = injector.time_related_injection(";", 100, "TAG", "id", "", "", " ", 1, "GET", "http://t/", "a", "", None, None, 0, settings.INJECTION_TECHNIQUE.TIME_BASED)
+    finally:
+      for patch in patches:
+        patch.stop()
+    return result, stored
+
+class AValueReadWholeBeforeAQuitIsKeptAsText(_ATimeRelatedRead):
+  """
+  Quitting once every character was read keeps the answer as text: a UTF-8 target's accented letter
+  is stored as the one character it is, not as the two bytes it was read as.
+  """
+  def test_the_stored_answer_is_the_decoded_text(self):
+    _, stored = self._read([99, 97, 102, 195, 169], stored_partial=settings.PARTIAL_VALUE_MARKER + "5:1=99,2=97,3=102", quit_at_end=True)
+    self.assertEqual(["caf\xe9"], stored)
+
+class AByteBelowThePoolIsStillRead(_ATimeRelatedRead):
+  """
+  A control byte below the lowest character the run asks about first is still read, as the boolean read does.
+  """
+  def test_a_low_byte_comes_back_as_itself(self):
+    result, _ = self._read([97, 3, 98])
+    self.assertEqual("a\x03b", result[1])
+
+class TheFileOracleIsReAskedAsAPageNotADelay(unittest.TestCase):
+  """
+  A tempfile finding leaves the timing switch on, and with it on a request hands back its time rather
+  than its page - so the re-ask has to turn it off, or every answer reads as none and the finding goes.
+  """
+  def test_every_answer_is_asked_with_the_switch_off_and_it_is_put_back(self):
+    import types
+    from unittest import mock
+    from src.core.techniques.tempfile_based import tfb_handler
+    from src.core.techniques.boolean_based import bb_injector
+    from src.core.controller import checks
+    seen = []
+    def answer(payload, *args):
+      seen.append(settings.TIME_RELATED_ATTACK)
+      return payload[3], "addr"
+    channel = types.SimpleNamespace(prefix="", suffix="", whitespace=" ", http_request_method="GET", url="http://t/", vuln_parameter="addr")
+    key = ("http://t/", "addr", ";")
+    with mock.patch.dict(tfb_handler._ORACLE_CHANNEL_CACHE, {key: channel}), \
+         mock.patch.dict(tfb_handler._ORACLE_FILES, {key: "/tmp/OUTPUT.txt"}), \
+         mock.patch.object(tfb_handler, "_oracle_payloads", lambda: types.SimpleNamespace(oracle_decision=lambda sep, tag, n, f, holds: (sep, tag, f, holds))), \
+         mock.patch.object(bb_injector, "answer", answer), \
+         mock.patch.object(checks, "restore_oracle", lambda key: None), \
+         mock.patch.object(settings, "TIME_RELATED_ATTACK", True):
+      self.assertTrue(tfb_handler.oracle_reasked("http://t/", "addr", ";", 2))
+      self.assertTrue(settings.TIME_RELATED_ATTACK)
+    self.assertEqual([False] * 4, seen)
+
+
 if __name__ == "__main__":
   unittest.main()
 

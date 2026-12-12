@@ -41,10 +41,10 @@ def _candidates():
 The URL with the given names appended, each carrying a value the target has no reason to know.
 """
 def _with(url, names):
-  query = "&".join(name + "=" + _decoy() for name in names)
+  query = settings.URL_PARAM_DELIMITER.join(name + "=" + _decoy() for name in names)
   # Ahead of any fragment: put behind one, the names are never sent.
   base, hash_mark, fragment = url.partition("#")
-  return base + ("&" if "?" in base else "?") + query + hash_mark + fragment
+  return base + (settings.URL_PARAM_DELIMITER if "?" in base else "?") + query + hash_mark + fragment
 
 """
 Whether the request posts a form, whose fields a target reads apart from its query.

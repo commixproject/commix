@@ -857,7 +857,7 @@ def main(filename, url, http_request_method):
           menu.options.data = settings.USER_DEFINED_POST_DATA = settings.USER_DEFINED_POST_DATA + settings.POST_DATA_PARAM_DELIMITER + settings.POST_DATA_PARAM_DELIMITER.join(name + "=" + settings.MINED_PARAMETER_VALUE for name in mined)
       mined = mining.mine_parameters(url, http_request_method)
       if mined:
-        url = url + ("&" if "?" in url else "?") + "&".join(name + "=" + settings.MINED_PARAMETER_VALUE for name in mined)
+        url = url + (settings.URL_PARAM_DELIMITER if "?" in url else "?") + settings.URL_PARAM_DELIMITER.join(name + "=" + settings.MINED_PARAMETER_VALUE for name in mined)
 
     # Retrieve everything from the supported enumeration options.
     if menu.options.enum_all:
@@ -1016,6 +1016,7 @@ def run():
         else:
           err_msg = "Unable to establish a connection with the target URL."
           settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
+          raise SystemExit(settings.EXIT_FAILURE)
 
       else:
         output_href = []

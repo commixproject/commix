@@ -123,7 +123,16 @@ read.
 """
 def _latest_version():
   try:
-    response = _urllib.request.urlopen('https://raw.githubusercontent.com/commixproject/commix/master/src/utils/settings.py', timeout=settings.TIMEOUT, context=settings.verified_context())
+    handlers = [_urllib.request.HTTPSHandler(context=settings.verified_context())]
+    request = _urllib.request.Request('https://raw.githubusercontent.com/commixproject/commix/master/src/utils/settings.py')
+    # Out through the run's HTTP proxy or Tor, as every other request; a SOCKS one is already beneath the socket.
+    if menu.options.proxy and not menu.options.ignore_proxy and (settings.PROXY_SCHEME or "http").lower() not in settings.SOCKS_SCHEMES:
+      handlers.append(_urllib.request.ProxyHandler({"https": menu.options.proxy}))
+      # With the credentials the proxy asks for, as every other request carries them.
+      from src.core.requests import proxy
+      if proxy.authorization_header():
+        request.add_unredirected_header("Proxy-Authorization", proxy.authorization_header())
+    response = _urllib.request.build_opener(*handlers).open(request, timeout=settings.TIMEOUT)
     try:
       content = response.read()
     finally:

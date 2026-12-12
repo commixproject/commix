@@ -189,6 +189,38 @@ class TheSpecificationIsFetchedTheWayTheRunSendsItsRequests(_ASpecification):
       del har.ENTRIES[:]
       har.ENTRIES.extend(saved)
 
+class TheFetchIsWrittenToTheTrafficFileUncounted(TheSpecificationIsFetchedTheWayTheRunSendsItsRequests):
+  """
+  The document went to the HAR but not to '-t', so the request a refused run stopped on was missing there.
+  """
+  def setUp(self):
+    super(TheFetchIsWrittenToTheTrafficFileUncounted, self).setUp()
+    self._traffic = (menu.options.traffic_file, settings.TOTAL_OF_REQUESTS)
+    menu.options.traffic_file = os.path.join(self.directory, "traffic.txt")
+    settings.TOTAL_OF_REQUESTS = 0
+
+  def tearDown(self):
+    menu.options.traffic_file, settings.TOTAL_OF_REQUESTS = self._traffic
+    super(TheFetchIsWrittenToTheTrafficFileUncounted, self).tearDown()
+
+  def _written(self):
+    with open(menu.options.traffic_file, encoding="utf-8") as traffic:
+      return traffic.read()
+
+  def test_a_document_read_is_written_as_number_zero(self):
+    openapi._read_specification()
+    written = self._written()
+    self.assertEqual((1, 1), (written.count("HTTP request [#0]:"), written.count("HTTP response [#0] (200):")))
+    self.assertIn("GET /spec.json HTTP/1.1", written)
+    self.assertEqual(0, settings.TOTAL_OF_REQUESTS)
+
+  def test_a_document_refused_is_written_too(self):
+    menu.options.openapi = menu.options.openapi.replace("/spec.json", "/refused")
+    with self.assertRaises(SystemExit):
+      openapi._read_specification()
+    self.assertEqual(1, self._written().count("HTTP response [#0] (403):"))
+    self.assertEqual(0, settings.TOTAL_OF_REQUESTS)
+
 class ARedirectedSpecificationIsFollowedAsTheRunsOwnRequests(_ASpecification):
   """
   Redirected to another host, the document was fetched around '--proxy' with the run's cookie,
@@ -243,6 +275,15 @@ class ARedirectedSpecificationIsFollowedAsTheRunsOwnRequests(_ASpecification):
   def test_the_first_target_is_not_taken_for_redirected(self):
     openapi._read_specification()
     self.assertEqual("", settings.REDIRECT_CODE)
+
+class RelativeServersHangOffWhereTheDocumentWasFound(ARedirectedSpecificationIsFollowedAsTheRunsOwnRequests):
+  """
+  A relative server address is taken against where the document was read from, which after a
+  redirect is not the address the run was pointed at.
+  """
+  def test_relative_servers_hang_off_where_the_document_was_found(self):
+    content, origin = openapi._read_specification()
+    self.assertEqual("http://localhost:1", origin)
 
 if __name__ == '__main__':
   unittest.main()

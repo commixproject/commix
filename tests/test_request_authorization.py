@@ -176,5 +176,32 @@ class TheDictionaryAttackSendsEachPairWhateverTheRealm(unittest.TestCase):
         self.assertIs(True, self._tries(challenge, "digest", self.PAIR[1]))
         self.assertIs(False, self._tries(challenge, "digest", "wrong"))
 
+class TheDictionaryAttackGoesThroughTheProxy(unittest.TestCase):
+  """
+  Every guessed pair goes out through the run's proxy, with its credentials, as every other request does.
+  """
+  def setUp(self):
+    self._state = (menu.options.proxy, menu.options.proxy_cred, menu.options.ignore_proxy, menu.options.tor, settings.PROXY_SCHEME, settings.SCHEME)
+    menu.options.proxy, menu.options.proxy_cred, menu.options.ignore_proxy, menu.options.tor = "127.0.0.1:18093", "pu:pp", False, False
+    settings.PROXY_SCHEME, settings.SCHEME = "http", "http"
+
+  def tearDown(self):
+    (menu.options.proxy, menu.options.proxy_cred, menu.options.ignore_proxy, menu.options.tor, settings.PROXY_SCHEME, settings.SCHEME) = self._state
+
+  def test_each_attempt_is_sent_to_the_proxy_with_its_credentials(self):
+    from src.core.requests import authentication
+    sent = []
+    class Opener(object):
+      def open(self, request, timeout=None):
+        sent.append(request)
+        raise IOError("stopped")
+    saved = authentication._urllib.request.build_opener
+    authentication._urllib.request.build_opener = lambda *handlers: Opener()
+    try:
+      authentication._try_credentials_once("http://t.example/a?b=1", "r", "GET", "basic", "u", "p")
+    finally:
+      authentication._urllib.request.build_opener = saved
+    self.assertEqual(("127.0.0.1:18093", True), (sent[0].host, sent[0].has_header("Proxy-authorization")))
+
 if __name__ == "__main__":
   unittest.main()
