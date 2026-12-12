@@ -110,18 +110,6 @@ def http_response(headers, code):
 Print HTTP response headers / Body.
 """
 def print_http_response(response_headers, code, page):
-  try:
-    # A redirect this answer was reached through is checked as well as the answer itself.
-    if settings.REDIRECT_CODE and int(settings.REDIRECT_CODE) in settings.ABORT_CODE:
-      code = settings.REDIRECT_CODE
-    if int(code) in settings.ABORT_CODE:
-      err_msg = "Aborting due to detected HTTP code '" + str(code) + "'. "
-      settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
-      raise SystemExit(settings.EXIT_FAILURE)
-  except (ValueError, TypeError):
-    warn_msg = "Skipping abort check due to invalid (or missing) HTTP response code '" + str(code) + "'"
-    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
-
   if settings.VERBOSITY_LEVEL >= 3 or menu.options.traffic_file:
     if settings.VERBOSITY_LEVEL >= 3:
       # Blank line separating this response block from the request block printed before it.
@@ -144,6 +132,20 @@ def print_http_response(response_headers, code, page):
   if settings.VERBOSITY_LEVEL >= 3:
     # Blank line closing out this traffic block before whatever's printed next.
     settings.print_data_to_stdout("")
+
+  # Checked once the answer is written down, so the one the run stops on is recorded like the rest.
+  abort_code = code
+  try:
+    # A redirect this answer was reached through is checked as well as the answer itself.
+    if settings.REDIRECT_CODE and int(settings.REDIRECT_CODE) in settings.ABORT_CODE:
+      abort_code = settings.REDIRECT_CODE
+    if int(abort_code) in settings.ABORT_CODE:
+      err_msg = "Aborting due to detected HTTP code '" + str(abort_code) + "'. "
+      settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
+      raise SystemExit(settings.EXIT_FAILURE)
+  except (ValueError, TypeError):
+    warn_msg = "Skipping abort check due to invalid (or missing) HTTP response code '" + str(abort_code) + "'"
+    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
 
 """
 The realm a WWW-Authenticate challenge names, wherever among its parameters it sits - None where it names none.
@@ -483,6 +485,8 @@ def check_http_traffic(request):
       # The body is framed as chunks already, so the client must not frame it a second time.
       if menu.options.chunked:
         kwargs["encode_chunked"] = False
+      # The first write of a request is its header block, and what follows it the body.
+      self._request_part = "head"
       return http_client.request(self, method, url, body, headers, **kwargs)
 
     # Write the request out, printing it first where the traffic is being shown.
@@ -492,10 +496,14 @@ def check_http_traffic(request):
       # Headers end with a blank line, so the next send() starts the body.
 
       ends_with_blank_line = headers.endswith(settings.END_LINE.CRLF + settings.END_LINE.CRLF)
-      request_http_headers = str(headers).split(settings.END_LINE.CRLF)
-      unique_request_http_headers = []
-      [unique_request_http_headers.append(item) for item in request_http_headers if item not in unique_request_http_headers]
-      request_http_headers = [x for x in unique_request_http_headers if x]
+      part = getattr(self, "_request_part", "head")
+      if part == "head":
+        request_http_headers = [x for x in str(headers).split(settings.END_LINE.CRLF) if x]
+      else:
+        # The body as sent, blank and repeated lines included - in the file after the line that ends the headers.
+        request_http_headers = str(headers).split(settings.END_LINE.CRLF)
+        if part == "body" and menu.options.traffic_file:
+          logs.log_traffic(settings.END_LINE.LF)
       for header in request_http_headers:
         if settings.VERBOSITY_LEVEL >= 2:
           settings.print_data_to_stdout(settings.print_traffic(header))
@@ -506,6 +514,8 @@ def check_http_traffic(request):
       elif not ends_with_blank_line and settings.USER_DEFINED_POST_DATA and settings.VERBOSITY_LEVEL == 2:
         settings.print_data_to_stdout("")
       http_client.send(self, req)
+      # Moved on once the write is done, so a tunnel opened for the header block is read as one too.
+      self._request_part = "body" if part == "head" else "rest"
 
   class connection_handler(_urllib.request.HTTPSHandler, _urllib.request.HTTPHandler, object):
     """
@@ -705,6 +715,9 @@ def check_http_traffic(request):
       # Handle server-set cookies.
       if not menu.options.drop_set_cookie:
         cookies.handle_server_cookies(response)
+      # The page as it was read back, the way the error path below records it - what a file like
+      # this is opened for is the answer, and the bytes it arrived compressed in are not it.
+      har.collect(request, code, getattr(response, "reason", ""), response.info(), page, started, time.time(), raw_body=_raw_body)
       print_http_response(response_headers, code, page)
       # Checks regarding a potential CAPTCHA protection mechanism.
       checks.captcha_check(page)
@@ -714,9 +727,6 @@ def check_http_traffic(request):
       checks.blocked_ip(page)
       # Whatever shell or interpreter the page is reporting an error from.
       checks.parse_errors(page)
-      # The page as it was read back, the way the error path below records it - what a file like
-      # this is opened for is the answer, and the bytes it arrived compressed in are not it.
-      har.collect(request, code, getattr(response, "reason", ""), response.info(), page, started, time.time(), raw_body=_raw_body)
       stability.reset_connection_error_budget()
       return response
 
@@ -738,6 +748,8 @@ def check_http_traffic(request):
         page, response_headers, code = hooks.postprocess(page, response_headers, code)
       # Kept on the error for a reader after this one, the body itself being readable once.
       err.page_text = page
+      # An error code is an answer like any other, and the one worth having in the file most.
+      har.collect(request, code, getattr(err, "reason", ""), err.info(), page, started, time.time())
       print_http_response(response_headers, code, page)
       # WAF/CAPTCHA/block pages are usually served as error codes - check the body here too.
       checks.captcha_check(page)
@@ -745,8 +757,6 @@ def check_http_traffic(request):
       checks.blocked_ip(page)
       # A shell error is at least as likely to come back as a 500 as it is with a 200.
       checks.parse_errors(page)
-      # An error code is an answer like any other, and the one worth having in the file most.
-      har.collect(request, code, getattr(err, "reason", ""), err.info(), page, started, time.time())
 
       if (not settings.PERFORM_CRACKING and \
       not settings.IS_JSON and \

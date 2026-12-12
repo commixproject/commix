@@ -1574,3 +1574,57 @@ class AUserCommandIsNotFinishedFromAnInterruptedRun(unittest.TestCase):
       self.session.store_cmd = saved_store
     self.assertEqual([False, True], seen)
     self.assertTrue(settings.RESUME_PARTIAL_OUTPUT)
+
+
+class AQuitInASingleThreadKeepsWhatWasRead(unittest.TestCase):
+  """
+  Quitting a single-threaded time-related reading ends the run on the spot, and the characters it had
+  read were never stored: the next run began again from the first. The threaded reading stores them.
+  """
+  class Quit(Exception):
+    pass
+
+  def _read(self):
+    import io, sys, contextlib
+    import unittest.mock as mock
+    from src.core.controller import injector, checks
+    from src.core.requests import requests
+    from src.utils import session_handler
+    stored, timed = [], []
+    def perform(prefix, suffix, whitespace, payload, vuln_parameter, *args):
+      caller = sys._getframe(1).f_code.co_name
+      if caller in ("_char_delayed", "_delayed"):
+        raise KeyboardInterrupt()
+      # The oracle check pairs a question that cannot hold with one that must: only the second is late.
+      if caller == "_probe_time":
+        timed.append(caller)
+        return (100 if len(timed) % 2 == 0 else 0), vuln_parameter, payload, prefix, suffix
+      return 0, vuln_parameter, payload, prefix, suffix
+    def quit_now(*args):
+      raise self.Quit()
+    patches = [mock.patch.object(session_handler, "export_stored_cmd", lambda *args: settings.PARTIAL_VALUE_MARKER + "4:1=65"),
+               mock.patch.object(session_handler, "store_cmd", lambda url, cmd, value, vuln_parameter: stored.append(value)),
+               mock.patch.object(injector, "retrieval_concurrency", lambda: 1),
+               mock.patch.object(checks, "time_related_attaks_msg", lambda *args, **kwargs: None),
+               mock.patch.object(checks, "warm_up_response_baseline", lambda *args, **kwargs: None),
+               mock.patch.object(checks, "handle_exploitation_interrupt", quit_now),
+               mock.patch.object(requests, "perform_injection", perform),
+               mock.patch.object(menu.options, "ignore_session", False),
+               mock.patch.object(settings, "ADJUST_TIME_DELAY_CHOICE", False),
+               mock.patch.object(settings, "TARGET_OS", settings.OS.UNIX),
+               mock.patch.object(settings, "RESUME_PARTIAL_OUTPUT", True),
+               mock.patch.object(settings, "CALIBRATED_TIMESEC", None)]
+    # Put back as they were: the reading sets them for the run it belongs to.
+    patches += [mock.patch.object(settings, name, getattr(settings, name)) for name in ("DETECTION_PHASE", "EXPLOITATION_PHASE", "INCOMPLETE_OUTPUT", "JITTER_SEEN", "ADJUST_TIME_DELAY_DISABLED")]
+    for patch in patches:
+      patch.start()
+    try:
+      with contextlib.redirect_stdout(io.StringIO()):
+        self.assertRaises(self.Quit, injector.time_related_injection, ";", 100, "TAG", "id", "", "", " ", 1, "GET", "http://t/", "a", "", None, None, 0, settings.INJECTION_TECHNIQUE.TIME_BASED)
+    finally:
+      for patch in patches:
+        patch.stop()
+    return stored
+
+  def test_what_was_read_is_stored_before_the_question(self):
+    self.assertEqual([settings.PARTIAL_VALUE_MARKER + "4:1=65"], self._read())

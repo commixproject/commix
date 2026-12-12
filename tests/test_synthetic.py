@@ -1093,6 +1093,115 @@ class ARedirectNotFollowedIsTheAnswer(RequestThroughTheRunsOwnPath):
     self.assertEqual(((200, b"login page"), 2), (answer, hits))
 
 
+class TheTrafficIsWrittenDown(RequestThroughTheRunsOwnPath):
+  """
+  The same request with '-t' and '--har' given, each to a file of its own.
+  """
+  def setUp(self):
+    super(TheTrafficIsWrittenDown, self).setUp()
+    from src.utils import har
+    self.har = har
+    self.directory = tempfile.mkdtemp(prefix="commix-traffic-")
+    self._recording = (self.menu.options.traffic_file, self.menu.options.har, list(har.ENTRIES))
+    del har.ENTRIES[:]
+    self.menu.options.traffic_file = os.path.join(self.directory, "traffic.txt")
+    self.menu.options.har = os.path.join(self.directory, "run.har")
+
+  def tearDown(self):
+    self.menu.options.traffic_file, self.menu.options.har, entries = self._recording
+    del self.har.ENTRIES[:]
+    self.har.ENTRIES.extend(entries)
+    shutil.rmtree(self.directory, ignore_errors=True)
+    super(TheTrafficIsWrittenDown, self).tearDown()
+
+  def _traffic(self):
+    with open(self.menu.options.traffic_file, encoding="utf-8") as traffic:
+      return traffic.read()
+
+  def _recorded_codes(self):
+    return [entry["response"]["status"] for entry in self.har.ENTRIES]
+
+
+class TheAnswerARunStopsOnIsWrittenDown(TheTrafficIsWrittenDown):
+  """
+  The answer '--abort-code' stops the run on was the one left out of '-t' and the HAR - a run stopping
+  at its first answer wrote no HAR at all.
+  """
+  def test_an_error_answer(self):
+    settings.ABORT_CODE = [403]
+    answer, hits, said = self._sent(lambda handler, number: reply(handler, "denied", code=403))
+    self.assertEqual(("SystemExit", 1), (answer, hits))
+    self.assertIn("Aborting due to detected HTTP code '403'", said)
+    self.assertEqual(1, self._traffic().count("HTTP response [#6] (403):"))
+    self.assertEqual([403], self._recorded_codes())
+
+  def test_a_success_answer(self):
+    settings.ABORT_CODE = [200]
+    answer, hits, said = self._sent(lambda handler, number: reply(handler, "page"))
+    self.assertEqual(("SystemExit", 1), (answer, hits))
+    self.assertEqual(1, self._traffic().count("HTTP response [#6] (200):"))
+    self.assertEqual([200], self._recorded_codes())
+
+  def test_an_answer_reached_through_a_redirect_is_written_with_its_own_code(self):
+    settings.ABORT_CODE = [302]
+    answer, hits, said = self._sent(self._redirecting)
+    self.assertEqual("SystemExit", answer)
+    self.assertIn("Aborting due to detected HTTP code '302'", said)
+    self.assertIn("] (200):", self._traffic())
+    self.assertNotIn("] (302):", self._traffic())
+
+  def test_an_answer_not_named_goes_on_as_before(self):
+    settings.ABORT_CODE = [500]
+    answer, hits, said = self._sent(lambda handler, number: reply(handler, "page"))
+    self.assertEqual(((200, b"page"), 1), (answer, hits))
+    self.assertEqual([200], self._recorded_codes())
+
+
+class ARequestIsWrittenDownAsItWasSent(TheTrafficIsWrittenDown):
+  """
+  '-t' and '-v 2' left out every line of a request seen once already, and every blank one: a multipart
+  body lost the boundary of each part after the first, the values that repeated, and the line that
+  ends the headers.
+  """
+  BODY = "--BB\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--BB\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\n1\r\n--BB--\r\n"
+
+  def _posted(self, body=None, content_type="multipart/form-data; boundary=BB"):
+    import io, contextlib
+    from src.core.requests import headers, requests, stability
+    from src.thirdparty.six.moves import urllib as _urllib
+    stability.clear_gave_up_on_timeout()
+    with Server(lambda handler, number: reply(handler, "page")) as server, contextlib.redirect_stdout(io.StringIO()) as said:
+      request = _urllib.request.Request(server.url("/x.php"), data=(body or self.BODY).encode("utf-8"))
+      request.add_header("Content-Type", content_type)
+      headers.do_check(request)
+      requests.get_request_response(request).read()
+    return server.requests[0]["body"].decode("utf-8"), said.getvalue()
+
+  def test_the_body_is_written_line_for_line_after_the_headers(self):
+    received, said = self._posted()
+    self.assertEqual(self.BODY, received)
+    written = self._traffic().split("HTTP response [#")[0]
+    self.assertIn("Connection: close\n\n" + self.BODY.replace("\r\n", "\n"), written)
+
+  def test_blank_lines_a_body_starts_with_are_kept(self):
+    body = "\r\n\r\nx=1\r\nx=1"
+    received, said = self._posted(body, "text/plain")
+    self.assertEqual(body, received)
+    self.assertIn("Connection: close\n\n\n\nx=1\nx=1", self._traffic())
+
+  def test_it_is_shown_the_same_way(self):
+    settings.VERBOSITY_LEVEL = 2
+    received, said = self._posted()
+    self.assertEqual(3, said.count("--BB"))
+    self.assertEqual(2, said.count("form-data; name="))
+
+  def test_a_request_without_a_body_has_no_blank_line(self):
+    answer, hits, said = self._sent(lambda handler, number: reply(handler, "page"))
+    written = self._traffic().split("HTTP response [#")[0]
+    self.assertNotIn("\n\n", written.rstrip("\n"))
+    self.assertIn("Host: 127.0.0.1", written)
+
+
 class RetryOnReadsAnErrorPageToo(RequestThroughTheRunsOwnPath):
   """
   '--retry-on' was matched only on pages served as a success, so the interstitial it exists for - a

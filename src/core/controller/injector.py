@@ -762,6 +762,11 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
         value = settings.PARTIAL_VALUE_MARKER + str(full_output_length) + ":" + pairs
       session_handler.store_cmd(url, cmd, value, vuln_parameter)
 
+    # A quit answered here ends the run at once, so what has been read is kept before the question, as the threaded path keeps it.
+    def _interrupted():
+      _save_progress()
+      checks.handle_exploitation_interrupt(filename, url)
+
     # Resolve one character of the output, by halving the range its value lies in.
     def _bisect_once(num_of_chars, char_pool):
       nonlocal timesec
@@ -835,13 +840,13 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
                 except KeyboardInterrupt:
                   if threaded:
                     raise
-                  checks.handle_exploitation_interrupt(filename, url)
+                  _interrupted()
               return low_delayed, True
             break
           except KeyboardInterrupt:
             if threaded:
               raise
-            checks.handle_exploitation_interrupt(filename, url)
+            _interrupted()
 
         if not force_full:
           with observed_chars_lock:
@@ -862,7 +867,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
               except KeyboardInterrupt:
                 if threaded:
                   raise
-                checks.handle_exploitation_interrupt(filename, url)
+                _interrupted()
             if saturated:
               break
 
@@ -883,7 +888,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
               except KeyboardInterrupt:
                 if threaded:
                   raise
-                checks.handle_exploitation_interrupt(filename, url)
+                _interrupted()
             if nlo >= 0:
               # The value may be outside this set; boundary validation catches and escalates misses.
               return narrowed[nlo], False
@@ -898,7 +903,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
           except KeyboardInterrupt:
             if threaded:
               raise
-            checks.handle_exploitation_interrupt(filename, url)
+            _interrupted()
         return (lo, True) if lo >= min_ord else (None, True)
 
       ascii_char, from_full_range = _bisect_chars()
@@ -927,7 +932,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
           except KeyboardInterrupt:
             if threaded:
               raise
-            checks.handle_exploitation_interrupt(filename, url)
+            _interrupted()
         if ascii_char is None:
           conn_error_flag = True
           with timesec_lock:
@@ -958,7 +963,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
           except KeyboardInterrupt:
             if threaded:
               raise
-            checks.handle_exploitation_interrupt(filename, url)
+            _interrupted()
             continue
           if validated:
             break
@@ -1058,7 +1063,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
           try:
             validated = candidate is not None and _validate(candidate, timesec)
           except KeyboardInterrupt:
-            checks.handle_exploitation_interrupt(filename, url)
+            _interrupted()
             continue
           if validated:
             return num_of_chars, candidate, False
