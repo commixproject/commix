@@ -34,10 +34,10 @@ def get_url_part(url):
   return url_part
 
 """
-Grab the value out of a plain 'key=value' fragment.
+Grab the value out of a plain 'key=value' fragment: everything after the first '=', line breaks included.
 """
 def get_kv_value(parameter):
-  value = re.findall(r'=(.*)', parameter)
+  value = re.findall(r'=(.*)', parameter, re.S)
   value = ''.join(value)
   return value
 
@@ -587,6 +587,17 @@ def json_int_check(parameter, value):
   return parameter
 
 """
+Whether the body is to be processed as the format found: asked once per target, a "no" kept like a "yes".
+"""
+def format_accepted(data_type, http_request_method):
+  if data_type in settings.DECLINED_BODY_FORMATS:
+    return False
+  accepted = checks.process_data(data_type, http_request_method)
+  if not accepted:
+    settings.DECLINED_BODY_FORMATS.append(data_type)
+  return accepted
+
+"""
 Detect the POST body's data format (JSON/XML/plain) and set the relevant settings.
 """
 def configure_post_data_format(parameter, http_request_method):
@@ -598,24 +609,30 @@ def configure_post_data_format(parameter, http_request_method):
   # only kept when the result is in fact JSON - a form body must reach the target as it was given.
   # A body that already is JSON is left exactly as written: the rewrite would reach inside its strings.
   json_shaped = parameter.replace("'","\"").replace(", ",",").replace(",\"", ", \"")
+  candidate = parameter
   if not checks.is_JSON_check(parameter) and (checks.is_JSON_check(json_shaped) or checks.is_JSON_check(checks.check_quotes_json_data(json_shaped))):
-    parameter = json_shaped
+    candidate = json_shaped
   # Check if JSON Object.
-  if checks.is_JSON_check(parameter) or checks.is_JSON_check(checks.check_quotes_json_data(parameter)):
-    if checks.is_JSON_check(checks.check_quotes_json_data(parameter)):
-      parameter = checks.check_quotes_json_data(parameter)
+  if checks.is_JSON_check(candidate) or checks.is_JSON_check(checks.check_quotes_json_data(candidate)):
+    if checks.is_JSON_check(checks.check_quotes_json_data(candidate)):
+      candidate = checks.check_quotes_json_data(candidate)
     if not settings.IS_JSON:
       data_type = "JSON"
-      settings.IS_JSON = checks.process_data(data_type, http_request_method)
-      settings.POST_DATA_PARAM_DELIMITER = ","
-      checks.warn_on_duplicate_json_keys(parameter)
+      settings.IS_JSON = format_accepted(data_type, http_request_method)
+      # A body turned down stays plain data, cut where plain data is cut.
+      if settings.IS_JSON:
+        settings.POST_DATA_PARAM_DELIMITER = ","
+        checks.warn_on_duplicate_json_keys(candidate)
+    # Only a body taken as JSON is rewritten into it; one turned down is sent as written.
+    if settings.IS_JSON:
+      parameter = candidate
     if supplied is not None:
       settings.JSON_FORMATTING = checks.json_formatting(supplied)
   # Check if multipart/form-data.
   elif re.search(settings.MULTIPART_RECOGNITION_REGEX, parameter) and multipart_fields(parameter):
     if not settings.IS_MULTIPART:
       data_type = "Multipart"
-      settings.IS_MULTIPART = checks.process_data(data_type, http_request_method)
+      settings.IS_MULTIPART = format_accepted(data_type, http_request_method)
       # A body turned down stays plain data, cut where plain data is cut.
       if settings.IS_MULTIPART:
         settings.POST_DATA_PARAM_DELIMITER = ""
@@ -624,7 +641,7 @@ def configure_post_data_format(parameter, http_request_method):
   elif checks.is_GraphQL_check(parameter):
     if not settings.IS_GRAPHQL:
       data_type = "GraphQL"
-      settings.IS_GRAPHQL = checks.process_data(data_type, http_request_method)
+      settings.IS_GRAPHQL = format_accepted(data_type, http_request_method)
       # A body turned down stays plain data, cut where plain data is cut.
       if settings.IS_GRAPHQL:
         settings.POST_DATA_PARAM_DELIMITER = ""
@@ -633,8 +650,10 @@ def configure_post_data_format(parameter, http_request_method):
   elif checks.is_XML_check(parameter):
     if not settings.IS_XML:
       data_type = "XML/SOAP"
-      settings.IS_XML = checks.process_data(data_type, http_request_method)
-      settings.POST_DATA_PARAM_DELIMITER = settings.END_LINE.LF
+      settings.IS_XML = format_accepted(data_type, http_request_method)
+      # A body turned down stays plain data, cut where plain data is cut.
+      if settings.IS_XML:
+        settings.POST_DATA_PARAM_DELIMITER = settings.END_LINE.LF
 
   elif settings.TESTABLE_PARAMETERS_LIST and not any(ext in parameter for ext in settings.TESTABLE_PARAMETERS_LIST) and not settings.INJECT_TAG in parameter:
     if settings.SKIP_NON_CUSTOM_PARAMS:
@@ -1141,7 +1160,7 @@ def vuln_POST_param(parameter, url):
   else:
     # Allow a value with a space, and escape the delimiter (--pdel).
     if re.search(re.escape(settings.POST_DATA_PARAM_DELIMITER) + r"(.*)=.*" + settings.INJECT_TAG, parameter) or \
-       re.search(r"(.*)=.*" + settings.INJECT_TAG , parameter):
+       re.search(r"(.*)=.*" + settings.INJECT_TAG , parameter, re.S):
       # The body is sent as written, so a name written after a delimiter's space is read without it.
       vuln_parameter = extract_vuln_param_from_pairs(parameter, settings.POST_DATA_PARAM_DELIMITER, strip_leading_space=True, check_base64_padding=True, point=point)
 

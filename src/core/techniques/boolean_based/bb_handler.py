@@ -124,6 +124,16 @@ def _bisect(channel, question, low, high):
       high = middle - 1
   return found
 
+# What the length search returns when the target said yes to every length asked: no length at all.
+_AGREES_TO_ALL = object()
+
+"""
+A length, once found, asked for by name the other way round, by a vote of three as a byte is: is the output not this long.
+"""
+def _length_holds(channel, cmd, length, payloads):
+  question = payloads.get_length(channel.separator, cmd, length, operator="-ne")
+  return 2 * sum(1 for _ in range(3) if channel.ask(question) is False) > 3
+
 # Said where the length search lost an answer: an empty result after this is not an output of no bytes.
 def _length_unread():
   warn_msg = "The length of the output could not be read - the page gave no answer on a second attempt, so what follows is not an empty output."
@@ -149,28 +159,44 @@ def output_length(channel, cmd, ceiling=None, payloads=None):
     if settings.VERBOSITY_LEVEL == 0:
       settings.print_data_to_stdout(".")
     return asked
-  low, high = 0, 1
-  """
-  Nothing caps the growing but implausibility - what this run is willing to read is a limit on the
-  reading, and is applied to that below. Capped here instead, the search had an upper bound nothing
-  had answered for: an output exactly that long settled one character short of itself.
-  """
-  sanity = settings.MAX_INFERRED_LENGTH
-  while high <= sanity:
-    answer = _ask(channel, question(high))
-    if answer is None:
-      # Neither a yes nor a no - a miss the oracle itself could not settle, not an output of zero length.
-      settings.INCOMPLETE_OUTPUT = True
-      _length_unread()
-      return ""
-    if not answer:
+  def search():
+    low, high = 0, 1
+    """
+    Nothing caps the growing but implausibility - what this run is willing to read is a limit on the
+    reading, and is applied to that below. Capped here instead, the search had an upper bound nothing
+    had answered for: an output exactly that long settled one character short of itself.
+    """
+    sanity = settings.MAX_INFERRED_LENGTH
+    while high <= sanity:
+      answer = _ask(channel, question(high))
+      if answer is None:
+        # Neither a yes nor a no - a miss the oracle itself could not settle, not an output of zero length.
+        return MISSED
+      if not answer:
+        break
+      low = high
+      high *= settings.LENGTH_SEARCH_BASE
+    else:
+      # Yes all the way up is an oracle agreeing with whatever it is asked, not a very long output.
+      return _AGREES_TO_ALL
+    return _bisect(channel, question, low, high)
+  length = search()
+  # Where the target has been seen to answer inconsistently, the length is asked for by name, as every byte is, and searched for again while it does not hold.
+  for attempt in range(settings.MAX_REVALIDATION_STEPS * 3 + 1):
+    if not settings.BOOLEAN_JITTER_SEEN or not isinstance(length, int) or _length_holds(channel, cmd, length, payloads):
       break
-    low = high
-    high *= settings.LENGTH_SEARCH_BASE
-  else:
-    # Yes all the way up is an oracle agreeing with whatever it is asked, not a very long output.
+    if attempt == settings.MAX_REVALIDATION_STEPS * 3:
+      settings.INCOMPLETE_OUTPUT = True
+      warn_msg = "The length of the output did not hold when it was asked for again, on any attempt, so the output is not read: the target is answering inconsistently."
+      settings.print_data_to_stdout(settings.END_LINE.CR + settings.print_warning_msg(warn_msg))
+      return ""
+    if not settings.BOOLEAN_REVALIDATION_SAID:
+      settings.BOOLEAN_REVALIDATION_SAID = True
+      warn_msg = "The length read back did not hold when it was asked for again, so it is read again: the target is answering inconsistently."
+      settings.print_data_to_stdout(settings.END_LINE.CR + settings.print_warning_msg(warn_msg))
+    length = search()
+  if length is _AGREES_TO_ALL:
     return ""
-  length = _bisect(channel, question, low, high)
   if length is MISSED:
     # A question the oracle never answered part-way through, which is not an output of zero length.
     settings.INCOMPLETE_OUTPUT = True

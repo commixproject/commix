@@ -192,7 +192,7 @@ def get_length(separator, cmd, candidate_length, operator="-eq"):
     return checks.windows_boolean_probe(chain,
       "powershell.exe -InputFormat none write " +
       checks.windows_output_bytes(checks.windows_output_text(cmd)) + ".length",
-      {"-eq": "EQU", "-ge": "GEQ", "-le": "LEQ"}.get(operator, "EQU"), candidate_length)
+      {"-eq": "EQU", "-ge": "GEQ", "-le": "LEQ", "-ne": "NEQ"}.get(operator, "EQU"), candidate_length)
   if separator == settings.PIPE_SEPARATOR:
     measured = _piped_length(word)
     payload = separator + _decide(separator, measured + settings.SINGLE_WHITESPACE + operator +
@@ -234,7 +234,7 @@ def get_char(separator, cmd, num_of_chars, ascii_char, operator="-le"):
       "powershell.exe -InputFormat none write ([int](" +
       checks.windows_output_bytes(checks.windows_output_text(cmd)) +
       "[" + str(num_of_chars - 1) + "]))",
-      "GEQ" if operator == "-le" else "EQU", ascii_char)
+      {"-le": "GEQ", "-ne": "NEQ"}.get(operator, "EQU"), ascii_char)
   if separator == settings.PIPE_SEPARATOR:
     """
     Asked as one match where the printer the run settled on cannot read an ordinal.

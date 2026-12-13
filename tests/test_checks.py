@@ -427,7 +427,7 @@ class ReAskedTechniques(unittest.TestCase):
     checks._boolean_reasked = lambda *args: False
     injector.false_positive_check = lambda *args, **kwargs: delays.append(1) or (None, None)
     settings.print_data_to_stdout = lambda text: None
-    state = (settings.CONFIRMED_INJECTION_POINTS, settings.CONFIRMED_BOUNDARY, settings.CHECKING_PARAMETER, settings.LOAD_SESSION)
+    state = (settings.CONFIRMED_INJECTION_POINTS, settings.CONFIRMED_BOUNDARY, settings.CHECKING_PARAMETER, settings.LOAD_SESSION, settings.BOOLEAN_JITTER_SEEN)
     try:
       settings.CHECKING_PARAMETER, settings.LOAD_SESSION = "GET parameter 'addr'", False
       settings.CONFIRMED_BOUNDARY = {settings.CHECKING_PARAMETER: ("", "", ";", " ")}
@@ -441,7 +441,7 @@ class ReAskedTechniques(unittest.TestCase):
         session_handler.discard_injection_points = discard
     finally:
       checks._boolean_reasked, injector.false_positive_check, settings.print_data_to_stdout = real
-      settings.CONFIRMED_INJECTION_POINTS, settings.CONFIRMED_BOUNDARY, settings.CHECKING_PARAMETER, settings.LOAD_SESSION = state
+      settings.CONFIRMED_INJECTION_POINTS, settings.CONFIRMED_BOUNDARY, settings.CHECKING_PARAMETER, settings.LOAD_SESSION, settings.BOOLEAN_JITTER_SEEN = state
     self.assertEqual([], delays)
 
   def test_a_finding_that_came_back_on_its_own_is_not(self):
@@ -3234,6 +3234,83 @@ class ACharacterReadThroughAnInconsistentTargetIsConfirmed(_SettingsSnapshot):
     self.handler._anomaly.seen = False
     self.assertTrue(self.handler._ask(channel, "q"))
     self.assertTrue(self.handler._anomaly.seen and settings.BOOLEAN_JITTER_SEEN)
+
+class ALengthReadThroughAnInconsistentTargetIsConfirmed(_SettingsSnapshot):
+  """
+  Every byte read through a target seen to answer inconsistently was asked for again, but the length
+  before them was not: a wrong one cut the output short, reported as complete, or read bytes past its
+  end. The length is now asked for by name the same way, by a vote of three, and searched for again
+  while it does not hold.
+  """
+  class Payloads(object):
+    def get_length(self, separator, cmd, candidate, operator="-ge"):
+      return (operator, candidate)
+
+  class Target(object):
+    separator = ";"
+    def __init__(self, length, wrong=(), always_differs=False):
+      self.length, self.wrong, self.always_differs, self.asked = length, list(wrong), always_differs, []
+    def ask(self, question):
+      self.asked.append(question)
+      operator, candidate = question
+      if operator == "-ne":
+        return True if self.always_differs else self.length != candidate
+      answer = self.length >= candidate
+      if question in self.wrong:
+        self.wrong.remove(question)
+        return not answer
+      return answer
+
+  def setUp(self):
+    _SettingsSnapshot.setUp(self)
+    settings.BOOLEAN_JITTER_SEEN = settings.BOOLEAN_REVALIDATION_SAID = settings.INCOMPLETE_OUTPUT = False
+    settings.VERBOSITY_LEVEL = 1
+    from src.core.techniques.boolean_based import bb_handler
+    self.handler = bb_handler
+    self._print = settings.print_data_to_stdout
+    settings.print_data_to_stdout = lambda text: None
+
+  def tearDown(self):
+    settings.print_data_to_stdout = self._print
+    _SettingsSnapshot.tearDown(self)
+
+  def _length(self, target):
+    return self.handler.output_length(target, "hostname", payloads=self.Payloads())
+
+  def _confirmations(self, target):
+    return sum(1 for operator, _ in target.asked if operator == "-ne")
+
+  def test_a_clean_target_asks_nothing_more(self):
+    target = self.Target(5)
+    self.assertEqual(5, self._length(target))
+    self.assertEqual(0, self._confirmations(target))
+
+  def test_after_jitter_the_length_is_confirmed_by_three_votes(self):
+    settings.BOOLEAN_JITTER_SEEN = True
+    target = self.Target(5)
+    self.assertEqual(5, self._length(target))
+    self.assertEqual(3, self._confirmations(target))
+
+  def test_a_wrong_length_is_searched_for_again(self):
+    # One answer flipped settles the first search one short; asked again by name it does not hold, and the second search finds the length.
+    settings.BOOLEAN_JITTER_SEEN = True
+    target = self.Target(5, wrong=[("-ge", 5)])
+    self.assertEqual(5, self._length(target))
+    self.assertEqual(6, self._confirmations(target))
+    self.assertFalse(settings.INCOMPLETE_OUTPUT)
+
+  def test_a_length_that_never_holds_reads_nothing_and_says_so(self):
+    settings.BOOLEAN_JITTER_SEEN = True
+    self.assertEqual("", self._length(self.Target(5, always_differs=True)))
+    self.assertTrue(settings.INCOMPLETE_OUTPUT)
+
+  def test_the_not_equal_question_keeps_its_meaning_on_windows(self):
+    from src.core.techniques.boolean_based import bb_payloads
+    settings.TARGET_OS = settings.OS.WINDOWS
+    for payload in (bb_payloads.get_length("&", "hostname", 5, operator="-ne"),
+                    bb_payloads.get_char("&", "hostname", 1, 97, operator="-ne")):
+      self.assertIn(" NEQ ", payload)
+      self.assertNotIn(" EQU ", payload)
 
 # A page around what a test renders, and two things it can render: a digest of the question, and an answer that ran.
 def _page(body):

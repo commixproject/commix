@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "384"
+REVISION = "385"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1982,6 +1982,9 @@ BOOLEAN_BASED_STATE = None
 
 # Whether the POST body is a GraphQL document.
 IS_GRAPHQL = False
+
+# The body formats the user turned down for this target, so that the question is asked once.
+DECLINED_BODY_FORMATS = []
 
 # Whether the POST body is multipart/form-data, and what recognises one: a part naming its field.
 IS_MULTIPART = False

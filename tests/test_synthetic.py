@@ -571,7 +571,7 @@ class Bisect_AMissAndAnEmptyAnswerAreTold(unittest.TestCase):
   def _length(self, answers):
     # The questions asked of the oracle, in order: whatever it is told to say for the nth one.
     from src.core.techniques.boolean_based import bb_handler
-    saved = (bb_handler._ask, settings.INCOMPLETE_OUTPUT, settings.print_data_to_stdout, settings.VERBOSITY_LEVEL)
+    saved = (bb_handler._ask, settings.INCOMPLETE_OUTPUT, settings.print_data_to_stdout, settings.VERBOSITY_LEVEL, settings.BOOLEAN_JITTER_SEEN)
     asked = []
     def ask(channel, payload):
       asked.append(payload)
@@ -583,13 +583,15 @@ class Bisect_AMissAndAnEmptyAnswerAreTold(unittest.TestCase):
     settings.INCOMPLETE_OUTPUT = False
     settings.print_data_to_stdout = lambda *a, **k: None
     settings.VERBOSITY_LEVEL = 1
+    # An oracle that answers consistently, whatever an earlier test has seen.
+    settings.BOOLEAN_JITTER_SEEN = False
     try:
       class Channel(object):
         separator = ";"
       length = bb_handler.output_length(Channel(), "id", payloads=Payloads())
       return length, settings.INCOMPLETE_OUTPUT
     finally:
-      bb_handler._ask, settings.INCOMPLETE_OUTPUT, settings.print_data_to_stdout, settings.VERBOSITY_LEVEL = saved
+      bb_handler._ask, settings.INCOMPLETE_OUTPUT, settings.print_data_to_stdout, settings.VERBOSITY_LEVEL, settings.BOOLEAN_JITTER_SEEN = saved
 
   def test_a_question_lost_while_halving_the_length_is_flagged_not_read_as_empty(self):
     # Yes up to a length of 2 (so the span grows to 1, 2 and is halved between 2 and 4), then nothing answers.

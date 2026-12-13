@@ -2147,12 +2147,14 @@ class ATransientOracleMissIsNotReadAsEmptyOutput(unittest.TestCase):
   def setUp(self):
     from src.core.techniques.boolean_based import bb_handler
     self.bb_handler = bb_handler
-    self._saved = (settings.INCOMPLETE_OUTPUT, settings.print_data_to_stdout)
+    self._saved = (settings.INCOMPLETE_OUTPUT, settings.print_data_to_stdout, settings.BOOLEAN_JITTER_SEEN)
     settings.INCOMPLETE_OUTPUT = False
     settings.print_data_to_stdout = lambda *args: None
+    # An oracle that answers consistently, whatever an earlier test has seen.
+    settings.BOOLEAN_JITTER_SEEN = False
 
   def tearDown(self):
-    settings.INCOMPLETE_OUTPUT, settings.print_data_to_stdout = self._saved
+    settings.INCOMPLETE_OUTPUT, settings.print_data_to_stdout, settings.BOOLEAN_JITTER_SEEN = self._saved
 
   def test_an_oracle_that_never_answers_is_flagged(self):
     # Every ask() - including _ask's own retry - comes back None, so the growth search gives up at once.

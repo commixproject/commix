@@ -43,6 +43,9 @@ class KeyValues(unittest.TestCase):
   def test_an_equals_inside_the_value_is_kept(self):
     self.assertEqual("1=2", parameters.get_kv_value("a=1=2"))
 
+  def test_a_value_over_several_lines_is_read_to_its_end(self):
+    self.assertEqual("1\nb=2", parameters.get_kv_value("a=1\nb=2"))
+
 class CdataWrapping(unittest.TestCase):
   def test_the_wrapper_comes_off(self):
     self.assertEqual("v", parameters.unwrap_cdata("<![CDATA[v]]>"))
@@ -1059,8 +1062,9 @@ class AnXmlAttributeIsNamedByItsBareNameToo(unittest.TestCase):
 
 class ABodyTheUserTurnsDownIsLeftAsPlainData(unittest.TestCase):
   """
-  Answering "n" to processing a multipart or GraphQL body leaves it as plain data, cut where plain
-  data is cut: the run goes on with the places that are left rather than ending at the split.
+  Answering "n" to processing a JSON, XML, multipart or GraphQL body leaves it as plain data, sent as
+  written and cut where plain data is cut, and the question is not asked again: the run goes on with
+  the places that are left rather than ending at the split.
   """
   MULTIPART = ('--BB\r\nContent-Disposition: form-data; name="x"\r\n\r\ny\r\n'
                '--BB\r\nContent-Disposition: form-data; name="host"\r\n\r\n127.0.0.1\r\n--BB--\r\n')
@@ -1076,6 +1080,7 @@ class ABodyTheUserTurnsDownIsLeftAsPlainData(unittest.TestCase):
     settings.IS_MULTIPART = settings.IS_GRAPHQL = settings.IS_JSON = settings.IS_XML = False
     settings.IGNORE_USER_DEFINED_POST_DATA = False
     settings.POST_DATA_PARAM_DELIMITER = "&"
+    settings.DECLINED_BODY_FORMATS = []
     self.answer = "n"
     # The question as the run asks it, answered here.
     def process_data(data_type, http_request_method):
@@ -1132,3 +1137,40 @@ class ABodyTheUserTurnsDownIsLeftAsPlainData(unittest.TestCase):
     parameters.configure_post_data_format(self.MULTIPART, "POST")
     self.assertTrue(settings.IS_MULTIPART)
     self.assertEqual("", settings.POST_DATA_PARAM_DELIMITER)
+
+  def test_a_declined_json_or_xml_body_keeps_the_plain_delimiter(self):
+    for body in ('{"a":"x=1","b":"y=2"}', '<?xml version="1.0"?>\n<r a="1">\n<x>1</x>\n</r>'):
+      settings.IS_JSON = settings.IS_XML = False
+      settings.POST_DATA_PARAM_DELIMITER = "&"
+      parameters.configure_post_data_format(body, "POST")
+      self.assertFalse(settings.IS_JSON or settings.IS_XML)
+      self.assertEqual("&", settings.POST_DATA_PARAM_DELIMITER)
+
+  def test_a_declined_json_body_is_sent_as_written(self):
+    self.assertEqual("{'x':'a=b'}", parameters.configure_post_data_format("{'x':'a=b'}", "POST"))
+
+  def test_the_question_is_asked_once_for_a_declined_body(self):
+    for _ in range(3):
+      parameters.configure_post_data_format('{"a":"x=1"}', "POST")
+    self.assertEqual(1, parameters.checks.process_data.call_count)
+
+  def test_an_accepted_json_body_is_still_cut_at_its_members(self):
+    self.answer = "y"
+    self.assertEqual('{"x":"a=b"}', parameters.configure_post_data_format("{'x':'a=b'}", "POST"))
+    self.assertTrue(settings.IS_JSON)
+    self.assertEqual(",", settings.POST_DATA_PARAM_DELIMITER)
+
+  def test_a_declined_xml_body_is_one_value_from_its_first_equals(self):
+    body = '<?xml version="1.0"?>\n<r a="1">\n<x b="2">1</x>\n</r>'
+    menu.options.data = body
+    found = parameters.do_POST_check(body, "POST")
+    self.assertEqual(body + settings.INJECT_TAG, found)
+    self.assertEqual("<?xml version", parameters.vuln_POST_param(found, "http://h/"))
+    self.assertEqual(body.split("=", 1)[1], settings.TESTABLE_VALUE)
+
+  def test_a_pair_over_several_lines_is_tagged_at_its_end(self):
+    body = "a=1\nb=2&c=3"
+    menu.options.data = body
+    found = parameters.do_POST_check(body, "POST")
+    self.assertEqual(["a=1\nb=2" + settings.INJECT_TAG + "&c=3", "a=1\nb=2&c=3" + settings.INJECT_TAG], found)
+    self.assertEqual("a", parameters.vuln_POST_param(found[0], "http://h/"))
