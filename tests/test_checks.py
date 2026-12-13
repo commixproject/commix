@@ -2494,6 +2494,17 @@ class ABooleanOracleDoesNotAnswerForAPageThatIsNeitherAnswer(unittest.TestCase):
   def test_an_empty_or_truncated_body_is_no_answer(self):
     self.assertIsNone(self.checks.boolean_oracle("<html>", 200))
 
+  def test_a_named_string_or_code_answers_a_page_of_neither_kind_by_itself(self):
+    # Named, the match alone answers: a page without the string, or with another code, is a no rather than no answer.
+    from src.core.parse import cmdline as menu
+    unavailable = "<html><body><h1>Service temporarily unavailable</h1><p>Please try again later.</p></body></html>"
+    menu.options.string = "Host is up"
+    self.assertIs(False, self.checks.boolean_oracle(unavailable, 503))
+    self.assertIs(True, self.checks.boolean_oracle(self.true_page, 200))
+    menu.options.string, menu.options.code = None, "200"
+    self.assertIs(False, self.checks.boolean_oracle(unavailable, 503))
+    self.assertIs(True, self.checks.boolean_oracle(unavailable, 200))
+
   def test_a_page_that_moves_a_little_is_still_an_answer(self):
     moved = (self.PAGE % "Host is up").replace("usual way", "usual manner", 3)
     self.assertIs(True, self.checks.boolean_oracle(moved, 200))

@@ -169,10 +169,15 @@ def reset_parameter_state():
     menu.options.tech = settings.TECHNIQUES_BEFORE_NARROWING
   # Likewise the code injection switch: an offer accepted for one parameter whose heuristic found an
   # evaluation sink is not a reason to stop testing the next one for command injection.
+  menu.options.eval_sink = settings.EVAL_SINK_RESUMED or given_eval_sink()
+
+"""
+The '--eval' the run was given, read before anything the run decides for a parameter changes it.
+"""
+def given_eval_sink():
   if not settings.EVAL_SINK_CAPTURED:
     settings.EVAL_SINK_GIVEN, settings.EVAL_SINK_CAPTURED = menu.options.eval_sink, True
-  else:
-    menu.options.eval_sink = settings.EVAL_SINK_GIVEN
+  return settings.EVAL_SINK_GIVEN
 
 """
 Initializing HTTP Headers parameters injection status
@@ -196,8 +201,18 @@ def check_for_stored_sessions(url, check_parameter, http_request_method, place):
   settings.STORED_TECHNIQUES = {}
   # Kept for the whole of the parameter's testing, which records and looks up its findings by place as well as by name.
   settings.INJECTION_PLACE = place
+  settings.EVAL_SINK_RESUMED = None
   if not menu.options.ignore_session and not menu.options.flush_session:
     if os.path.isfile(settings.SESSION_FILE) and not settings.REQUIRED_AUTHENTICATION:
+      # A code sink found on an earlier run is resumed in the language it was found in where '--eval' names none, as the findings stored with it are.
+      if not given_eval_sink():
+        settings.EVAL_SINK_RESUMED = session_handler.stored_eval_language(url, check_parameter, http_request_method, place)
+      menu.options.eval_sink = settings.EVAL_SINK_RESUMED or given_eval_sink()
+      if settings.EVAL_SINK_RESUMED:
+        settings.set_eval_grammar(settings.EVAL_SINK_RESUMED)
+        if settings.VERBOSITY_LEVEL != 0:
+          debug_msg = "Resuming the evaluated language '" + settings.EVAL_GRAMMAR.LABEL + "' from the stored session."
+          settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
       url, check_parameter = session_handler.check_stored_injection_points(url, check_parameter, http_request_method, place)
       # Load stored techniques once so each can resume without re-querying storage.
       settings.STORED_TECHNIQUES = session_handler.load_stored_techniques(url, check_parameter, http_request_method, place)

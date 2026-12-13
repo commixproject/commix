@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "385"
+REVISION = "386"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1592,6 +1592,8 @@ COMMAND_ACCEPTED = None
 # The '--eval' the run was given, put back for every parameter: an accepted offer is about the parameter it was made for.
 EVAL_SINK_GIVEN = None
 EVAL_SINK_CAPTURED = False
+# The language a stored code sink of the parameter under test was found in, resumed where '--eval' names none.
+EVAL_SINK_RESUMED = None
 # The same, the other way round: said once however many parameters answer as a command shell
 # while '--eval' has code injection named on the command line.
 COMMAND_SUGGESTED = False

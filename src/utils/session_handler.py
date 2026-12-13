@@ -428,7 +428,8 @@ def import_injection_points(url, technique, injection_type, filename, separator,
                    "target_os VARCHAR, file_deleted VARCHAR DEFAULT '', web_root VARCHAR DEFAULT '', tmp_path VARCHAR DEFAULT '', "
                    "second_url VARCHAR DEFAULT '', second_req VARCHAR DEFAULT '', csrf_token VARCHAR DEFAULT '', "
                    "csrf_url VARCHAR DEFAULT '', csrf_method VARCHAR DEFAULT '', csrf_data VARCHAR DEFAULT '', "
-                   "value_encoding VARCHAR DEFAULT '', value_replaced VARCHAR DEFAULT '', tamper_state VARCHAR DEFAULT '', place VARCHAR DEFAULT '');")
+                   "value_encoding VARCHAR DEFAULT '', value_replaced VARCHAR DEFAULT '', tamper_state VARCHAR DEFAULT '', place VARCHAR DEFAULT '', "
+                   "eval_language VARCHAR DEFAULT '');")
 
       # The options a stored payload was made with, for a session file that predates them.
       _ensure_columns(conn, table, (("second_url", "VARCHAR DEFAULT ''"), ("second_req", "VARCHAR DEFAULT ''"), ("csrf_token", "VARCHAR DEFAULT ''"),
@@ -436,13 +437,15 @@ def import_injection_points(url, technique, injection_type, filename, separator,
                                     ("value_encoding", "VARCHAR DEFAULT ''"), ("value_replaced", "VARCHAR DEFAULT ''"),
                                     ("tamper_state", "VARCHAR DEFAULT ''")))
       _ensure_place(conn, table)
+      # The language a code sink was found in, for a session file that predates it.
+      _ensure_columns(conn, table, (("eval_language", "VARCHAR DEFAULT ''"),))
 
       # Check if an exact matching record already exists to avoid duplicates
       query_check = ("SELECT 1 FROM \"" + table + "\" WHERE url = ? AND technique = ? AND injection_type = ? AND separator = ? AND "
                      "shell = ? AND vuln_parameter = ? AND prefix = ? AND suffix = ? AND TAG = ? AND interpreter = ? AND payload = ? AND "
                      "http_header = ? AND http_request_method = ? AND url_time_response = ? AND timesec = ? AND exec_time = ? AND "
                      "output_length = ? AND is_vulnerable = ? AND data = ? AND cookie = ? AND tamper = ? AND target_os = ? AND web_root = ? AND tmp_path = ? AND "
-                     "second_url = ? AND second_req = ? AND csrf_token = ? AND csrf_url = ? AND csrf_method = ? AND csrf_data = ? AND value_encoding = ? AND value_replaced = ? AND tamper_state = ? AND place = ? LIMIT 1;")
+                     "second_url = ? AND second_req = ? AND csrf_token = ? AND csrf_url = ? AND csrf_method = ? AND csrf_data = ? AND value_encoding = ? AND value_replaced = ? AND tamper_state = ? AND place = ? AND eval_language = ? LIMIT 1;")
 
       params = (str(url), str(technique), str(injection_type), str(separator), str(shell), str(vuln_parameter or ""),
                 str(prefix), str(suffix), str(TAG), str(interpreter), str(payload), str(settings.HTTP_HEADER),
@@ -452,7 +455,8 @@ def import_injection_points(url, technique, injection_type, filename, separator,
                 str(menu.options.second_url or ""), str(menu.options.second_req or ""), str(settings.CSRF_TOKEN_ORIGINAL or ""),
                 str(menu.options.csrf_url or ""), str(menu.options.csrf_method or ""), str(menu.options.csrf_data or ""),
                 json.dumps(settings.VALUE_ENCODING) if settings.VALUE_ENCODING else "", "1" if settings.REPLACE_VALUE else "",
-                checks.finding_tamper_state(), str(settings.INJECTION_PLACE or derived_place(url, settings.HTTP_HEADER)))
+                checks.finding_tamper_state(), str(settings.INJECTION_PLACE or derived_place(url, settings.HTTP_HEADER)),
+                settings.EVAL_GRAMMAR.NAME if stored_injection_type(injection_type) in settings.EVAL_INJECTION_TYPES else "")
 
       if settings.BASE64_PADDING in params[0]:
         params = (params[0].replace(settings.BASE64_PADDING, _urllib.parse.quote(settings.BASE64_PADDING)),) + params[1:]
@@ -464,8 +468,8 @@ def import_injection_points(url, technique, injection_type, filename, separator,
         conn.execute("INSERT INTO \"" + table + "\" (url, technique, injection_type, separator, "
                      "shell, vuln_parameter, prefix, suffix, TAG, interpreter, payload, http_header, http_request_method, "
                      "url_time_response, timesec, exec_time, output_length, is_vulnerable, data, cookie, tamper, target_os, web_root, tmp_path, "
-                     "second_url, second_req, csrf_token, csrf_url, csrf_method, csrf_data, value_encoding, value_replaced, tamper_state, place) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
+                     "second_url, second_req, csrf_token, csrf_url, csrf_method, csrf_data, value_encoding, value_replaced, tamper_state, place, eval_language) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
         conn.commit()
 
     # Any stand-in for the parameter's value is recorded with the finding rather than before it, so
@@ -710,6 +714,32 @@ def check_stored_injection_points(url, check_parameter, http_request_method, pla
     settings.LOAD_SESSION = None
     return url, check_parameter
 
+
+"""
+The language a stored code sink of this parameter was found in, where one of its findings is a technique this run tests.
+"""
+def stored_eval_language(url, check_parameter, http_request_method, place=None):
+  try:
+    with _session_connection() as conn:
+      table = table_name(url) + "_ip"
+      if not table_exists(conn, table):
+        return None
+      _ensure_place(conn, table)
+      columns = set(row[1] for row in conn.execute("PRAGMA table_info(\"" + table + "\");"))
+      if "eval_language" not in columns:
+        return None
+      in_place, place_params = place_clause(place)
+      base_url = split_url(url)
+      query = "SELECT technique, injection_type, vuln_parameter, http_header, eval_language FROM \"" + table + "\" WHERE (url = ? OR url LIKE ? ESCAPE '\\') AND http_request_method = ?" + in_place + ";"
+      for technique, injection_type, vuln_parameter, http_header, language in conn.execute(query, (base_url, escape_like(base_url) + "?%", http_request_method) + place_params).fetchall():
+        if check_parameter not in (vuln_parameter, http_header) or language not in settings.SUPPORTED_EVAL_LANGUAGES:
+          continue
+        letter, letter_is_eval = technique_selection(technique, injection_type)
+        if letter_is_eval and (len(menu.options.tech) == 0 or letter in menu.options.tech):
+          return language
+  except Exception:
+    pass
+  return None
 
 """
 Fetch all stored injection points in one query, keyed by technique.

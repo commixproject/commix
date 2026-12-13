@@ -910,3 +910,88 @@ class AFindingStoredBeforeItsPlaceWasRecordedResumesItsOwnPlace(SessionFixture):
     self.assertEqual([("http://t/a.php", "addr=1INJECT_HERE", "")], self._resumed(settings.HTTPMETHOD.POST))
     self.assertEqual([("http://t/a.php", "", "addr=2INJECT_HERE")], self._resumed(settings.COOKIE))
     self.assertEqual([], self._resumed(settings.USER_AGENT))
+
+class ACodeSinkIsResumedInTheLanguageItWasFoundIn(SessionFixture):
+  """
+  A code sink found through the heuristic's offer was stored without the language it was found in, so a
+  later run without '--eval' passed over every stored finding and tested the parameter from the start.
+  The language is stored with it and resumed where '--eval' names none, as the findings are.
+  """
+  def setUp(self):
+    SessionFixture.setUp(self)
+    import copy
+    from src.core.controller import controller
+    self.controller = controller
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._grammar = settings.EVAL_GRAMMAR.NAME
+    self._options = (menu.options.eval_sink, menu.options.tech)
+    menu.options.eval_sink, menu.options.tech = None, ""
+    settings.EVAL_SINK_GIVEN, settings.EVAL_SINK_CAPTURED, settings.EVAL_SINK_RESUMED = None, False, None
+    settings.VERBOSITY_LEVEL = 0
+
+  def tearDown(self):
+    menu.options.eval_sink, menu.options.tech = self._options
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    settings.set_eval_grammar(self._grammar)
+    SessionFixture.tearDown(self)
+
+  def store(self, technique, injection_type, language="python", parameter="addr"):
+    # Found in the query, as the run says where it is testing before anything is stored.
+    settings.INJECTION_PLACE, settings.HTTP_HEADER = settings.HTTPMETHOD.GET, ""
+    settings.set_eval_grammar(language)
+    session_handler.import_injection_points(
+      self.URL + settings.INJECT_TAG, technique, injection_type,
+      "", ";", True, parameter, "", "", "TAG", False, "payload", "GET", 0, 0, 0, 0, "1")
+
+  def test_the_language_is_stored_with_a_code_sink(self):
+    self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
+    self.assertEqual("python", session_handler.stored_eval_language(self.URL, "addr", "GET", settings.HTTPMETHOD.GET))
+
+  def test_a_command_injection_finding_stores_no_language(self):
+    self.store(settings.INJECTION_TECHNIQUE.RESULTS_BASED, settings.INJECTION_TYPE.RESULTS_BASED_CI)
+    self.assertIsNone(session_handler.stored_eval_language(self.URL, "addr", "GET", settings.HTTPMETHOD.GET))
+
+  def test_a_technique_this_run_does_not_test_resumes_no_language(self):
+    self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
+    menu.options.tech = "t"
+    self.assertIsNone(session_handler.stored_eval_language(self.URL, "addr", "GET", settings.HTTPMETHOD.GET))
+    menu.options.tech = "b"
+    self.assertEqual("python", session_handler.stored_eval_language(self.URL, "addr", "GET", settings.HTTPMETHOD.GET))
+
+  def test_a_run_without_eval_resumes_the_stored_finding_in_its_language(self):
+    self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
+    settings.set_eval_grammar("php")
+    self.controller.check_for_stored_sessions(self.URL + settings.INJECT_TAG, "addr", "GET", settings.HTTPMETHOD.GET)
+    self.assertTrue(settings.LOAD_SESSION)
+    self.assertEqual("python", settings.EVAL_GRAMMAR.NAME)
+    self.assertIn(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.STORED_TECHNIQUES)
+    # Kept through the parameter's own reset, which runs after the lookup.
+    self.controller.reset_parameter_state()
+    self.assertEqual("python", menu.options.eval_sink)
+
+  def test_an_eval_given_now_is_not_replaced(self):
+    self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
+    menu.options.eval_sink = "ruby"
+    self.controller.check_for_stored_sessions(self.URL + settings.INJECT_TAG, "addr", "GET", settings.HTTPMETHOD.GET)
+    self.controller.reset_parameter_state()
+    self.assertEqual("ruby", menu.options.eval_sink)
+    self.assertIsNone(settings.EVAL_SINK_RESUMED)
+
+  def test_the_next_parameter_is_tested_as_the_run_was_given(self):
+    self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
+    self.controller.check_for_stored_sessions(self.URL + settings.INJECT_TAG, "addr", "GET", settings.HTTPMETHOD.GET)
+    self.controller.reset_parameter_state()
+    self.controller.check_for_stored_sessions(self.URL + settings.INJECT_TAG, "other", "GET", settings.HTTPMETHOD.GET)
+    self.controller.reset_parameter_state()
+    self.assertIsNone(menu.options.eval_sink)
+
+  def test_a_finding_stored_without_a_language_is_tested_again_as_before(self):
+    self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
+    with sqlite3.connect(settings.SESSION_FILE) as conn:
+      conn.execute("UPDATE \"" + session_handler.table_name(self.URL) + "_ip\" SET eval_language = '';")
+      conn.commit()
+    self.controller.check_for_stored_sessions(self.URL + settings.INJECT_TAG, "addr", "GET", settings.HTTPMETHOD.GET)
+    self.assertFalse(settings.LOAD_SESSION)
+    self.assertIsNone(menu.options.eval_sink)

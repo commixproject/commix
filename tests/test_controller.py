@@ -1271,7 +1271,8 @@ class AHeaderFoundBeforeAtAPlaceOfItsValueIsTestedFirst(unittest.TestCase):
     self._state = (controller.has_stored_session, controller.check_for_stored_sessions, controller.injection_process,
                    menu.options.agent, menu.options.referer, menu.options.host, menu.options.test_parameter, menu.options.skip_parameter,
                    settings.CUSTOM_INJECTION_MARKER, dict(settings.VALUE_INJECTION_POINTS), settings.USER_AGENT_INJECTION,
-                   settings.REFERER_INJECTION, settings.HOST_INJECTION, list(settings.TESTABLE_PARAMETERS_LIST), list(settings.SKIP_PARAMETERS_LIST))
+                   settings.REFERER_INJECTION, settings.HOST_INJECTION, list(settings.TESTABLE_PARAMETERS_LIST), list(settings.SKIP_PARAMETERS_LIST),
+                   settings.HTTP_HEADER)
     self.order = []
     controller.has_stored_session = lambda url, name, method, place=None: name == "referer#2"
     controller.check_for_stored_sessions = lambda url, name, method, place=None: (self.order.append(name), (url, name))[1]
@@ -1286,7 +1287,8 @@ class AHeaderFoundBeforeAtAPlaceOfItsValueIsTestedFirst(unittest.TestCase):
     (controller.has_stored_session, controller.check_for_stored_sessions, controller.injection_process,
      menu.options.agent, menu.options.referer, menu.options.host, menu.options.test_parameter, menu.options.skip_parameter,
      settings.CUSTOM_INJECTION_MARKER, settings.VALUE_INJECTION_POINTS, settings.USER_AGENT_INJECTION,
-     settings.REFERER_INJECTION, settings.HOST_INJECTION, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST) = self._state
+     settings.REFERER_INJECTION, settings.HOST_INJECTION, settings.TESTABLE_PARAMETERS_LIST, settings.SKIP_PARAMETERS_LIST,
+     settings.HTTP_HEADER) = self._state
 
   def test_the_header_holding_the_stored_place_goes_first(self):
     controller.http_headers_injection("http://t/", "GET", "f", 1)
