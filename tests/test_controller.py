@@ -724,6 +724,16 @@ class AnOutputWithCharactersLeftUnreadIsNotKept(unittest.TestCase):
     self._twice(run, "uname")
     self.assertEqual(2, len(asked))
 
+  def test_the_out_of_band_shell_runs_a_command_again_whose_output_is_stored_in_full(self):
+    # A command typed into a shell is run now, as the main shell runs it: a stored answer is what it printed before.
+    from src.core.techniques.oob import oob_injector
+    asked = []
+    run = self._shell(oob_injector, lambda: self.handler.oob_pseudo_terminal_shell(
+      ";", "", "", " ", "a", "GET", self.url, self.log, settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, None), "Linux", False, asked)
+    self._twice(run, "uname")
+    self.assertEqual(2, len(asked))
+    self.assertEqual("Linux", self.session.export_stored_cmd(self.url, "uname", "a"))
+
 class TheHeuristicEscapesAJsonValueAsTheTechniquesDo(unittest.TestCase):
   """
   A payload carrying a quote or a backslash, put into a JSON string unescaped, broke the document -
@@ -1735,3 +1745,113 @@ class AQuitInASingleThreadKeepsWhatWasRead(unittest.TestCase):
 
   def test_what_was_read_is_stored_before_the_question(self):
     self.assertEqual([settings.PARTIAL_VALUE_MARKER + "4:1=65"], self._read())
+
+class TheLastPollOfAnOutOfBandWaitIsStillRead(unittest.TestCase):
+  """
+  Both waits polled, slept and then tested the deadline, so whatever the last poll brought in was
+  never looked at - and with a timeout no longer than the poll interval only the check made as the
+  requests went out counted. The answer is read once more after the last poll, as the third wait does.
+  """
+  class _Channel(object):
+    def __init__(self, polls_needed):
+      self.polls, self.polls_needed = 0, polls_needed
+    def poll_now(self):
+      self.polls += 1
+    def seen(self, token, protocol=None):
+      return ["interaction"] if self.polls >= self.polls_needed else []
+    def new_payload(self):
+      return "tok", "tok.oob.example"
+
+  class _Payloads(object):
+    class Reached(Exception):
+      pass
+    def transports(self):
+      return ["curl"]
+    def proof(self, transport):
+      return "", "", ""
+    def decision(self, *args):
+      return "payload"
+    def required_protocol(self, transport):
+      return "http"
+    def supports_exfiltration(self, transport):
+      return True
+    def tried_http_clients(self):
+      raise self.Reached()
+
+  def setUp(self):
+    import types
+    from src.core.controller import handler, checks
+    from src.core.techniques.oob import oob_payloads
+    self.handler, self.checks, self.oob_payloads = handler, checks, oob_payloads
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = (menu.options.os, menu.options.eval_sink, menu.options.oob_transport)
+    menu.options.os, menu.options.eval_sink, menu.options.oob_transport = None, None, None
+    self.clock = [0.0]
+    clock = types.SimpleNamespace(time=lambda: self.clock[0], sleep=lambda seconds: self.clock.__setitem__(0, self.clock[0] + seconds))
+    saved = [(controller, "time", controller.time), (handler, "time", handler.time),
+             (checks, "init_oob_channel", checks.init_oob_channel), (oob_payloads, "heuristic_payload", oob_payloads.heuristic_payload),
+             (controller, "heuristic_request", controller.heuristic_request), (controller, "announce_heuristic_finding", controller.announce_heuristic_finding),
+             (checks, "prime_whitespace_tampers", checks.prime_whitespace_tampers), (handler, "_prioritize_confirmed_boundary", handler._prioritize_confirmed_boundary),
+             (handler, "_boundary_combinations", handler._boundary_combinations), (checks, "grammar_separators", checks.grammar_separators),
+             (checks, "separator_chains", checks.separator_chains), (handler, "oob_inject", handler.oob_inject),
+             (checks, "injection_process", checks.injection_process)]
+    for module, name, value in saved:
+      self.addCleanup(setattr, module, name, value)
+    controller.time = handler.time = clock
+    controller.heuristic_request = lambda *args: None
+    controller.announce_heuristic_finding = lambda *args: None
+    oob_payloads.heuristic_payload = lambda channel, target_os: ("payload", [("tok", "curl")])
+    checks.prime_whitespace_tampers = lambda: None
+    handler._prioritize_confirmed_boundary = lambda prefixes, suffixes, separators, whitespaces: (prefixes, suffixes, separators, whitespaces)
+    handler._boundary_combinations = lambda *args, **kwargs: [(" ", "", "", ";")]
+    checks.grammar_separators = lambda: []
+    checks.separator_chains = lambda separator: True
+    handler.oob_inject = lambda *args: (None, "a", "payload", "", "")
+    checks.injection_process = lambda *args, **kwargs: None
+    settings.VERBOSITY_LEVEL, settings.OOB_WAIT_POLL_INTERVAL, settings.OOB_TIMEOUT, settings.OOB_EAGER_POLLS = 0, 2, 2, 0
+    settings.IDENTIFIED_COMMAND_INJECTION, settings.OOB_HEURISTIC_TRANSPORT = False, ""
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    menu.options.os, menu.options.eval_sink, menu.options.oob_transport = self._options
+
+  def test_the_heuristic_reads_what_the_last_poll_brought_in(self):
+    # Polled once as the requests go out and once inside the wait - the second one is the last before the timeout.
+    channel = self._Channel(2)
+    self.checks.init_oob_channel = lambda: channel
+    controller.oob_heuristic_basic("http://t/", "GET", "a", settings.HTTPMETHOD.GET)
+    self.assertEqual("curl", settings.OOB_HEURISTIC_TRANSPORT)
+    self.assertTrue(settings.IDENTIFIED_COMMAND_INJECTION)
+
+  def test_the_sweep_reads_what_the_last_poll_brought_in(self):
+    payloads = self._Payloads()
+    with self.assertRaises(payloads.Reached):
+      self.handler._oob_sweep(False, "type", [""], [""], [";"], "http://t/", 1, "f", "GET",
+                              settings.INJECTION_TECHNIQUE.OOB, self._Channel(1), payloads, None)
+
+class TheOutOfBandHeuristicSaysNothingAboutTheNextParameter(unittest.TestCase):
+  """
+  Which client the heuristic heard from, and which it did not, was never put back: every parameter
+  after the first was swept with the first one's clients, a name lookup alone where that is all it had.
+  """
+  def setUp(self):
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = (menu.options.eval_sink, menu.options.tech, menu.options.oob_transport)
+    menu.options.oob_transport = None
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    menu.options.eval_sink, menu.options.tech, menu.options.oob_transport = self._options
+
+  def test_the_next_parameter_is_swept_with_every_client(self):
+    from src.core.techniques.oob import oob_payloads
+    every = oob_payloads.transports()
+    settings.OOB_HEURISTIC_TRANSPORT, settings.OOB_HEURISTIC_HTTP_SILENT = "dns", ["curl", "wget", "python"]
+    self.assertNotEqual(every, oob_payloads.transports())
+    controller.reset_parameter_state()
+    self.assertEqual(("", []), (settings.OOB_HEURISTIC_TRANSPORT, settings.OOB_HEURISTIC_HTTP_SILENT))
+    self.assertEqual(every, oob_payloads.transports())

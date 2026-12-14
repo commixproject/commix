@@ -7319,7 +7319,7 @@ The size of a file on the target, through the same path helpers as 'check_file()
 """
 def check_file_size(remote_file_path):
   if settings.TARGET_OS == settings.OS.WINDOWS:
-    cmd = settings.FILE_SIZE_WIN + win_powershell_path(remote_file_path) + ").Length\""
+    cmd = settings.FILE_SIZE_WIN + win_powershell_path(remote_file_path) + ").Length"
   else:
     cmd = settings.FILE_SIZE + quoted_path(remote_file_path)
     cmd = add_command_substitution(cmd)

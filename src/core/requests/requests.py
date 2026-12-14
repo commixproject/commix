@@ -358,6 +358,14 @@ def _measure_response_time_with_auth_handling(url, http_request_method):
   return diff
 
 """
+The scheme a 401 asks for, lowercased, from its 'WWW-Authenticate' header; empty where it names none.
+"""
+def challenged_scheme(err):
+  headers = getattr(err, "headers", None)
+  auth_line = (headers.get("www-authenticate", "") if headers else "") or ""
+  return auth_line.split()[0].lower() if auth_line.split() else ""
+
+"""
 What a target that answered 401 needs before anything can be asked of it: the credentials it names the kind of, taken from a stored session or found by a dictionary attack.
 
 Put where the connection is first made, so no technique is spent on a page that was never the target's own - and so a run that never measures a response time still gets to it.
@@ -681,6 +689,10 @@ def request_failed(err_msg):
     if int(settings.UNAUTHORIZED_ERROR) in settings.IGNORE_CODE or \
        settings.PERFORM_CRACKING:
       return False
+    # Not an error where the run goes on to the credentials step, which says what the target needs and offers the dictionary attack.
+    elif settings.INIT_TEST is True and not settings.CRAWLING and not menu.options.auth_cred and \
+         challenged_scheme(err_msg) in (settings.AUTH_TYPE.BASIC, settings.AUTH_TYPE.DIGEST):
+      pass
     else:
       err_msg = "Not authorized (" + settings.UNAUTHORIZED_ERROR + "). "
       err_msg += "Try to provide right HTTP authentication type ('--auth-type') and valid credentials ('--auth-cred')"

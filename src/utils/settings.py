@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "386"
+REVISION = "387"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1437,7 +1437,8 @@ FILE_LIST = "ls "
 FILE_LIST_WIN = "powershell.exe Test-Path -Path "
 # A file's size in bytes, printed as a number, or nothing where there is no file.
 FILE_SIZE = "wc -c <"
-FILE_SIZE_WIN = "powershell.exe -c \"(Get-Item -ErrorAction SilentlyContinue -LiteralPath "
+# Without a double quote, which a cmd.exe target never receives through the 'for /f' clause it is read by.
+FILE_SIZE_WIN = "powershell.exe -c (Get-Item -ErrorAction SilentlyContinue -LiteralPath "
 
 CERTUTIL_DECODE_CMD = "certutil -decode "
 

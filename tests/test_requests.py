@@ -1583,3 +1583,59 @@ class ThePathIsSentAsItWasTyped(unittest.TestCase):
 
   def test_an_encoded_payload_is_not_encoded_again(self):
     self.assertEqual("http://h/rest/1%3Bid", self._sent("http://h/rest/1%3Bid"))
+
+class A401TheCredentialsStepSettlesIsNotReportedAsAnError(unittest.TestCase):
+  """
+  A first connection answered 401 for Basic or Digest credentials, with none given, goes on to the
+  credentials step, which says what the target needs and offers the dictionary attack. Said as a
+  critical error first, it told the operator to re-run a run that was carrying on.
+  """
+  def setUp(self):
+    self._state = (settings.WARNED_HTTP_ERROR_CODES, settings.print_data_to_stdout, settings.INIT_TEST,
+                   settings.CRAWLING, settings.PERFORM_CRACKING, list(settings.IGNORE_CODE),
+                   menu.options.auth_cred, menu.options.auth_type)
+    self.said = []
+    settings.print_data_to_stdout = lambda text: self.said.append(str(text))
+    settings.WARNED_HTTP_ERROR_CODES = set()
+    settings.INIT_TEST, settings.CRAWLING, settings.PERFORM_CRACKING, settings.IGNORE_CODE = True, False, False, []
+    menu.options.auth_cred, menu.options.auth_type = None, None
+
+  def tearDown(self):
+    (settings.WARNED_HTTP_ERROR_CODES, settings.print_data_to_stdout, settings.INIT_TEST,
+     settings.CRAWLING, settings.PERFORM_CRACKING, settings.IGNORE_CODE,
+     menu.options.auth_cred, menu.options.auth_type) = self._state
+
+  def _challenge(self, scheme):
+    # Headers as a response carries them: looked up whatever the case they were sent in.
+    from email.message import Message
+    headers = Message()
+    headers["WWW-Authenticate"] = scheme + ' realm="r"'
+    return _urllib.error.HTTPError("http://target/x", 401, "Unauthorized", headers, None)
+
+  def _critical(self):
+    return [_ for _ in self.said if "Not authorized" in _]
+
+  def test_a_basic_or_digest_challenge_on_the_first_connection_is_left_to_the_credentials_step(self):
+    for scheme in ("Basic", "Digest"):
+      requests.request_failed(self._challenge(scheme))
+    self.assertEqual([], self._critical())
+
+  def test_a_challenge_the_credentials_step_has_no_attack_for_is_still_an_error(self):
+    requests.request_failed(self._challenge("Bearer"))
+    self.assertEqual(1, len(self._critical()))
+
+  def test_a_401_after_the_first_connection_is_still_an_error(self):
+    settings.INIT_TEST = False
+    requests.request_failed(self._challenge("Basic"))
+    self.assertEqual(1, len(self._critical()))
+
+  def test_credentials_that_were_given_and_refused_still_end_the_run(self):
+    menu.options.auth_type, menu.options.auth_cred = "basic", "admin:wrong"
+    with self.assertRaises(SystemExit):
+      requests.request_failed(self._challenge("Basic"))
+    self.assertEqual(1, len(self._critical()))
+
+  def test_a_crawl_still_says_it_skips_the_target(self):
+    settings.CRAWLING = True
+    requests.request_failed(self._challenge("Basic"))
+    self.assertIn("Skipping to the next target", " ".join(self._critical()))

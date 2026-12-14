@@ -107,6 +107,13 @@ class AWrittenFileIsCheckedByItsSize(unittest.TestCase):
     self.assertTrue(checks.file_write_status("5", "C:\\x.txt", 5))
     self.assertFalse(checks.file_write_status("", "C:\\x.txt", 5))
 
+  def test_the_windows_size_is_asked_without_a_double_quote(self):
+    # A cmd.exe target reads a command through a 'for /f' clause, which a double quote closes: the size never came back and every write read as missing.
+    settings.TARGET_OS = settings.OS.WINDOWS
+    cmd = checks.check_file_size("C:\\AppServ\\www\\a b.txt")
+    self.assertNotIn(settings.DOUBLE_QUOTE, cmd)
+    self.assertTrue(cmd.endswith(checks.win_powershell_path("C:\\AppServ\\www\\a b.txt") + ").Length"))
+
 class TheTechnologyIsNotReadOffAnAddress(unittest.TestCase):
   """
   '/rest/127.0.0.1' named the technology '1' and kept 'X-Powered-By' from being read at all.

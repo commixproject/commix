@@ -236,7 +236,8 @@ def _openssl_cmd(hostname, cmd=None, proof=""):
   Sending it without that header would leave the body for the receiving end to read off a closed
   connection, which is not something an HTTP server is obliged to do.
   """
-  return ("OOBLEN=$(" + cmd + ");printf \"POST / HTTP/1.0\\r\\nHost: " + hostname +
+  # Counted in the C locale, after the command has run in its own: in a UTF-8 one '${#name}' counts characters, and the header has to give bytes.
+  return ("OOBLEN=$(" + cmd + ");LC_ALL=C;printf \"POST / HTTP/1.0\\r\\nHost: " + hostname +
           "\\r\\nContent-Length: ${#OOBLEN}\\r\\n\\r\\n%s\" \"$OOBLEN\"" + connect)
 
 """

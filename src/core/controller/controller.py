@@ -155,6 +155,8 @@ def reset_parameter_state():
   settings.TEMPFILE_BASED_STATE = False
   # How one parameter carried its value says nothing about how the next one carries its own.
   settings.VALUE_ENCODING = None
+  # Nor which client the out-of-band heuristic heard from, and which it did not, on the last one.
+  settings.OOB_HEURISTIC_TRANSPORT, settings.OOB_HEURISTIC_HTTP_SILENT = "", []
   # Whether a parameter needs the value it was given is asked of that parameter alone.
   settings.TESTABLE_VALUE_OPTIMIZED = False
   # And what stood in for the last parameter's value says nothing about this one's, which is tested
@@ -521,13 +523,16 @@ def oob_heuristic_basic(url, http_request_method, check_parameter, place):
   channel.poll_now()
   answered = None
   deadline = time.time() + settings.OOB_TIMEOUT
-  while time.time() < deadline:
+  while True:
     answered = _http_first()
     if answered is not None:
       if oob_payloads.required_protocol(answered[1]) == "http":
         break
       # Only a lookup so far - give an HTTP client a brief grace period to follow it in.
       deadline = min(deadline, time.time() + settings.OOB_HTTP_GRACE)
+    # Tested after the read, so what the last poll brought in is still looked at.
+    if time.time() >= deadline:
+      break
     # Asked for every round: the idle interval would hold the answer back for seconds after it lands.
     channel.poll_now()
     time.sleep(settings.OOB_WAIT_POLL_INTERVAL)

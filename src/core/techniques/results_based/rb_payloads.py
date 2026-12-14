@@ -30,8 +30,9 @@ def decision(separator, TAG, randv1, randv2):
     if chain is None:
       return ""
     if settings.SKIP_CALC:
+      # Run through 'cmd /c', as the heuristic's proof is: a bare 'echo' is a command a Unix shell answers too.
       payload = (chain +
-                "echo " + TAG + TAG + TAG
+                "cmd /c echo " + TAG + TAG + TAG
                 )
     else:
       # 'set /p' prints its prompt without a trailing newline, so the marker arrives in one piece.

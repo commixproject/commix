@@ -660,11 +660,14 @@ def _oob_sweep(is_eval, injection_type, prefixes, suffixes, separators, url, tim
   if not any(payloads.required_protocol(probe[10]) == "http" for probe in fired):
     best_reachable = OOB_RANK_LOOKUP
   deadline = time.time() + settings.OOB_TIMEOUT
-  while time.time() < deadline:
+  while True:
     candidate = _oob_winner(fired, channel, payloads)
     if candidate is not None and (winner is None or _oob_rank(candidate, payloads) >= _oob_rank(winner, payloads)):
       winner = candidate
     if winner is not None and _oob_rank(winner, payloads) >= best_reachable:
+      break
+    # Tested after the read, so what the last poll brought in is still looked at.
+    if time.time() >= deadline:
       break
     # Asked for every round: the idle interval would hold the answer back for seconds after it lands.
     channel.poll_now()
@@ -1085,11 +1088,8 @@ Open the pseudo-terminal on top of the out-of-band channel.
 def oob_pseudo_terminal_shell(separator, prefix, suffix, whitespace, vuln_parameter, http_request_method, url, filename, technique, transport):
   from src.core.techniques.oob import oob_injector as injector
 
-  # Run one command over the out-of-band channel, reusing a stored answer where there is one.
+  # Run one command over the out-of-band channel - every time, as the main shell does: a stored answer is not the command run now.
   def execute_cmd(cmd):
-    stored = session_handler.export_stored_cmd(url, cmd, vuln_parameter)
-    if not menu.options.ignore_session and checks.usable_stored_cmd(stored):
-      return stored
     shell = injector.injection(separator, cmd, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, transport)
     logs.executed_command(filename, cmd, shell)
     # Kept only when every character was read, as the main shell does.
