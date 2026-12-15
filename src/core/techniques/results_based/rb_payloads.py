@@ -139,6 +139,12 @@ def cmd_execution(separator, TAG, cmd):
       payload = (chain +
                 cmd + settings.SINGLE_WHITESPACE
                 )
+    elif chain in ("&", "&&"):
+      # Run as it is, between the markers: 'for /f' would drop the blank lines of the output and join
+      # the rest. A '&' is unconditional, so the markers and the command run whatever the last one did.
+      payload = (chain + settings.CMD_NUL + " set /p=" + TAG + TAG + checks.WINDOWS_CHAIN +
+                cmd + checks.WINDOWS_CHAIN + settings.CMD_NUL + " set /p=" + TAG + TAG
+                )
     else:
       payload = (chain +
                 "for /f \"tokens=* eol=\" %i in ('cmd /c \"" +

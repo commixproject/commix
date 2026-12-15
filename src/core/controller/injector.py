@@ -1930,6 +1930,9 @@ def injection_results(response, TAG, cmd, technique, url, OUTPUT_TEXTFILE, times
         else:
           if shell[0] == "%i" :
             false_result = True
+          # The line break the command ends its last line with, which the answer keeps and the output does not.
+          shell = [marked[:-len(settings.END_LINE.LF)] if marked.endswith(settings.END_LINE.LF) else marked
+                   for marked in shell]
     except (AttributeError, TypeError):
       false_result = True
     if false_result:

@@ -8689,12 +8689,12 @@ def web_root_from_target_cwd(url):
   if probe is None or not url:
     return None
   cmd = settings.WIN_CURRENT_DIRECTORY if settings.TARGET_OS == settings.OS.WINDOWS else settings.CURRENT_DIRECTORY
-  # Asked in the state it was armed in. The time-based technique runs between the two and leaves its
-  # own flag standing, and the answer to this one is read off the page, not timed - left set, the
-  # read is the time-related one and comes back empty however well the command itself ran.
+  # Asked in the state it was armed in: a probe armed by the time-based technique is read by timing
+  # the answer, and one armed by the results-based technique is read off the page, which a timing
+  # flag left standing would turn into an empty read however well the command itself ran.
   time_related = settings.TIME_RELATED_ATTACK
   try:
-    settings.TIME_RELATED_ATTACK = False
+    settings.TIME_RELATED_ATTACK = settings.WEB_ROOT_PROBE_TIME_RELATED
     answer = probe(cmd)
   except Exception:
     return None

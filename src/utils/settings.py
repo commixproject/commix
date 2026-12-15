@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "387"
+REVISION = "388"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1328,6 +1328,8 @@ WEB_ROOT_IS_GUESS = False
 # called only where the document root is actually needed - a root worked out from the target's own
 # answer costs a request, and a run never reaching the file-based technique should not pay for it.
 WEB_ROOT_PROBE = None
+# Whether the armed probe needs the time-related channel on; the results-based and boolean probes do not.
+WEB_ROOT_PROBE_TIME_RELATED = False
 USER_APPLIED_TIMESEC = False
 USER_APPLIED_TMP_PATH = False
 
@@ -1397,7 +1399,8 @@ WIN_HOSTNAME = "echo %COMPUTERNAME%"
 
 # The directory the script itself runs in - what the document root is worked back from
 CURRENT_DIRECTORY = "pwd"
-WIN_CURRENT_DIRECTORY = "echo %CD%"
+# Bare 'cd' prints the directory: '%CD%' is read back percent-decoded on the results-based channel, so it came out as 'I%'.
+WIN_CURRENT_DIRECTORY = "cd"
 
 # Check if Current user is privileged
 # Unix-like: root

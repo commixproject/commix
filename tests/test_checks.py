@@ -18,6 +18,7 @@ import io
 import re
 import threading
 import unittest
+from unittest import mock
 
 from tests._testutils import stage
 from src.utils import settings
@@ -1041,6 +1042,56 @@ class DocumentRootFromALeakedPath(unittest.TestCase):
   def test_a_url_path_filling_the_whole_leaked_path_cuts_to_nothing(self):
     self.assertIsNone(self.root("Warning: /a/b.php on line 2", "http://t/a/b.php"))
 
+class TheWindowsDirectoryIsAskedWithoutPercentSigns(unittest.TestCase):
+  """
+  A '%NAME%' the results-based channel reads back percent-decoded: '%CD%' came out as 'I%' and '%TEMP%' as 'C: sers', so the root was never found.
+  """
+  def test_the_directory_command_names_no_percent_variable(self):
+    from src.utils import settings
+    self.assertNotIn("%", settings.WIN_CURRENT_DIRECTORY)
+
+  def test_the_directory_command_prints_the_directory_bare_cd_is_read_as(self):
+    from src.utils import settings
+    self.assertEqual("cd", settings.WIN_CURRENT_DIRECTORY)
+
+class TheDocumentRootProbeIsAskedOnTheChannelItWasArmedOn(unittest.TestCase):
+  """
+  A probe armed by the time-based technique reads its answer back by timing it, and one armed by the
+  results-based technique reads the page. Asking the wrong one returns nothing, which reads as no root.
+  """
+  def setUp(self):
+    self._saved = (settings.WEB_ROOT_PROBE, settings.WEB_ROOT_PROBE_TIME_RELATED,
+                   settings.TIME_RELATED_ATTACK, settings.USER_APPLIED_WEB_ROOT, settings.WEB_ROOT_SETTLED_ONCE,
+                   settings.TARGET_OS)
+    settings.WEB_ROOT_PROBE = None
+    settings.WEB_ROOT_SETTLED_ONCE = False
+    settings.USER_APPLIED_WEB_ROOT = False
+
+  def tearDown(self):
+    (settings.WEB_ROOT_PROBE, settings.WEB_ROOT_PROBE_TIME_RELATED, settings.TIME_RELATED_ATTACK,
+     settings.USER_APPLIED_WEB_ROOT, settings.WEB_ROOT_SETTLED_ONCE, settings.TARGET_OS) = self._saved
+
+  def _asked_with(self, armed_on_time):
+    seen = []
+    def probe(cmd):
+      seen.append(settings.TIME_RELATED_ATTACK)
+      return "C:\\AppServ\\www\\scenarios\\regular"
+    settings.WEB_ROOT_PROBE = probe
+    settings.WEB_ROOT_PROBE_TIME_RELATED = armed_on_time
+    settings.TIME_RELATED_ATTACK = True
+    checks.web_root_from_target_cwd("http://t/scenarios/regular/GET/classic.php?addr=1")
+    return seen
+
+  def test_a_time_based_probe_is_asked_with_the_time_channel_on(self):
+    self.assertEqual([True], self._asked_with(True))
+
+  def test_a_results_based_probe_is_asked_with_the_time_channel_off(self):
+    self.assertEqual([False], self._asked_with(False))
+
+  def test_the_time_channel_setting_is_put_back_afterwards(self):
+    self._asked_with(False)
+    self.assertTrue(settings.TIME_RELATED_ATTACK)
+
 class DocumentRootFromTheTarget(unittest.TestCase):
   """
   Working the document root back from the directory the script says it runs in.
@@ -1103,6 +1154,113 @@ class DocumentRootFromTheTarget(unittest.TestCase):
       raise RuntimeError("no channel")
     settings.WEB_ROOT_PROBE = boom
     self.assertIsNone(checks.web_root_from_target_cwd("http://t/a/b.php"))
+
+class DocumentRootDetectionScenarios(object):
+  """
+  Document-root detection, run the same way on both systems. Subclasses give only the values that
+  differ (paths, and what each confirmed technique arms): a boolean or time-based confirmation arms
+  the probe on Windows only, and nothing is built on Linux, which keeps its original path.
+  """
+  TARGET_OS = None
+  ROOT = None
+  CWD_ANSWER = None
+  CANDIDATE = None
+  ALTERNATIVE = None
+  ARMED_BY_BOOLEAN = None
+  ARMED_BY_TIME = None
+  KEYS = ("CUSTOM_WEB_ROOT", "WEB_ROOT", "WEB_ROOT_CANDIDATES", "WEB_ROOT_SETTLED_ONCE", "WEB_ROOT_IS_GUESS",
+          "WEB_ROOT_CHOICE", "LOAD_SESSION", "TARGET_OS", "WEB_ROOT_PROBE", "WEB_ROOT_PROBE_TIME_RELATED",
+          "USER_APPLIED_WEB_ROOT")
+  URL = "http://t/scenarios/regular/GET/classic.php?addr=1"
+
+  def setUp(self):
+    self._saved = {key: getattr(settings, key) for key in self.KEYS}
+    self._menu_web_root = menu.options.web_root
+    settings.TARGET_OS = self.TARGET_OS
+    settings.CUSTOM_WEB_ROOT = False
+    settings.WEB_ROOT = None
+    settings.WEB_ROOT_CANDIDATES = []
+    settings.WEB_ROOT_SETTLED_ONCE = False
+    settings.WEB_ROOT_IS_GUESS = False
+    settings.WEB_ROOT_CHOICE = None
+    settings.LOAD_SESSION = True
+    settings.WEB_ROOT_PROBE = None
+    settings.WEB_ROOT_PROBE_TIME_RELATED = False
+    settings.USER_APPLIED_WEB_ROOT = False
+
+  def tearDown(self):
+    for key, value in self._saved.items():
+      setattr(settings, key, value)
+    menu.options.web_root = self._menu_web_root
+
+  def arm_by(self, technique):
+    """Confirm the technique, then report (probe armed, channel flag, probe builds)."""
+    from src.core.controller import handler
+    sentinel = object()
+    with mock.patch("src.core.controller.execution.make_simple_execute_cmd", return_value=sentinel) as built:
+      handler._arm_web_root_probe(None, ";", settings.MAXLEN, "TAG", "", "", " ", 5, "GET", "http://t/", "p", None,
+                                  "out.txt", 0, technique, "")
+    return (settings.WEB_ROOT_PROBE is sentinel, settings.WEB_ROOT_PROBE_TIME_RELATED, built.call_count)
+
+  def detect(self, candidates):
+    """Run the document-root step with the menu, the leaked-path lookup and output stubbed."""
+    with mock.patch.object(checks, "choose_web_root_candidates", return_value=candidates) as menu_shown, \
+         mock.patch.object(checks, "setting_writable_dir"), \
+         mock.patch.object(checks, "web_root_from_leaked_path", return_value=None), \
+         mock.patch.object(settings, "print_data_to_stdout"), \
+         mock.patch.object(settings, "print_warning_msg", return_value=""), \
+         mock.patch.object(settings, "print_info_msg", return_value=""):
+      checks.custom_web_root(self.URL, 5, "out.txt", "GET", 0)
+    return menu_shown
+
+  def test_a_boolean_confirmation_arms_the_probe_as_expected(self):
+    self.assertEqual(self.ARMED_BY_BOOLEAN, self.arm_by(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED))
+
+  def test_a_time_based_confirmation_arms_the_probe_as_expected(self):
+    self.assertEqual(self.ARMED_BY_TIME, self.arm_by(settings.INJECTION_TECHNIQUE.TIME_BASED))
+
+  def test_a_root_the_user_gave_is_never_probed_for(self):
+    settings.USER_APPLIED_WEB_ROOT = True
+    self.assertEqual((False, False, 0), self.arm_by(settings.INJECTION_TECHNIQUE.TIME_BASED))
+
+  def test_a_probe_answer_naming_the_root_is_used_without_a_prompt(self):
+    settings.WEB_ROOT_PROBE = lambda cmd: self.CWD_ANSWER
+    menu_shown = self.detect([self.CANDIDATE])
+    self.assertFalse(menu_shown.called)
+    self.assertEqual(self.ROOT, settings.WEB_ROOT)
+
+  def test_a_probe_answer_that_is_not_a_path_falls_back_to_the_menu(self):
+    settings.WEB_ROOT_PROBE = lambda cmd: "'cd' is not recognized as an internal or external command"
+    menu_shown = self.detect([self.CANDIDATE, self.ALTERNATIVE])
+    self.assertTrue(menu_shown.called)
+    self.assertEqual(self.CANDIDATE, settings.WEB_ROOT)
+    self.assertEqual([self.ALTERNATIVE], settings.WEB_ROOT_CANDIDATES)
+
+  def test_without_a_probe_the_menu_is_shown_as_before(self):
+    menu_shown = self.detect([self.CANDIDATE])
+    self.assertTrue(menu_shown.called)
+    self.assertEqual(self.CANDIDATE, settings.WEB_ROOT)
+
+
+class WindowsDocumentRootDetection(DocumentRootDetectionScenarios, unittest.TestCase):
+  TARGET_OS = settings.OS.WINDOWS
+  ROOT = "C:\\AppServ\\www\\"
+  CWD_ANSWER = "C:\\AppServ\\www\\scenarios\\regular\\GET"
+  CANDIDATE = "C:\\inetpub\\wwwroot\\"
+  ALTERNATIVE = "D:\\web\\"
+  ARMED_BY_BOOLEAN = (True, False, 1)
+  ARMED_BY_TIME = (True, True, 1)
+
+
+class LinuxDocumentRootDetection(DocumentRootDetectionScenarios, unittest.TestCase):
+  TARGET_OS = settings.OS.UNIX
+  ROOT = "/var/www/html/"
+  CWD_ANSWER = "/var/www/html/scenarios/regular/GET"
+  CANDIDATE = "/srv/www/"
+  ALTERNATIVE = "/opt/www/"
+  ARMED_BY_BOOLEAN = (False, False, 0)
+  ARMED_BY_TIME = (False, False, 0)
+
 
 class RegistryAnswersAreReadForWhatTheySay(unittest.TestCase):
   """

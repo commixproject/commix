@@ -725,6 +725,23 @@ def _oob_sweep(is_eval, injection_type, prefixes, suffixes, separators, url, tim
   session_handler.import_injection_points(url, technique, injection_type, filename, separator, True, vuln_parameter, prefix, suffix, TAG, menu.options.interpreter, payload, http_request_method, url_time_response=0, timesec=0, exec_time=0, output_length=0, is_vulnerable=settings.INJECTION_LEVEL)
   return _exploit(separator, prefix, suffix, whitespace, vuln_parameter, transport, TAG)
 
+def _arm_web_root_probe(injector, separator, maxlen, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, url_time_response, technique, OUTPUT_TEXTFILE):
+  """
+  Keep the command this confirmed boundary can run, for the document root to be worked back from.
+
+  Armed by the time-based and boolean-based techniques on a Windows target, so a run that never
+  reaches the results-based one still asks the target where it is. Only there: a delayed or
+  character-by-character answer costs minutes on a long path, and a Unix target keeps the menu as before.
+  Only where the root is not already settled or given by the user, and only once: the probe is spent
+  when it is asked.
+  """
+  if settings.TARGET_OS != settings.OS.WINDOWS:
+    return
+  if settings.USER_APPLIED_WEB_ROOT or settings.WEB_ROOT_SETTLED_ONCE or settings.WEB_ROOT_PROBE is not None:
+    return
+  settings.WEB_ROOT_PROBE = execution.make_simple_execute_cmd(injector, separator, maxlen, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, url_time_response, technique, OUTPUT_TEXTFILE)
+  settings.WEB_ROOT_PROBE_TIME_RELATED = technique == settings.INJECTION_TECHNIQUE.TIME_BASED
+
 """
 Try each boundary until one of them makes the page answer yes to a question it should, and no to one
 it should not.
@@ -952,6 +969,7 @@ def do_boolean_based_process(url, timesec, filename, http_request_method, inject
       payload, vuln_parameter, prefix, suffix = confirmed
       checks.injection_process(injection_type, technique, done=True)
       checks.confirm_boundary(bare_prefix, bare_suffix, separator, whitespace)
+      _arm_web_root_probe(injector, separator, 0, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, menu.options.interpreter, filename, 0, technique, "")
       checks.identified_vulnerable_param(url, technique, injection_type, vuln_parameter, payload, http_request_method, filename, 1, checks.finding_title(separator, whitespace, bare_prefix, bare_suffix))
       session_handler.import_injection_points(url, technique, injection_type, filename, separator, True, vuln_parameter, prefix, suffix, TAG, menu.options.interpreter, payload, http_request_method, url_time_response=0, timesec=0, exec_time=0, output_length=0, is_vulnerable=settings.INJECTION_LEVEL)
       return _exploit(separator, prefix, suffix, whitespace, vuln_parameter, TAG)
@@ -1472,6 +1490,8 @@ def do_time_related_process(url, timesec, filename, http_request_method, url_tim
           whitespace = settings.WHITESPACES[0]
         if not resumed:
           checks.confirm_boundary(bare_prefix, bare_suffix, separator, whitespace)
+        if technique == settings.INJECTION_TECHNIQUE.TIME_BASED and not resumed:
+          _arm_web_root_probe(injector, separator, settings.MAXLEN, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, url_time_response, technique, "")
         if technique == settings.INJECTION_TECHNIQUE.TIME_BASED:
           OUTPUT_TEXTFILE = ""
         # An optimisation only, and it costs a timing model and a delayed request to find - so a
@@ -1679,6 +1699,7 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
             # time-based technique has run by then and left its own flag standing, and the injector
             # kept here reads the page back - handed the time-related argument list, it raises.
             settings.WEB_ROOT_PROBE = execution.make_simple_execute_cmd(injector, separator, 0, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, 0, technique, "", results_based_injector=True)
+            settings.WEB_ROOT_PROBE_TIME_RELATED = False
         else:
           try:
             time.sleep(timesec)

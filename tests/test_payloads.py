@@ -528,7 +528,14 @@ class ACaretReachesACmdExeAsTheCharacterItIs(unittest.TestCase):
 
   def test_the_payload_carries_the_doubled_form(self):
     from src.core.techniques.results_based import rb_payloads
-    self.assertIn("echo a^^b", rb_payloads.cmd_execution("&", "TAG", "echo a^b"))
+    self.assertIn("echo a^^b", rb_payloads.cmd_execution("|", "TAG", "echo a^b"))
+
+  def test_the_unconditional_payload_runs_the_command_as_written(self):
+    # Not nested in a 'for /f' clause, so one parse only: a doubled caret would print two.
+    from src.core.techniques.results_based import rb_payloads
+    payload = rb_payloads.cmd_execution("&", "TAG", "echo a^b")
+    self.assertIn("&echo a^b&", payload)
+    self.assertNotIn("for /f", payload)
 
   def test_the_tempfile_payload_quotes_the_command_and_doubles_it(self):
     """
@@ -752,6 +759,44 @@ class TheOutputsOwnLineBreaksComeBackWithIt(unittest.TestCase):
         return 200
     self.assertEqual(["a\rb\nc"], injector.injection_results(
       served(), "TAG", "id", settings.INJECTION_TECHNIQUE.RESULTS_BASED, "url", None, 1))
+
+class AWindowsAnswerKeepsItsLineBreaks(unittest.TestCase):
+  """
+  A cmd.exe answer is the command's output between two markers, the line breaks and blank lines
+  of it as they came. Only the one break the command ends its last line with is not part of the
+  output, and it is taken off the answer - a single line comes back as the line it was.
+  """
+  TAG = "QQQQQQ"
+
+  def setUp(self):
+    self.saved_os = settings.TARGET_OS
+    settings.TARGET_OS = settings.OS.WINDOWS
+
+  def tearDown(self):
+    settings.TARGET_OS = self.saved_os
+
+  def _read(self, printed):
+    from src.core.controller import injector
+    body = "<pre>" + self.TAG + self.TAG + printed + self.TAG + self.TAG + "</pre>"
+    class served(object):
+      def read(self, *args, **kwargs):
+        return body.encode(settings.DEFAULT_CODEC)
+      def info(self):
+        return {}
+      def getcode(self):
+        return 200
+    found = injector.injection_results(served(), self.TAG, "dir",
+                                       settings.INJECTION_TECHNIQUE.RESULTS_BASED, "url", None, 1)
+    return found[0] if found else found
+
+  def test_a_listing_keeps_its_line_breaks_and_its_blank_lines(self):
+    self.assertEqual("Volume\n\nDirectory\n\n3 files", self._read("Volume\n\nDirectory\n\n3 files\n"))
+
+  def test_a_single_line_comes_back_without_the_break_the_command_ended_with(self):
+    self.assertEqual("cxok", self._read("cxok\n"))
+
+  def test_an_answer_with_no_trailing_break_is_left_as_it_is(self):
+    self.assertEqual("cxok", self._read("cxok"))
 
 class AResultsBasedAnswerKeepsEachKindOfBreak(unittest.TestCase):
   """
