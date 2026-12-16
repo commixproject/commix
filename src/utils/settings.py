@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "388"
+REVISION = "389"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -2118,6 +2118,8 @@ BINARY_SEPARATORS = ("&&", "||", "|")
 NO_OPERATION = ":"
 # The separator that carries one command's output into the next.
 PIPE_SEPARATOR = "|"
+# What closes a pipe: reads it to the end, so the pipeline lasts as long as every command in it, and leaves anything appended to ':'.
+PIPE_DRAIN = "cat>/dev/null||" + NO_OPERATION
 # Writing the output and reading it back are two requests, and the read can reach the target
 # before the write has landed - so it is tried again while it still holds what it held before.
 MAX_OUTPUT_FILE_READS = 3

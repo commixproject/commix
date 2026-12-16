@@ -29,20 +29,6 @@ from src.core.controller import checks
 SEPARATORS = (";", "&", "&&", "|", "||", settings.END_LINE.LF)
 
 """
-Windows payloads whose '|' or '||' chains two commands with '&': one pipe runs one command, and no
-form built from a pipe alone sequences a write before a read. Named, not hidden, so each stays visible.
-"""
-WINDOWS_PIPE_CHAINS_WITH_AMPERSAND = {
-  ("tb_payloads", "get_char", "|"), ("tb_payloads", "get_char", "||"),
-  ("tfb_payloads", "cmd_execution", "|"), ("tfb_payloads", "cmd_execution", "||"),
-  ("tfb_payloads", "cmd_execution_alter_interpreter", "|"),
-  ("tfb_payloads", "cmd_execution_alter_interpreter", "||"),
-  ("tfb_payloads", "decision", "|"), ("tfb_payloads", "decision", "||"),
-  ("tfb_payloads", "decision_alter_interpreter", "|"), ("tfb_payloads", "decision_alter_interpreter", "||"),
-  ("tfb_payloads", "oracle_decision", "||"),
-}
-
-"""
 The Windows curl exfiltration pipes the command's output into curl, and nothing on a cmd.exe target
 can hand curl a file in its place that this check can see work. Named until one can be verified.
 """
@@ -115,19 +101,15 @@ class EveryBuilderCarriesOnlyItsOwnFamily(unittest.TestCase):
   def _families(self, payload, target_os):
     return windows_families(payload) if target_os == settings.OS.WINDOWS else posix_families(payload)
 
-  def _check(self, observed, offenders, name, separator, target_os, payload):
+  def _check(self, offenders, name, separator, target_os, payload):
     extra = self._families(payload, target_os) - {FAMILIES[separator]}
     if not extra:
-      return
-    key = (name[0], name[1], separator)
-    if target_os == settings.OS.WINDOWS and key in WINDOWS_PIPE_CHAINS_WITH_AMPERSAND and extra == {"ampersand"}:
-      observed.add(key)
       return
     offenders.append(name[0] + "." + name[1] + " adds " + ",".join(sorted(extra)) + " under " +
                      repr(separator) + " on " + target_os)
 
   def test_no_builder_carries_another_family(self):
-    offenders, observed = [], set()
+    offenders = []
     for substitution in (settings.NESTING_SUBSTITUTION, (settings.BACKTICK_SUBSTITUTION, settings.BACKTICK_SUBSTITUTION)):
       for target_os in (settings.OS.UNIX, settings.OS.WINDOWS):
         settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX = substitution
@@ -139,13 +121,12 @@ class EveryBuilderCarriesOnlyItsOwnFamily(unittest.TestCase):
             except Exception:
               continue
             if isinstance(payload, str) and payload:
-              self._check(observed, offenders, (module_name, name), separator, target_os, payload)
+              self._check(offenders, (module_name, name), separator, target_os, payload)
         for separator in SEPARATORS:
           payload = tfb_payloads.oracle_decision(separator, "MARKER", 6, "out.txt")
           if payload:
-            self._check(observed, offenders, ("tfb_payloads", "oracle_decision"), separator, target_os, payload)
+            self._check(offenders, ("tfb_payloads", "oracle_decision"), separator, target_os, payload)
     self.assertEqual([], offenders)
-    self.assertEqual(WINDOWS_PIPE_CHAINS_WITH_AMPERSAND, observed)
 
   def test_no_oob_payload_carries_another_family(self):
     offenders, observed = [], set()
