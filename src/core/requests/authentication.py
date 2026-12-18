@@ -19,6 +19,7 @@ try:
 except ImportError:
   # "concurrent.futures" needs Python 3.2+; fall back to serial on Python 2.
   _THREADS_SUPPORTED = False
+import threading
 from base64 import b64encode
 from src.core.parse import cmdline as menu
 from src.utils import settings
@@ -39,6 +40,9 @@ do the authentication process using the provided credentials (auth_data).
 
 # What the last '--auth-url' login was answered with, which the requests sent outside the run's own opener carry on with.
 cookie_jar = None
+
+# What the last attempt of a thread could not reach the target with.
+_unreached = threading.local()
 
 """
 The authentication process
@@ -118,10 +122,13 @@ Try one (username, password) pair; True on success. A connection that failed is 
 pair is called wrong - it is not the target's answer to them.
 """
 def _try_credentials(url, realm, http_request_method, authentication_type, username, password):
-  for _ in range(3):
+  for _ in range(3 + max(len(settings.PROXY_LIST) - 1, 0)):
+    used = menu.options.proxy
     answer = _try_credentials_once(url, realm, http_request_method, authentication_type, username, password)
     if answer is not None:
       return answer
+    # A proxy of the list that cannot be reached is not the target's answer: the pair is asked again through the next one.
+    proxy.advance(used, getattr(_unreached, "reason", ""))
   return False
 
 """
@@ -158,7 +165,8 @@ def _try_credentials_once(url, realm, http_request_method, authentication_type, 
   except _urllib.error.HTTPError as err:
     # Only a refusal of the credentials says they were wrong - a 404 or a 500 behind the login is an answer given to them.
     return str(err.code) not in ("401", "403", "407")
-  except (Exception, SystemExit):
+  except (Exception, SystemExit) as err:
+    _unreached.reason = str(err)
     return None
 
 """

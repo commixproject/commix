@@ -277,7 +277,7 @@ later run does not resume what this one rejected.
 Only those rows: an address answering to several parameters or techniques keeps the ones that stood.
 The stand-in recorded for a parameter goes with its last finding, as it is recorded with its first.
 """
-def discard_injection_points(url, http_request_method, points):
+def discard_injection_points(url, http_request_method, points, after_row=None):
   # A run that ignores the session still writes its findings there, so it takes back what it rejects.
   if not os.path.isfile(settings.SESSION_FILE):
     return
@@ -290,10 +290,12 @@ def discard_injection_points(url, http_request_method, points):
       clause, url_params = url_match(url)
       _ensure_place(conn, table)
       in_place, place_params = place_clause()
+      # Given a row to start after, only what was written since then is taken back.
+      since, since_params = (" AND rowid > ?", (after_row,)) if after_row is not None else ("", ())
       for point in points:
         technique, vuln_parameter = point[0], point[2] or ""
-        conn.execute("DELETE FROM \"" + table + "\" WHERE " + clause + " AND technique = ? AND vuln_parameter = ? AND http_request_method = ?" + in_place + ";",
-                     url_params + (str(technique), str(vuln_parameter), str(http_request_method)) + place_params)
+        conn.execute("DELETE FROM \"" + table + "\" WHERE " + clause + " AND technique = ? AND vuln_parameter = ? AND http_request_method = ?" + in_place + since + ";",
+                     url_params + (str(technique), str(vuln_parameter), str(http_request_method)) + place_params + since_params)
         left = conn.execute("SELECT 1 FROM \"" + table + "\" WHERE " + clause + " AND vuln_parameter = ? AND http_request_method = ?" + in_place + " LIMIT 1;",
                             url_params + (str(vuln_parameter), str(http_request_method)) + place_params).fetchone()
         if left is None and vuln_parameter not in emptied:
@@ -303,6 +305,21 @@ def discard_injection_points(url, http_request_method, points):
     return
   for vuln_parameter in emptied:
     clear_testable_value_status(url, vuln_parameter, http_request_method)
+
+"""
+The last injection point row written for the target, so what a pass writes after it can be told apart.
+"""
+def last_point_row(url):
+  if not os.path.isfile(settings.SESSION_FILE):
+    return 0
+  try:
+    with _session_connection() as conn:
+      table = table_name(url) + "_ip"
+      if not table_exists(conn, table):
+        return 0
+      return conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM \"" + table + "\";").fetchone()[0]
+  except (sqlite3.OperationalError, sqlite3.DatabaseError):
+    return 0
 
 """
 Remove every injection point record but the one a resumed run would use, for each address,
@@ -472,6 +489,9 @@ def import_injection_points(url, technique, injection_type, filename, separator,
                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
         conn.commit()
 
+    # Found by writing its output file, which no deletion recorded by an earlier run covers.
+    mark_file_written(url, technique, vuln_parameter, http_request_method)
+
     # Any stand-in for the parameter's value is recorded with the finding rather than before it, so
     # the two cannot disagree on a replay: a run that dropped the value, confirmed nothing and put
     # it back arrives here un-optimised, and the row is cleared instead of outliving its refusal.
@@ -579,6 +599,9 @@ Returns the default injection level if no stored data is found.
 """
 def applied_levels(url, http_request_method):
   level = settings.DEFAULT_INJECTION_LEVEL
+  # A session set aside is not read for its level either, as it is not for the target's system.
+  if menu.options.ignore_session or menu.options.flush_session:
+    return level
   try:
     with _session_connection() as conn:
       table = table_name(url) + "_ip"
@@ -631,9 +654,21 @@ def has_any_stored_technique(url, http_request_method):
         return False
       cursor = conn.cursor()
       clause, url_params = url_match(url)
-      query = "SELECT technique, injection_type FROM \"" + table + "\" WHERE " + clause + " AND http_request_method = ?;"
+      columns = set(row[1] for row in conn.execute("PRAGMA table_info(\"" + table + "\");"))
+      with_language = "eval_language" in columns
+      query = "SELECT technique, injection_type" + (", eval_language" if with_language else "") + " FROM \"" + table + "\" WHERE " + clause + " AND http_request_method = ?;"
       cursor.execute(query, url_params + (http_request_method,))
-      return any(technique_selection(*row)[0] and checks.technique_selected(*technique_selection(*row)) for row in cursor.fetchall())
+      for row in cursor.fetchall():
+        letter, eval_sink = technique_selection(row[0], row[1])
+        if not letter:
+          continue
+        # A code sink whose language was stored is resumed in it where '--eval' names none, so it counts as chosen then.
+        if eval_sink and not menu.options.eval_sink and with_language and row[2] in settings.SUPPORTED_EVAL_LANGUAGES:
+          if len(menu.options.tech) == 0 or letter in menu.options.tech:
+            return True
+        elif checks.technique_selected(letter, eval_sink):
+          return True
+      return False
   except (sqlite3.OperationalError, sqlite3.DatabaseError):
     return False
 
@@ -1009,7 +1044,7 @@ def check_file_deleted(url, technique, vuln_parameter, http_request_method):
 """
 Persist that the output file for a stored technique has been deleted from the target.
 """
-def mark_file_deleted(url, technique, vuln_parameter, http_request_method):
+def mark_file_deleted(url, technique, vuln_parameter, http_request_method, deleted=True):
   try:
     with _session_connection() as conn:
       table = table_name(url) + "_ip"
@@ -1018,12 +1053,19 @@ def mark_file_deleted(url, technique, vuln_parameter, http_request_method):
       clause, url_params = url_match(url)
       _ensure_place(conn, table)
       in_place, place_params = place_clause()
-      conn.execute("UPDATE \"" + table + "\" SET file_deleted = '1' WHERE " + clause + " AND technique = ? AND "
+      conn.execute("UPDATE \"" + table + "\" SET file_deleted = ? WHERE " + clause + " AND technique = ? AND "
                    "(vuln_parameter = ? OR http_header = ?) AND http_request_method = ?" + in_place + ";",
-                   url_params + (technique, vuln_parameter, vuln_parameter, http_request_method) + place_params)
+                   ("1" if deleted else "",) + url_params + (technique, vuln_parameter, vuln_parameter, http_request_method) + place_params)
       conn.commit()
   except Exception:
     pass
+
+"""
+Forget that the output file for a stored technique was deleted, once a payload has written it again.
+"""
+def mark_file_written(url, technique, vuln_parameter, http_request_method):
+  if technique in (settings.INJECTION_TECHNIQUE.FILE_BASED, settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED):
+    mark_file_deleted(url, technique, vuln_parameter, http_request_method, deleted=False)
 
 """
 Store the output of a successfully executed command for a given URL and vulnerable parameter in the session database.
@@ -1290,28 +1332,40 @@ def check_stored_testable_value(url, vuln_parameter, http_request_method):
     return None
 
 """
+The value a request carries in front of the tag. A form ends it at its own delimiters; a JSON, XML or
+multipart body has its own structure there too, so it ends at the value the parameter was read as.
+"""
+def _carried_value(text, placeholder):
+  match = re.search(r'([^&=]*)' + re.escape(settings.INJECT_TAG), text)
+  if not match:
+    return None
+  carried = match.group(1)
+  if settings.IS_JSON or settings.IS_XML or settings.IS_MULTIPART:
+    for value in (placeholder, settings.TESTABLE_VALUE):
+      if value is not None and carried.endswith(value):
+        return value
+  return carried
+
+"""
 Re-apply the stored placeholder to URL/data/prefix; the stored prefix still has the original value.
 """
 def reapply_testable_value(url, vuln_parameter, http_request_method, prefix=None):
   placeholder = check_stored_testable_value(url, vuln_parameter, http_request_method)
   if not placeholder:
     return (url, prefix) if prefix is not None else url
-  tag_pattern = r'([^&=]*)' + re.escape(settings.INJECT_TAG)
   # What the request being replayed carries in place of the value, which says what it was found with.
   carried = None
   if menu.options.data and settings.INJECT_TAG in menu.options.data:
-    match = re.search(tag_pattern, menu.options.data)
-    if match:
+    carried = _carried_value(menu.options.data, placeholder)
+    if carried is not None:
       # The body is the one given now, not the stored one, so it carries the value and is rewritten.
-      carried = match.group(1)
       if carried != placeholder:
         # Kept so that what is written out at the end reads as the value this run was given.
         settings.TESTABLE_VALUE_STOOD_IN_FOR = carried
         menu.options.data = menu.options.data.replace(carried + settings.INJECT_TAG, placeholder + settings.INJECT_TAG)
   elif settings.INJECT_TAG in url:
-    match = re.search(tag_pattern, url)
-    if match:
-      carried = match.group(1)
+    carried = _carried_value(url, placeholder)
+    if carried is not None:
       # The address is the stored finding's own, so one carrying anything but the stand-in was found
       # without it - whatever an older row, written before the finding was, still says.
       if carried != placeholder:

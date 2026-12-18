@@ -44,11 +44,13 @@ def register(technique, vuln_parameter, http_request_method, execute_cmd, bounda
   from src.core.controller import checks
   tampers = checks.tamper_state()
   target_os = settings.TARGET_OS
+  # And the place it was proved in, which the parameters tested after it rewrite.
+  place = checks.held_place_state()
   def run(cmd):
     settings.TIME_RELATED_ATTACK = time_related
     settings.TARGET_OS = target_os
     checks.restore_tamper_state(tampers)
-    return execute_cmd(cmd)
+    return checks.in_place_state(place, execute_cmd, cmd)
   settings.PROOF_EXECUTORS.append((technique, vuln_parameter, http_request_method, run, boundary))
 
 """

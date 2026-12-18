@@ -484,7 +484,8 @@ def validate():
       debug_msg = "Setting " + str(settings.THREADS) + " concurrent HTTP requests."
       settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
 
-  if menu.options.tor:
+  # Raised only where no '--time-sec' was given - a value given by hand is the one that was meant, as in the reference.
+  if menu.options.tor and not settings.USER_APPLIED_TIMESEC:
     # Doubled from the delay that would otherwise be asked for - which is the safe minimum until a
     # technique settles on one, rather than the zero the option sits at.
     settings.TIMESEC = menu.options.timesec = (settings.TIMESEC or settings.MIN_SAFE_TIMESEC) * 2

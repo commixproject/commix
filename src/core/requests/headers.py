@@ -325,6 +325,8 @@ def apply_request_policy():
     _apply_request_policy()
 
 def _apply_request_policy():
+  # First, so what a safe visit sent from here was answered is not left standing as this request's own.
+  count_request()
   stability.set_last_http_error(None)
   stability.clear_gave_up_on_timeout()
   # What a redirect said is true of the request it answered and of no other. Set by the handler and
@@ -332,7 +334,6 @@ def _apply_request_policy():
   # read by whatever asked later whether a redirect had happened at all, was whichever one the run
   # had last been sent anywhere.
   settings.REDIRECT_CODE = ""
-  count_request()
   # Delay in seconds between each HTTP request, plus whatever backing off the target has earned -
   # and, where '--jitter' was given, a different fraction of a second on top of every one of them.
   # Waited for as it was given, a fraction of a second included - rounded down to whole seconds
@@ -426,9 +427,11 @@ def send_raw(request, timeout=None, policy=True):
   try:
     response = opener.open(request, timeout=timeout or settings.TIMEOUT)
   except _urllib.error.HTTPError as err:
+    stability.note_answered()
     _record_raw(request, err, number, started)
     abort_on_code(err.code)
     raise
+  stability.note_answered()
   _record_raw(request, response, number, started)
   abort_on_code(response.getcode())
   # Spent from the count the retry budget is measured against, so the budget is grown with it.
@@ -505,68 +508,78 @@ def record_hop(request, fp, code, msg, response_headers):
   shown = str(response_headers).strip(settings.END_LINE.LF) + settings.END_LINE.LF + settings.URI_HTTP_HEADER + ": " + request.get_full_url()
   write_http_response(shown, code, page, "redirect")
 
+# Whether the request's own address names a host over HTTP(S), so an error raised while opening it came from elsewhere.
+def valid_request_url(request):
+  try:
+    parsed = _urllib.parse.urlsplit(request.full_url)
+    return parsed.scheme.lower() in ("http", "https") and bool(parsed.hostname)
+  except ValueError:
+    return False
+
 """
 Checking the HTTP Headers & HTTP/S Request.
 """
 def check_http_traffic(request):
   apply_request_policy()
   stability.begin_request()
-  if request.type == 'https':
-    http_client = _http_client.HTTPSConnection
-  else:
-    http_client = _http_client.HTTPConnection
 
   if menu.options.http10:
     _http_client.HTTPConnection._http_vsn = 10
     _http_client.HTTPConnection._http_vsn_str = 'HTTP/1.0'
 
-  class connection(http_client):
-    # Build the request, letting chunked bodies be framed by hand rather than by the client.
-    def request(self, method, url, body=None, headers={}, **kwargs):
-      # The body is framed as chunks already, so the client must not frame it a second time.
-      if menu.options.chunked:
-        kwargs["encode_chunked"] = False
-      # The first write of a request is its header block, and what follows it the body.
-      self._request_part = "head"
-      return http_client.request(self, method, url, body, headers, **kwargs)
+  # One kind of connection for each scheme, since a redirect can take a request from one to the other.
+  def make_connection(http_client):
+    class connection(http_client):
+      # Build the request, letting chunked bodies be framed by hand rather than by the client.
+      def request(self, method, url, body=None, headers={}, **kwargs):
+        # The body is framed as chunks already, so the client must not frame it a second time.
+        if menu.options.chunked:
+          kwargs["encode_chunked"] = False
+        # The first write of a request is its header block, and what follows it the body.
+        self._request_part = "head"
+        return http_client.request(self, method, url, body, headers, **kwargs)
 
-    # The proxy's CONNECT goes out unshown: it is not part of the request being written down.
-    def _tunnel(self):
-      self._in_tunnel = True
-      try:
-        return http_client._tunnel(self)
-      finally:
-        self._in_tunnel = False
+      # The proxy's CONNECT goes out unshown: it is not part of the request being written down.
+      def _tunnel(self):
+        self._in_tunnel = True
+        try:
+          return http_client._tunnel(self)
+        finally:
+          self._in_tunnel = False
 
-    # Write the request out, printing it first where the traffic is being shown.
-    def send(self, req):
-      if getattr(self, "_in_tunnel", False):
-        return http_client.send(self, req)
-      # Decode request output safely, replacing non-UTF8 bytes instead of crashing.
-      headers = req.decode(settings.DEFAULT_CODEC, errors="replace")
-      # Headers end with a blank line, so the next send() starts the body.
+      # Write the request out, printing it first where the traffic is being shown.
+      def send(self, req):
+        if getattr(self, "_in_tunnel", False):
+          return http_client.send(self, req)
+        # Decode request output safely, replacing non-UTF8 bytes instead of crashing.
+        headers = req.decode(settings.DEFAULT_CODEC, errors="replace")
+        # Headers end with a blank line, so the next send() starts the body.
 
-      ends_with_blank_line = headers.endswith(settings.END_LINE.CRLF + settings.END_LINE.CRLF)
-      part = getattr(self, "_request_part", "head")
-      if part == "head":
-        request_http_headers = [x for x in str(headers).split(settings.END_LINE.CRLF) if x]
-      else:
-        # The body as sent, blank and repeated lines included - in the file after the line that ends the headers.
-        request_http_headers = str(headers).split(settings.END_LINE.CRLF)
-        if part == "body" and menu.options.traffic_file:
-          logs.log_traffic(settings.END_LINE.LF)
-      for header in request_http_headers:
-        if settings.VERBOSITY_LEVEL >= 2:
-          settings.print_data_to_stdout(settings.print_traffic(header))
-        if menu.options.traffic_file:
-          logs.log_traffic(settings.END_LINE.LF + header)
-      if ends_with_blank_line and settings.USER_DEFINED_POST_DATA and settings.VERBOSITY_LEVEL >= 2:
-        settings.print_data_to_stdout("")
-      elif not ends_with_blank_line and settings.USER_DEFINED_POST_DATA and settings.VERBOSITY_LEVEL == 2:
-        settings.print_data_to_stdout("")
-      http_client.send(self, req)
-      # Moved on once the write is done, so a tunnel opened for the header block is read as one too.
-      self._request_part = "body" if part == "head" else "rest"
+        ends_with_blank_line = headers.endswith(settings.END_LINE.CRLF + settings.END_LINE.CRLF)
+        part = getattr(self, "_request_part", "head")
+        if part == "head":
+          request_http_headers = [x for x in str(headers).split(settings.END_LINE.CRLF) if x]
+        else:
+          # The body as sent, blank and repeated lines included - in the file after the line that ends the headers.
+          request_http_headers = str(headers).split(settings.END_LINE.CRLF)
+          if part == "body" and menu.options.traffic_file:
+            logs.log_traffic(settings.END_LINE.LF)
+        for header in request_http_headers:
+          if settings.VERBOSITY_LEVEL >= 2:
+            settings.print_data_to_stdout(settings.print_traffic(header))
+          if menu.options.traffic_file:
+            logs.log_traffic(settings.END_LINE.LF + header)
+        if ends_with_blank_line and settings.USER_DEFINED_POST_DATA and settings.VERBOSITY_LEVEL >= 2:
+          settings.print_data_to_stdout("")
+        elif not ends_with_blank_line and settings.USER_DEFINED_POST_DATA and settings.VERBOSITY_LEVEL == 2:
+          settings.print_data_to_stdout("")
+        http_client.send(self, req)
+        # Moved on once the write is done, so a tunnel opened for the header block is read as one too.
+        self._request_part = "body" if part == "head" else "rest"
+    return connection
+
+  http_connection = make_connection(_http_client.HTTPConnection)
+  https_connection = make_connection(_http_client.HTTPSConnection)
 
   class connection_handler(_urllib.request.HTTPSHandler, _urllib.request.HTTPHandler, object):
     """
@@ -596,7 +609,7 @@ def check_http_traffic(request):
     def http_open(self, req):
       try:
         self.print_http_response()
-        return self.do_open(connection, req)
+        return self.do_open(http_connection, req)
       except (SocketError, _urllib.error.HTTPError, _urllib.error.URLError, _http_client.BadStatusLine, _http_client.RemoteDisconnected, _http_client.IncompleteRead, _http_client.InvalidURL, Exception) as err_msg:
         # A proxy of the list that cannot be reached is not the target failing: the next one is tried.
         if proxy.failover(req, err_msg):
@@ -608,7 +621,7 @@ def check_http_traffic(request):
     def https_open(self, req):
       try:
         self.print_http_response()
-        return self.do_open(connection, req, context=self._context)
+        return self.do_open(https_connection, req, context=self._context)
       except (SocketError, _urllib.error.HTTPError, _urllib.error.URLError, _http_client.BadStatusLine, _http_client.RemoteDisconnected, _http_client.IncompleteRead, _http_client.InvalidURL, Exception) as err_msg:
         if proxy.failover(req, err_msg):
           return self.https_open(req)
@@ -655,6 +668,7 @@ def check_http_traffic(request):
       stability.note_attempt()
       response = opener.open(request, timeout=settings.TIMEOUT)
       succeeded = True
+      stability.note_answered()
       with settings.REQUESTS_LOCK:
         stability.expand_retry_budget()
       if (settings.INIT_TEST is True and not settings.UNAUTHORIZED) or \
@@ -664,10 +678,14 @@ def check_http_traffic(request):
         if not settings.CHECK_INTERNET:
           settings.INIT_TEST = False
 
-    except ValueError:
+    except ValueError as err:
       if settings.VERBOSITY_LEVEL < 2:
         settings.print_data_to_stdout(settings.SINGLE_WHITESPACE)
-      err_msg = "You provided an invalid target URL."
+      # Only the request's own address makes it the URL's fault; a redirect or a challenge is the answer's.
+      if valid_request_url(request):
+        err_msg = "Unable to complete the request to '" + request.full_url + "' ('" + str(err).strip() + "')."
+      else:
+        err_msg = "You provided an invalid target URL."
       settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
       raise SystemExit(settings.EXIT_FAILURE)
 
@@ -725,6 +743,7 @@ def check_http_traffic(request):
         stability.note_attempt()
         try:
           response = opener.open(request, timeout=settings.TIMEOUT)
+          stability.note_answered()
         except _urllib.error.URLError as err:
           raise stability.take_transport_error() or err
       # Make .read() idempotent so callers can safely reuse this response.
@@ -822,6 +841,7 @@ def check_http_traffic(request):
         settings.HTTP_ERROR_CODES_SUM.append(err.code)
         # Nothing is returned for it, so this is what tells a caller the request did reach the target.
         stability.set_last_http_error(err)
+        stability.note_answered()
         # Except where the run was told to ignore this code: then it is the target's answer rather
         # than a failure, and the body of it is where the result of a payload would be. Read back
         # from what was already taken off it, since the body itself is only readable once.
@@ -879,8 +899,8 @@ def check_http_traffic(request):
       settings.print_data_to_stdout(settings.print_critical_msg("URL Error: " + reason))
       raise SystemExit(settings.EXIT_FAILURE)
 
-    # A raw connection-level error - retry it like any other transient failure.
-    except (SocketError, _http_client.BadStatusLine, _http_client.RemoteDisconnected, _http_client.IncompleteRead) as err:
+    # A raw connection-level error - retry it like any other transient failure. Every HTTP client error counts (too many headers, a bad port in a redirect), not only the three it used to name.
+    except (SocketError, _http_client.HTTPException) as err:
       if stability.request_given_up():
         return False
       if stability.retries_left() and stability.should_retry_connection_error(err):

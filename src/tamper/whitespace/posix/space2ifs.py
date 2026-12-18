@@ -32,7 +32,8 @@ space2ifs = "${IFS}"
 
 # Why this script cannot be applied to the target at hand, or nothing where it can.
 def dependencies():
-  incompatible = checks.tamper_dep_eval_incompatible(__tamper__)
+  # An interpreter's program nests quotes and substitutions this script cannot tell apart, so its own spaces would be rewritten too.
+  incompatible = checks.tamper_dep_eval_incompatible(__tamper__) or checks.tamper_dep_interpreter_incompatible(__tamper__)
   # Refused once code injection is in play, the substitute it already set is taken back with it.
   if incompatible and space2ifs in settings.WHITESPACES:
     settings.WHITESPACES.remove(space2ifs)

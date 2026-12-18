@@ -332,8 +332,9 @@ def create_github_issue(err_msg, exc_msg):
   """
   while True:
     try:
-      message = "Do you want to generate a sanitized GitHub issue report? [Y/n] "
-      choise = read_input(message, default="Y", check_batch=True)
+      # Asked, never assumed: '--batch' takes the default, and the default sends nothing.
+      message = "Do you want to generate a sanitized GitHub issue report? [y/N] "
+      choise = read_input(message, default="N", check_batch=True)
       if choise in settings.CHOICE_YES:
         # Mask any potentially sensitive data before submission
         err_msg = mask_sensitive_data(err_msg)

@@ -436,7 +436,8 @@ def resolve_unauthorized(url, http_request_method, err):
                 settings.REQUIRED_AUTHENTICATION = True
                 break
               else:
-                raise SystemExit()
+                # No pair found: the run ends on an error, which the exit code says.
+                raise SystemExit(settings.EXIT_FAILURE)
             elif do_update in settings.CHOICE_NO:
               checks.http_auth_err_msg()
             elif do_update in settings.CHOICE_QUIT:
@@ -469,7 +470,8 @@ def resolve_unauthorized(url, http_request_method, err):
                 settings.REQUIRED_AUTHENTICATION = True
                 break
               else:
-                raise SystemExit()
+                # No pair found: the run ends on an error, which the exit code says.
+                raise SystemExit(settings.EXIT_FAILURE)
             elif do_update in settings.CHOICE_NO:
               checks.http_auth_err_msg()
             elif do_update in settings.CHOICE_QUIT:
@@ -478,7 +480,8 @@ def resolve_unauthorized(url, http_request_method, err):
               common.invalid_option(do_update)
               pass
   else:
-    raise SystemExit()
+    # Credentials were given and the target still refused them.
+    raise SystemExit(settings.EXIT_FAILURE)
 
 """
 Estimating the response time (in seconds) - median of several samples, since one alone is too noisy to trust for the slow-target decision.
@@ -581,6 +584,39 @@ def named_status_codes(err_msg, text, codes=None):
     return [_ for _ in codes if _ == str(code)]
   return [_ for _ in codes if re.search(r"(?<![\w=])" + re.escape(_) + r"(?!\w)", str(text))]
 
+# The run ends for this target, or goes on with the next where there is one: a crawled target is tested inside the same guard as one of many.
+def _skip_unresponsive_target():
+  # Said once: the threads still waiting on the target when it is reached end the same way.
+  with settings.REQUESTS_LOCK:
+    said = settings.UNRESPONSIVE_TARGET_SAID
+    settings.UNRESPONSIVE_TARGET_SAID = True
+  if not said:
+    err = "The target has not answered in time for " + str(settings.MAX_CONSECUTIVE_TIMEOUTS) + " requests in a row."
+    if settings.MULTI_TARGETS or settings.CRAWLING:
+      err = err + " Skipping to the next target."
+    settings.print_data_to_stdout(settings.print_critical_msg(err))
+  raise SystemExit(settings.EXIT_FAILURE)
+
+# Whether a target that has not answered in time for this many requests in a row is given up on: asked once, and a batch run answers 'N'.
+def _too_many_timeouts_in_a_row():
+  # Not where lateness is expected: a delay being measured, an out-of-band payload or a shell the target holds open, a link the crawl could not fetch.
+  if settings.TIME_RELATED_ATTACK or settings.CRAWLING_PHASE or stability.answer_not_needed() or any((settings.BIND_TCP, settings.REVERSE_TCP)):
+    return False
+  with settings.REQUESTS_LOCK:
+    settings.CONSECUTIVE_TIMEOUTS += 1
+    if settings.CONSECUTIVE_TIMEOUTS < settings.MAX_CONSECUTIVE_TIMEOUTS or settings.CONTINUE_AFTER_TIMEOUTS is True:
+      return False
+  # Under the lock, so that threads that reach the limit together ask once between them; not if an answer came in meanwhile.
+  with settings.REQUESTS_LOCK:
+    if settings.CONTINUE_AFTER_TIMEOUTS is None:
+      if settings.CONSECUTIVE_TIMEOUTS < settings.MAX_CONSECUTIVE_TIMEOUTS:
+        return False
+      message = "The target has not answered in time for " + str(settings.MAX_CONSECUTIVE_TIMEOUTS) + " requests in a row. "
+      message += "Are you sure that you want to continue? [y/N] "
+      answer = common.read_input(message, default="N", check_batch=True)
+      settings.CONTINUE_AFTER_TIMEOUTS = answer in settings.CHOICE_YES
+  return not settings.CONTINUE_AFTER_TIMEOUTS
+
 def request_failed(err_msg):
 
   # Asked for with '--ignore-timeouts': the request is given up on and the run carries on without
@@ -594,6 +630,8 @@ def request_failed(err_msg):
     # Given up on, not answered - the time this took is the timeout's own length, not the target's.
     stability.note_gave_up_on_timeout()
     stability.give_up_request()
+    if _too_many_timeouts_in_a_row():
+      _skip_unresponsive_target()
     return False
 
   stability.mark_url_invalid()
@@ -653,6 +691,8 @@ def request_failed(err_msg):
         settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
       stability.note_gave_up_on_timeout()
       stability.give_up_request()
+      if _too_many_timeouts_in_a_row():
+        _skip_unresponsive_target()
     return False
 
   elif re.search(r"(connection\s*refused|timed?\s*out|no\s*route|unreachable|tunnel)", str(error_msg), re.IGNORECASE):
@@ -665,6 +705,9 @@ def request_failed(err_msg):
       if settings.VERBOSITY_LEVEL >= 2:
         debug_msg = "The target did not answer in time, which an out-of-band payload does not need."
         settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
+      # Counted all the same where it was not such a payload: the channel being open says nothing of this request.
+      if settings.INIT_TEST is not True and _too_many_timeouts_in_a_row():
+        _skip_unresponsive_target()
       return False
     err = "Unable to connect to the target URL"
     if menu.options.tor:
@@ -692,8 +735,10 @@ def request_failed(err_msg):
     # Not an error where the run goes on to the credentials step, which says what the target needs and offers the dictionary attack.
     elif settings.INIT_TEST is True and not settings.CRAWLING and not menu.options.auth_cred and \
          challenged_scheme(err_msg) in (settings.AUTH_TYPE.BASIC, settings.AUTH_TYPE.DIGEST):
-      pass
+      return_after = False
     else:
+      # Said as an error, so the run ends here as well: testing the login challenge's own page would report nothing about the target.
+      return_after = True
       err_msg = "Not authorized (" + settings.UNAUTHORIZED_ERROR + "). "
       err_msg += "Try to provide right HTTP authentication type ('--auth-type') and valid credentials ('--auth-cred')"
       if menu.options.auth_type and menu.options.auth_cred:
@@ -711,7 +756,7 @@ def request_failed(err_msg):
         settings.WARNED_HTTP_ERROR_CODES.add(int(settings.UNAUTHORIZED_ERROR))
         settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
     if not settings.CRAWLING:
-      if menu.options.auth_type and menu.options.auth_cred:
+      if return_after or (menu.options.auth_type and menu.options.auth_cred):
         raise SystemExit(settings.EXIT_FAILURE)
 
   # What a status says about the target is true of whichever request it answered, so it is read
@@ -1004,7 +1049,8 @@ def init_injection(payload, http_request_method, url):
   if settings.TIME_RELATED_ATTACK:
     failed_attempts = 0
     # Only a request that never reached the target is worth sending again: an error status is still an answer, and asking for it again both pays the delay a second time and reads as a retried measurement, which discards the finding.
-    while response is False and not stability.answered_with_http_error() and failed_attempts < settings.TIME_RELATED_ATTACK_RETRIES:
+    # Nor one given up on for answering too late: that is the delay being measured, and its retries were already decided.
+    while response is False and not stability.answered_with_http_error() and not stability.gave_up_on_timeout() and failed_attempts < settings.TIME_RELATED_ATTACK_RETRIES:
       failed_attempts += 1
       start = time.time()
       skipped = stability.excluded_seconds()
@@ -1064,13 +1110,11 @@ def header_injection(url, payload, http_request_method, set_header):
     response = inject_header(url, payload, http_request_method)
   except Exception as err_msg:
     response = request_failed(err_msg)
-  second_order = second_order_response(payload)
-  if second_order is not None:
-    response = second_order
 
   if settings.TIME_RELATED_ATTACK :
     failed_attempts = 0
-    while response is False and not stability.answered_with_http_error() and failed_attempts < settings.TIME_RELATED_ATTACK_RETRIES:
+    # A request given up on for answering too late is not sent again, as on the parameter path.
+    while response is False and not stability.answered_with_http_error() and not stability.gave_up_on_timeout() and failed_attempts < settings.TIME_RELATED_ATTACK_RETRIES:
       failed_attempts += 1
       start = time.time()
       skipped = stability.excluded_seconds()
@@ -1078,6 +1122,14 @@ def header_injection(url, payload, http_request_method, set_header):
         response = inject_header(url, payload, http_request_method)
       except Exception as err_msg:
         response = request_failed(err_msg)
+
+  # Not where the injected request never reached the target; a redirect or error status still stored it.
+  if response is not None and (response is not False or stability.answered_with_http_error()):
+    second_order = second_order_response(payload)
+    if second_order is not None:
+      response = second_order
+
+  if settings.TIME_RELATED_ATTACK :
     # Given up on without an answer is not read as a delay - the time it took is the timeout's own, not the target's.
     if response is False and stability.gave_up_on_timeout():
       return None
@@ -1246,7 +1298,8 @@ def check_os(server_header):
   if named and settings.VERBOSITY_LEVEL != 0 and named.lower() not in settings.TARGET_OS_NAMES_SAID:
     settings.TARGET_OS_NAMES_SAID.add(named.lower())
     debug_msg = "The web server operating system is '" + named + "'"
-    debug_msg += " (" + checks.target_os_label() + ")."
+    # The banner's own family: a system named with '--os' is the run's, and the banner is no less about the server for it.
+    debug_msg += " (" + (settings.OS.WINDOWS.title() if checks.banner_os(named) == settings.OS.WINDOWS else "Unix-like") + ")."
     settings.print_data_to_stdout(settings.print_bold_debug_msg(debug_msg))
 
 

@@ -153,10 +153,19 @@ def reset_parameter_state():
   # The other technique states are put back as each technique starts; this one is reached as a
   # fallback from the file-based technique instead, so nothing else clears it.
   settings.TEMPFILE_BASED_STATE = False
+  # Nor the output file the last parameter wrote: this one writes, stores and deletes a file of its own.
+  settings.CUSTOM_FILENAME = ""
   # How one parameter carried its value says nothing about how the next one carries its own.
   settings.VALUE_ENCODING = None
+  # Nor what was answered about a lagging target for it: each parameter is asked for itself.
+  settings.LAGGING_CHOICES = {}
+  # What is held back for this parameter gets a place of its own, not the last one's.
+  settings.PARAMETER_PLACE_STATE = None
   # Nor which client the out-of-band heuristic heard from, and which it did not, on the last one.
   settings.OOB_HEURISTIC_TRANSPORT, settings.OOB_HEURISTIC_HTTP_SILENT = "", []
+  # Nor which client the last one was found with: only one named with '--oob-transport' holds for every parameter.
+  if not menu.options.oob_transport:
+    settings.OOB_TRANSPORT = ""
   # Whether a parameter needs the value it was given is asked of that parameter alone.
   settings.TESTABLE_VALUE_OPTIMIZED = False
   # And what stood in for the last parameter's value says nothing about this one's, which is tested
@@ -197,6 +206,14 @@ def init_cookie_injection_status():
   settings.COOKIE_INJECTION = None
 
 """
+What kind of body a parameter sits in, for the line that names it: a parameter of the query string is not in the body, whatever the body is.
+"""
+def body_kind_label(place):
+  if place == settings.HTTPMETHOD.GET:
+    return ""
+  return ('', ' JSON')[settings.IS_JSON] + ('', ' SOAP/XML')[settings.IS_XML] + ('', ' multipart')[settings.IS_MULTIPART]
+
+"""
 Check for previously stored sessions.
 """
 def check_for_stored_sessions(url, check_parameter, http_request_method, place):
@@ -207,17 +224,28 @@ def check_for_stored_sessions(url, check_parameter, http_request_method, place):
   if not menu.options.ignore_session and not menu.options.flush_session:
     if os.path.isfile(settings.SESSION_FILE) and not settings.REQUIRED_AUTHENTICATION:
       # A code sink found on an earlier run is resumed in the language it was found in where '--eval' names none, as the findings stored with it are.
+      forced = False
       if not given_eval_sink():
         settings.EVAL_SINK_RESUMED = session_handler.stored_eval_language(url, check_parameter, http_request_method, place)
+      elif given_eval_sink() not in (settings.EVAL_ALL_LANGUAGES, None):
+        stored = session_handler.stored_eval_language(url, check_parameter, http_request_method, place)
+        if stored and stored != given_eval_sink():
+          message = "You provided '" + given_eval_sink() + "' as the evaluated language, but based on past scan information on the target URL "
+          message += "the code sink of the parameter '" + check_parameter + "' is '" + stored + "'. Do you really want to force the evaluated language? [y/N] "
+          forced = common.read_input(message, default="N", check_batch=True) in settings.CHOICE_YES
+          if not forced:
+            settings.EVAL_SINK_RESUMED = stored
       menu.options.eval_sink = settings.EVAL_SINK_RESUMED or given_eval_sink()
       if settings.EVAL_SINK_RESUMED:
         settings.set_eval_grammar(settings.EVAL_SINK_RESUMED)
         if settings.VERBOSITY_LEVEL != 0:
           debug_msg = "Resuming the evaluated language '" + settings.EVAL_GRAMMAR.LABEL + "' from the stored session."
           settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
-      url, check_parameter = session_handler.check_stored_injection_points(url, check_parameter, http_request_method, place)
-      # Load stored techniques once so each can resume without re-querying storage.
-      settings.STORED_TECHNIQUES = session_handler.load_stored_techniques(url, check_parameter, http_request_method, place)
+      # Findings made in another language are not the ones the forced one is tested for.
+      if not forced:
+        url, check_parameter = session_handler.check_stored_injection_points(url, check_parameter, http_request_method, place)
+        # Load stored techniques once so each can resume without re-querying storage.
+        settings.STORED_TECHNIQUES = session_handler.load_stored_techniques(url, check_parameter, http_request_method, place)
   return url, check_parameter
 
 """
@@ -643,8 +671,11 @@ def code_injections_heuristic_basic(url, http_request_method, check_parameter, p
             # one of these words by coincidence - 'syntax error' reads the same complaint from
             # 'sh' as it does from Perl. Where the response is one of those, the word is the
             # shell's, not the language's, so it is not treated as evidence of an eval sink.
-            if not checks.extract_error_message(html_data):
-              baseline = settings.ORIGINAL_PAGE or ""
+            # An interpreter's own error is that evidence, so only a shell's sets the page aside.
+            baseline = settings.ORIGINAL_PAGE or ""
+            # Nor is a value the application failed to cast, a complaint from before any language read it.
+            casted = any(_ in html_data and _ not in baseline for _ in settings.CAST_ERROR_SIGNATURES)
+            if not casted and not checks.extract_error_message(html_data, settings.SHELL_ONLY_ERROR_REGEXES):
               # A word the page was already carrying before anything was sent to it is the page's
               # own - prose that happens to name an error reads exactly like one reported, and a
               # page that explains itself ('..., a syntax error - ...') says it on every response
@@ -1229,7 +1260,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
     settings.CHECKING_PARAMETER = ""
     if not header_name == settings.COOKIE and not the_type == "HTTP Header":
       settings.CHECKING_PARAMETER = checks.check_http_method(url)
-      settings.CHECKING_PARAMETER += ('', ' JSON')[settings.IS_JSON] + ('', ' SOAP/XML')[settings.IS_XML] + ('', ' multipart')[settings.IS_MULTIPART]
+      settings.CHECKING_PARAMETER += body_kind_label(place)
     if header_name == settings.COOKIE :
        settings.CHECKING_PARAMETER += str(header_name) + str(the_type) + str(inject_parameter)
     elif the_type == "HTTP Header":
@@ -1448,9 +1479,13 @@ def injection_process(url, check_parameter, http_request_method, filename, times
         pending = (len(settings.PENDING_POST_DETECTION_ACTIONS), len(settings.PROOF_EXECUTORS), settings.PENDING_OS_SHELL_ENTRY)
         identified_before = settings.IDENTIFIED_COMMAND_INJECTION
         pinned = settings.CONFIRMED_BOUNDARY.get(settings.CHECKING_PARAMETER)
-        ended = _run_techniques()
-        found = len(settings.CONFIRMED_INJECTION_POINTS)
-        checks.final_false_positive_check(url, http_request_method, check_parameter, timesec, mark, pending)
+        def _pass():
+          ended = _run_techniques()
+          found = len(settings.CONFIRMED_INJECTION_POINTS)
+          checks.final_false_positive_check(url, http_request_method, check_parameter, timesec, mark, pending)
+          return ended, found
+        # Left before the re-ask has answered, what the pass found is not kept in the session.
+        ended, found = checks.run_unverified_pass((url, http_request_method, mark, session_handler.last_point_row(url)), _pass)
         checks.put_back_boundary_of_discarded(pinned, found)
         # A finding the output cannot be read back through does not end the passes still ahead.
         if not ended:
@@ -1558,6 +1593,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
       if not end_detection and checks.injection_techniques_status() is False and \
             _may_adopt_tamper() and "space2ifs" not in settings.MULTI_ENCODED_PAYLOAD and \
             not checks.tamper_dep_eval_incompatible("space2ifs") and not checks.tamper_dep_unix_only("space2ifs") and \
+            not checks.tamper_dep_interpreter_incompatible("space2ifs") and \
             _accepts_whitespace_retry():
         settings.AUTO_TAMPER.append("space2ifs")
         checks.tamper_scripts(stored_tamper_scripts=False)
@@ -1951,6 +1987,12 @@ def get_request(url, http_request_method, filename, timesec):
   found_url = parameters.do_GET_check(url, http_request_method)
 
   if found_url is not False:
+    # A query string is decoded by the target as written, so a payload's '+' arrives there as a space.
+    if menu.options.skip_urlencode and not settings.SKIP_URLENCODE_QUERY_WARNED:
+      settings.SKIP_URLENCODE_QUERY_WARNED = True
+      warn_msg = "The URL is sent with the payloads in it unencoded ('--skip-urlencode'), "
+      warn_msg += "so the target reads any '+' of a payload as a space and any '&' or '%' as its own."
+      settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
     do_injection(found_url, settings.HTTPMETHOD.GET, url, http_request_method, filename, timesec)
 
 """

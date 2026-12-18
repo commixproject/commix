@@ -50,8 +50,10 @@ def exploitation(url, timesec, filename, http_request_method, url_time_response,
       message = "Considerable lagging has been detected in the target's responses, which makes "
       message += "time-related techniques unreliable - a higher '--time-sec' (10 or more) stands "
       message += "clear of it. How do you want to proceed? [(C)ontinue/(s)kip] "
-      proceed_option = common.read_input(message, default="C", check_batch=True)
+      # Asked once per technique of a parameter, not again on each of its tamper and retry passes.
+      proceed_option = settings.LAGGING_CHOICES.get(technique) or common.read_input(message, default="C", check_batch=True)
       if proceed_option.lower() in settings.CHOICE_PROCEED :
+        settings.LAGGING_CHOICES[technique] = proceed_option
         if proceed_option.lower() == "c":
           result = tb_injection_handler(url, timesec, filename, http_request_method, url_time_response, injection_type, technique, tmp_path)
           if result is False:

@@ -56,14 +56,11 @@ def windows_transform_cmd(cmd, technique, interpreter):
   previous_cmd = cmd
   if interpreter:
     if technique == settings.INJECTION_TECHNIQUE.TIME_BASED:
-      cmd = settings.WIN_PYTHON_INTERPRETER + " -c \"import os; print len(os.popen('cmd /c " + cmd + "').read().strip())\""
+      cmd = settings.WIN_PYTHON_INTERPRETER + " -c \"import os; print(len(os.popen('cmd /c " + cmd + "').read().strip()))\""
     else:
       cmd = checks.quoted_cmd(cmd)
-  elif technique == settings.INJECTION_TECHNIQUE.TIME_BASED:
-    # 'write', not 'write-host': the value is read back off the payload's own standard output, and
-    # only the newer PowerShell writes what the latter prints there at all.
-    cmd = ("powershell.exe -InputFormat none write " +
-           checks.windows_output_bytes(checks.windows_output_text(cmd)) + ".length")
+  # The time-based length is the size of the file the output is written to, so the command is
+  # handed over as it is.
   # The tempfile-based payloads wrap the command themselves, in the one PowerShell they already
   # start - wrapping it here as well would cost a second process per probe, and the timing
   # measurement pays for every one of them.
@@ -123,6 +120,9 @@ first case and not at all in the second. Every other answer is text already.
 def _answer_text(found, technique):
   if technique == settings.INJECTION_TECHNIQUE.RESULTS_BASED and isinstance(found, list) and not found:
     return None
+  # The same output shown at several places on a page is the one output, not each copy in turn.
+  if technique == settings.INJECTION_TECHNIQUE.RESULTS_BASED and isinstance(found, list) and len(found) > 1 and len(set(found)) == 1:
+    found = found[:1]
   return "".join(str(part) for part in found) if found else ""
 
 """
@@ -146,6 +146,12 @@ def read_command_output(send, technique, cmd):
   if shell is None and settings.RESULTS_BASED_EXACT_OUTPUT:
     settings.RESULTS_BASED_EXACT_OUTPUT = False
     warn_msg = "The more complex payload went unanswered, so command output is read the plain way."
+    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+    shell = _answer_text(send(cmd), technique)
+  # The plain reading as it was before pathname expansion was turned off in it, where that is what went unanswered.
+  if shell is None and settings.RESULTS_BASED_NOGLOB and technique == settings.INJECTION_TECHNIQUE.RESULTS_BASED and settings.TARGET_OS != settings.OS.WINDOWS:
+    settings.RESULTS_BASED_NOGLOB = False
+    warn_msg = "The payload that turns pathname expansion off went unanswered, so command output is read without it."
     settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
     shell = _answer_text(send(cmd), technique)
   return shell or ""

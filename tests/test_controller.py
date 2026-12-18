@@ -16,9 +16,10 @@ For more see the file 'readme/COPYING' for copying permission.
 import copy
 import os
 import unittest
+from unittest import mock
 
 from src.utils import settings
-from src.core.controller import controller
+from src.core.controller import checks, controller
 from src.core.parse import cmdline as menu
 
 class AStaticParameterIsWorthSayingSo(unittest.TestCase):
@@ -350,6 +351,19 @@ class _ATimeRelatedRead(unittest.TestCase):
         patch.stop()
     return result, stored
 
+class AnOutputOfSpacesAloneIsKept(_ATimeRelatedRead):
+  """
+  An output of nothing but spaces was handed back as no output at all, and reported as a command that
+  printed nothing. A position that could not be read is marked, so spaces are only ever what was printed.
+  """
+  def test_spaces_alone_come_back_as_they_were_printed(self):
+    result, _ = self._read([32, 32, 32])
+    self.assertEqual("   ", result[1])
+
+  def test_spaces_around_text_are_kept_too(self):
+    result, _ = self._read([32, 97, 32])
+    self.assertEqual(" a ", result[1])
+
 class AValueReadWholeBeforeAQuitIsKeptAsText(_ATimeRelatedRead):
   """
   Quitting once every character was read keeps the answer as text: a UTF-8 target's accented letter
@@ -366,6 +380,69 @@ class AByteBelowThePoolIsStillRead(_ATimeRelatedRead):
   def test_a_low_byte_comes_back_as_itself(self):
     result, _ = self._read([97, 3, 98])
     self.assertEqual("a\x03b", result[1])
+
+class WhatTheWorkersFinishAfterAnInterruptIsKept(unittest.TestCase):
+  """
+  Ctrl-C during a threaded time-related read waited for the workers already asking, then kept only
+  what the loop had taken before the interrupt: the characters those workers went on to read were
+  thrown away, and a value read whole was stored as one character of it.
+  """
+  class Quit(Exception):
+    pass
+
+  def test_every_character_a_worker_finished_is_stored(self):
+    import io, time, types, threading, contextlib
+    from unittest import mock
+    from src.core.controller import injector, checks, execution
+    from src.core.requests import requests
+    from src.utils import session_handler
+    data, stored, main = [99, 97, 102], [], threading.current_thread()
+    fake = types.SimpleNamespace(get_length=lambda sep, cmd, cand, *a, **k: ("L", cand), condition_check=lambda *a, **k: ("L", 0),
+                                 get_char=lambda sep, cmd, pos, cand, *a, **k: (pos, cand, k.get("operator", "-le")))
+    # Each later position takes longer, so the first one is back while the others are still being read.
+    def perform(prefix, suffix, whitespace, payload, vuln_parameter, *args):
+      if payload[0] == "L":
+        return (100 if payload[1] <= len(data) else 0), vuln_parameter, payload, prefix, suffix
+      pos, cand, op = payload
+      time.sleep(0.05 * pos)
+      late = cand <= data[pos - 1] if op == "-le" else cand == data[pos - 1]
+      return (100 if late else 0), vuln_parameter, payload, prefix, suffix
+    real_display, interrupted = checks.progress_display_text, []
+    # Ctrl-C as the first answer is shown.
+    def display(chars, furthest, total):
+      if threading.current_thread() is main and not interrupted and furthest >= 1:
+        interrupted.append(1)
+        raise KeyboardInterrupt()
+      return real_display(chars, furthest, total)
+    def quit_now(*args):
+      raise self.Quit()
+    patches = [mock.patch.object(execution, "select_payloads_module", lambda technique: fake),
+               mock.patch.object(session_handler, "export_stored_cmd", lambda *args: None),
+               mock.patch.object(session_handler, "store_cmd", lambda url, cmd, value, vuln_parameter: stored.append(value)),
+               mock.patch.object(injector, "retrieval_concurrency", lambda: 3),
+               mock.patch.object(checks, "time_related_attaks_msg", lambda *args, **kwargs: None),
+               mock.patch.object(checks, "warm_up_response_baseline", lambda *args, **kwargs: None),
+               mock.patch.object(checks, "handle_exploitation_interrupt", quit_now),
+               mock.patch.object(checks, "progress_display_text", display),
+               mock.patch.object(requests, "perform_injection", perform),
+               mock.patch.object(menu.options, "ignore_session", False),
+               mock.patch.object(menu.options, "disable_stats", True),
+               mock.patch.object(settings, "THREADS", 3),
+               mock.patch.object(settings, "ADJUST_TIME_DELAY_CHOICE", False),
+               mock.patch.object(settings, "TARGET_OS", settings.OS.UNIX),
+               mock.patch.object(settings, "RESUME_PARTIAL_OUTPUT", True),
+               mock.patch.object(settings, "CALIBRATED_TIMESEC", None)]
+    patches += [mock.patch.object(settings, name, getattr(settings, name)) for name in ("DETECTION_PHASE", "EXPLOITATION_PHASE", "INCOMPLETE_OUTPUT", "JITTER_SEEN", "ADJUST_TIME_DELAY_DISABLED")]
+    for patch in patches:
+      patch.start()
+    try:
+      with contextlib.redirect_stdout(io.StringIO()):
+        self.assertRaises(self.Quit, injector.time_related_injection, ";", 100, "TAG", "id", "", "", " ", 1, "GET", "http://t/", "a", "", None, None, 0, settings.INJECTION_TECHNIQUE.TIME_BASED)
+    finally:
+      for patch in patches:
+        patch.stop()
+    self.assertEqual([1], interrupted)
+    self.assertEqual(["caf"], stored)
 
 class TheFileOracleIsReAskedAsAPageNotADelay(unittest.TestCase):
   """
@@ -394,6 +471,36 @@ class TheFileOracleIsReAskedAsAPageNotADelay(unittest.TestCase):
       self.assertTrue(settings.TIME_RELATED_ATTACK)
     self.assertEqual([False] * 4, seen)
 
+
+
+class EachParameterWritesAnOutputFileOfItsOwn(unittest.TestCase):
+  """
+  The name chosen for the output file was kept for the whole target, so a second parameter wrote,
+  stored and deleted the first one's file under its own tag, and the first one's was never marked deleted.
+  """
+  def setUp(self):
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = (menu.options.eval_sink, menu.options.tech, menu.options.oob_transport)
+    # Paths read the POSIX way, whatever an earlier test left the target as.
+    settings.TARGET_OS, settings.CUSTOM_FILENAME = settings.OS.UNIX, ""
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    menu.options.eval_sink, menu.options.tech, menu.options.oob_transport = self._options
+
+  def test_the_next_parameter_names_its_own_file(self):
+    from src.core.controller import injector
+    first = injector.select_output_filename(settings.INJECTION_TECHNIQUE.FILE_BASED, "/tmp/", "AAAAAA", prompt=False)
+    controller.reset_parameter_state()
+    second = injector.select_output_filename(settings.INJECTION_TECHNIQUE.FILE_BASED, "/tmp/", "BBBBBB", prompt=False)
+    self.assertEqual(("AAAAAA" + settings.OUTPUT_FILE_EXT, "BBBBBB" + settings.OUTPUT_FILE_EXT), (first, second))
+
+  def test_one_parameter_keeps_its_name_from_one_technique_to_the_next(self):
+    from src.core.controller import injector
+    injector.select_output_filename(settings.INJECTION_TECHNIQUE.FILE_BASED, "/tmp/", "AAAAAA", prompt=False)
+    self.assertEqual("/tmp/AAAAAA" + settings.OUTPUT_FILE_EXT, injector.select_output_filename(settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED, "/tmp/", "BBBBBB", prompt=False))
 
 if __name__ == "__main__":
   unittest.main()
@@ -862,6 +969,24 @@ class AFormSentUnencodedIsSaidOnce(unittest.TestCase):
   def test_nothing_is_said_of_a_json_body(self):
     self.assertEqual(0, self._said('{"a":"1"}'))
 
+
+class AQueryStringSentUnencodedIsSaidOnce(AFormSentUnencodedIsSaidOnce):
+  """
+  A query string carries the same risk as a form: the target decodes it, and a '+' of a payload
+  arrives as a space - said once, as it is for a form.
+  """
+  def _said(self, query, skip_urlencode=True):
+    self.menu.options.skip_urlencode = skip_urlencode
+    settings.USER_DEFINED_POST_DATA = self.menu.options.data = ""
+    for _ in range(2):
+      self.controller.get_request("http://t/x.php?" + query, settings.HTTPMETHOD.GET, "", 1)
+    return sum("--skip-urlencode" in _ for _ in self._printed)
+
+  # Not a form here, and no body to be JSON.
+  test_a_form_is_said_once = test_nothing_is_said_of_a_json_body = None
+
+  def test_a_query_string_is_said_once(self):
+    self.assertEqual(1, self._said("a=1&b=2"))
 
 class AFormBodyLeftUntaggedIsNotTested(unittest.TestCase):
   """
@@ -1439,6 +1564,13 @@ class ARetryPassIsNotTakenWithAScriptTheTargetCannotTake(unittest.TestCase):
     self.assertEqual(1, len(self.asked))
     self.assertIn("whitespace", self.asked[0])
 
+  # An interpreter's program is not the shell line the whitespace script can rewrite, so that pass is not taken.
+  def test_with_an_interpreter_the_ifs_pass_is_not_taken(self):
+    menu.options.interpreter = "python"
+    self._test(settings.OS.UNIX)
+    self.assertNotIn("space2ifs", self.passes[-1])
+    self.assertIn("space2htab", self.passes[-1])
+
   def test_a_posix_target_still_takes_every_pass(self):
     self._test(settings.OS.UNIX)
     self.assertEqual(["space2ifs", "space2htab", "dashlesstest", "printf2echo", "backticks"], self.passes[-1])
@@ -1855,3 +1987,203 @@ class TheOutOfBandHeuristicSaysNothingAboutTheNextParameter(unittest.TestCase):
     controller.reset_parameter_state()
     self.assertEqual(("", []), (settings.OOB_HEURISTIC_TRANSPORT, settings.OOB_HEURISTIC_HTTP_SILENT))
     self.assertEqual(every, oob_payloads.transports())
+
+  def test_the_client_the_last_parameter_was_found_with_is_not_the_only_one_tried(self):
+    # Found over a name lookup, the next parameter was swept with that lookup alone and its HTTP client never tried.
+    from src.core.techniques.oob import oob_payloads
+    every = oob_payloads.transports()
+    settings.OOB_TRANSPORT = "dns"
+    self.assertEqual(["dns"], oob_payloads.transports())
+    controller.reset_parameter_state()
+    self.assertEqual("", settings.OOB_TRANSPORT)
+    self.assertEqual(every, oob_payloads.transports())
+
+  def test_a_client_named_with_oob_transport_holds_for_every_parameter(self):
+    from src.core.techniques.oob import oob_payloads
+    menu.options.oob_transport = "wget"
+    settings.OOB_TRANSPORT = "wget"
+    controller.reset_parameter_state()
+    self.assertEqual(["wget"], oob_payloads.transports())
+
+
+class TheOutputFileIsDeletedWithoutTheInterpreter(unittest.TestCase):
+  """
+  With an interpreter given, every command of the file-based technique is handed to it to write
+  its output into the file - the delete too, which then ran before the interpreter opened the file
+  for writing and so left an empty one behind, behind a ' #' that also ended the wrapper's own
+  bracket. The delete is sent plain.
+  """
+  def setUp(self):
+    from src.core.controller import handler
+    from src.core.techniques.file_based import fb_injector
+    from src.utils import session_handler
+    self.handler = handler
+    self.sent = []
+    self.patches = [
+      mock.patch.object(settings, "print_data_to_stdout", lambda *a, **k: None),
+      mock.patch.object(session_handler, "check_file_deleted", lambda *a: False),
+      mock.patch.object(session_handler, "mark_file_deleted", lambda *a: None),
+      mock.patch.object(checks, "output_file_still_served", lambda: False),
+      mock.patch.object(checks, "forget_leftover_file", lambda *a: None),
+      mock.patch.object(fb_injector, "injection", lambda *args: self.sent.append(args)),
+    ]
+    for patch in self.patches:
+      patch.start()
+    self.was = settings.TARGET_OS
+
+  def tearDown(self):
+    settings.TARGET_OS = self.was
+    for patch in self.patches:
+      patch.stop()
+
+  def _delete(self, technique, interpreter):
+    self.handler.delete_previous_shell(";", "TAG", "", "", " ", "GET", "http://t/a.php", "addr", "out.txt", interpreter, "f", technique)
+    self.assertEqual(1, len(self.sent))
+    return self.sent[0]
+
+  def test_the_interpreter_is_not_asked_to_run_it(self):
+    settings.TARGET_OS = settings.OS.UNIX
+    for technique in (settings.INJECTION_TECHNIQUE.FILE_BASED, settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED):
+      self.sent = []
+      args = self._delete(technique, "python")
+      self.assertIsNone(args[10], technique)
+
+  def test_the_command_is_the_removal_of_that_file(self):
+    settings.TARGET_OS = settings.OS.UNIX
+    args = self._delete(settings.INJECTION_TECHNIQUE.FILE_BASED, "python")
+    self.assertTrue(args[2].startswith(settings.DEL), args[2])
+    self.assertIn("out.txt", args[2])
+
+
+class AParameterOfTheQueryIsNotNamedAfterTheBody(unittest.TestCase):
+  """
+  A marked URL parameter tested beside an unmarked JSON body was reported as 'GET JSON parameter'.
+  """
+  def setUp(self):
+    self._state = (settings.IS_JSON, settings.IS_XML, settings.IS_MULTIPART)
+
+  def tearDown(self):
+    settings.IS_JSON, settings.IS_XML, settings.IS_MULTIPART = self._state
+
+  def test_a_query_parameter_carries_no_body_kind(self):
+    settings.IS_JSON, settings.IS_XML, settings.IS_MULTIPART = True, True, True
+    self.assertEqual("", controller.body_kind_label(settings.HTTPMETHOD.GET))
+
+  def test_a_body_parameter_names_its_kind(self):
+    settings.IS_JSON, settings.IS_XML, settings.IS_MULTIPART = True, False, False
+    self.assertEqual(" JSON", controller.body_kind_label(settings.HTTPMETHOD.POST))
+    settings.IS_JSON, settings.IS_XML, settings.IS_MULTIPART = False, True, False
+    self.assertEqual(" SOAP/XML", controller.body_kind_label(settings.HTTPMETHOD.POST))
+    settings.IS_JSON, settings.IS_XML, settings.IS_MULTIPART = False, False, True
+    self.assertEqual(" multipart", controller.body_kind_label(settings.HTTPMETHOD.POST))
+    settings.IS_JSON, settings.IS_XML, settings.IS_MULTIPART = False, False, False
+    self.assertEqual("", controller.body_kind_label(settings.HTTPMETHOD.POST))
+
+
+
+class AnOutputShownTwiceIsReadOnce(unittest.TestCase):
+  """
+  A page that prints the command's output at two places carries the markers twice, and each copy was
+  joined onto the one before it - 'hello' came back as 'hellohello'.
+  """
+  def test_the_copies_are_one_output(self):
+    from src.core.controller import execution
+    results_based = settings.INJECTION_TECHNIQUE.RESULTS_BASED
+    self.assertEqual("hello", execution._answer_text(["hello", "hello"], results_based))
+    self.assertEqual("ab", execution._answer_text(["a", "b"], results_based))
+
+class TheCodeHeuristicReadsAnInterpretersErrorButNotACast(unittest.TestCase):
+  """
+  An interpreter complaining about the probe is evidence of an eval sink; a shell complaining, or an
+  application failing to cast the value before any language saw it, is not.
+  """
+  TRACEBACK = "<pre>Traceback (most recent call last):\n  File \"app.py\", line 9, in do_GET\n    n = int(v)\n"
+
+  def setUp(self):
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = (menu.options.eval_sink, menu.options.tamper)
+    for module, name in ((controller, "heuristic_request"), (controller, "announce_heuristic_finding"), (checks, "process_page_content")):
+      self.addCleanup(setattr, module, name, getattr(module, name))
+    self.addCleanup(settings.set_eval_grammar, settings.EVAL_GRAMMAR.NAME)
+    self.found = []
+    controller.heuristic_request = lambda url, *args: (object(), url)
+    controller.announce_heuristic_finding = lambda detail: self.found.append(detail)
+    menu.options.tamper = None
+    settings.IDENTIFIED_WARNINGS = settings.IDENTIFIED_EVAL_PROBE = False
+    settings.SKIP_COMMAND_INJECTIONS = False
+    settings.ORIGINAL_PAGE = "<html><body>Item 5</body></html>"
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    menu.options.eval_sink, menu.options.tamper = self._options
+
+  def answer(self, language, page, baseline=None):
+    menu.options.eval_sink = language
+    settings.set_eval_grammar(language)
+    if baseline is not None:
+      settings.ORIGINAL_PAGE = baseline
+    checks.process_page_content = lambda response, action=None: page
+    controller.code_injections_heuristic_basic("http://t/?id=5", "GET", "id", "GET")
+    return settings.IDENTIFIED_WARNINGS
+
+  def test_a_nashorn_reference_error_is_found(self):
+    page = "<section><b>ReferenceError: \"process\" is not defined in &lt;eval> at line number 1</b></section>"
+    self.assertTrue(self.answer("javascript", page))
+    self.assertEqual(["identified evaluated language: 'JavaScript'"], self.found)
+
+  def test_a_python_eval_error_is_found(self):
+    page = self.TRACEBACK.replace("app.py\", line 9, in do_GET\n    n = int(v)", "<string>\", line 1") + "NameError: name 'x' is not defined\n</pre>"
+    self.assertTrue(self.answer("python", page))
+
+  def test_a_value_the_application_failed_to_cast_is_not(self):
+    page = self.TRACEBACK + "ValueError: invalid literal for int() with base 10: '5x'\n</pre>"
+    self.assertFalse(self.answer("python", page))
+    self.assertEqual([], self.found)
+
+  def test_a_cast_error_the_page_always_shows_does_not_hide_one_the_probe_caused(self):
+    page = "<p>ValueError: invalid literal (see FAQ)</p><pre>File \"<string>\", line 1\nSyntaxError: invalid syntax</pre>"
+    self.assertTrue(self.answer("python", page, baseline="<p>ValueError: invalid literal (see FAQ)</p>"))
+
+  def test_a_shell_error_still_sets_the_page_aside(self):
+    page = "<pre>sh: -c: line 0: syntax error near unexpected token `;'</pre>"
+    self.assertFalse(self.answer("perl", page))
+
+class ATargetThatStopsAnsweringEndsTheRun(unittest.TestCase):
+  """
+  Told the target is not responding, a single-target run ends there; returning instead let the
+  next pass of the run start the same target over and test it all again.
+  """
+  def setUp(self):
+    from socket import error as SocketError
+    from src.core import main
+    from src.utils import logs, session_handler
+    self.main, self.error = main, SocketError
+    self._state = (main.check_value_inside_boundaries, session_handler.store_waf_status, logs.print_logs_notification,
+                   settings.print_data_to_stdout, settings.MULTI_TARGETS, settings.CRAWLING, menu.options.flush_session)
+    self.said = []
+    settings.print_data_to_stdout = lambda text: self.said.append(settings.strip_ansi_codes(str(text)))
+    session_handler.store_waf_status = lambda url: None
+    logs.print_logs_notification = lambda filename, url: None
+    menu.options.flush_session = False
+    def refused(url, http_request_method):
+      raise SocketError("connection reset")
+    main.check_value_inside_boundaries = refused
+
+  def tearDown(self):
+    from src.utils import logs, session_handler
+    (self.main.check_value_inside_boundaries, session_handler.store_waf_status, logs.print_logs_notification,
+     settings.print_data_to_stdout, settings.MULTI_TARGETS, settings.CRAWLING, menu.options.flush_session) = self._state
+
+  def test_a_single_target_ends_with_a_failure(self):
+    settings.MULTI_TARGETS = settings.CRAWLING = False
+    with self.assertRaises(SystemExit) as ended:
+      self.main.main("", "http://127.0.0.1:9/x.php?a=1", "GET")
+    self.assertEqual(settings.EXIT_FAILURE, ended.exception.code)
+    self.assertIn("The target host is not responding.", " ".join(self.said))
+
+  def test_one_of_many_targets_hands_over_to_the_next(self):
+    settings.MULTI_TARGETS, settings.CRAWLING = True, False
+    self.assertIsNone(self.main.main("", "http://127.0.0.1:9/x.php?a=1", "GET"))
+    self.assertIn("The target host is not responding.", " ".join(self.said))

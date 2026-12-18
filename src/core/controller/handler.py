@@ -24,6 +24,7 @@ from src.utils import settings
 from src.utils import common
 from src.utils import session_handler
 from src.core.requests import requests
+from src.core.requests import stability
 from src.core.controller import checks
 from src.core.controller import proof
 from src.thirdparty.six.moves import urllib as _urllib
@@ -181,12 +182,14 @@ def _deferred_action(action, time_related_attack=None):
   tampers = checks.tamper_state()
   # And the shell it was found through: a run that tests for both ends on whichever it tried last.
   target_os = settings.TARGET_OS
+  # And the place it was found in, which the parameters tested after it rewrite.
+  place = checks.held_place_state()
   # The action itself, carrying the flag that was in force when it was held back.
   def run():
     settings.TIME_RELATED_ATTACK = time_related_attack
     settings.TARGET_OS = target_os
     checks.restore_tamper_state(tampers)
-    action()
+    checks.in_place_state(place, action)
   return run
 
 # Register a post-detection action, run once at quit().
@@ -252,7 +255,11 @@ def delete_previous_shell(separator, TAG, prefix, suffix, whitespace, http_reque
         cmd = settings.WIN_DEL + OUTPUT_TEXTFILE
       else:
         cmd = settings.DEL + OUTPUT_TEXTFILE + settings.SINGLE_WHITESPACE + settings.COMMENT
-    injector.injection(separator, TAG, cmd, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter, filename, technique)
+    # Sent as the plain command, not through the interpreter the run was given: its wrapper writes
+    # what the command prints into this very file after the command has run, so a delete came back
+    # as an empty file, and the ' #' that ends the plain one swallows the wrapper's own closing
+    # bracket - the shell then read a broken line and ran nothing at all.
+    injector.injection(separator, TAG, cmd, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, None, filename, technique)
     # A delete that did not take must not be remembered as one, or the next run reports the file as
     # already gone while it is still being served.
     if checks.output_file_still_served():
@@ -369,8 +376,10 @@ def pseudo_terminal_shell(injector, separator, maxlen, TAG, cmd, prefix, suffix,
     # The file is on the target because the technique put it there, whatever the run then did with
     # it - so the offer to remove it does not wait on '--os-shell' having been the thing asked for.
     if technique == settings.INJECTION_TECHNIQUE.FILE_BASED or technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED:
-      # Registered here, actually asked/run later at quit().
-      settings.PENDING_FILE_CLEANUPS[OUTPUT_TEXTFILE] = lambda: delete_previous_shell(separator, TAG, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter, filename, technique)
+      # Registered here, actually asked/run later at quit(), in the place the file was written through.
+      # The place shared with what else is held back for this parameter, which keeps what those go on to learn.
+      place = checks.held_place_state()
+      settings.PENDING_FILE_CLEANUPS[OUTPUT_TEXTFILE] = lambda: checks.in_place_state(place, delete_previous_shell, separator, TAG, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter, filename, technique)
 
   # Registered on the way in, not only where the shell loop ends - a run that never opened one still
   # put the file there, and the shell offer being declined is not a reason to leave it behind.
@@ -385,7 +394,9 @@ def pseudo_terminal_shell(injector, separator, maxlen, TAG, cmd, prefix, suffix,
       from src.core.techniques.tempfile_based import tfb_handler as oracle_handler
       shell = oracle_handler.oracle_extract(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, TAG, cmd)
     if shell is None:
-      time.sleep(timesec)
+      # The time-related techniques' own wait; the others read their answer rather than time it.
+      if settings.TIME_RELATED_ATTACK:
+        time.sleep(timesec)
       # The main command injection exploitation.
       if settings.TIME_RELATED_ATTACK:
         if technique == settings.INJECTION_TECHNIQUE.TIME_BASED:
@@ -1008,9 +1019,11 @@ def oob_inject(prefix, suffix, whitespace, payload, vuln_parameter, http_request
   # A pooled connection keeps the timeout it was opened with, so the shorter one would not apply
   # to any probe that reuses it.
   settings.KEEP_ALIVE = False
+  stability.note_answer_not_needed(True)
   try:
     return requests.perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http_request_method, url)
   finally:
+    stability.note_answer_not_needed(False)
     settings.TIMEOUT, settings.KEEP_ALIVE = saved_timeout, saved_keep_alive
 
 """
@@ -1223,6 +1236,8 @@ def do_time_related_process(url, timesec, filename, http_request_method, url_tim
           settings.TIME_BASED_STATE = True
         elif technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED:
           settings.TEMPFILE_BASED_STATE = True
+          # Read again now the stored finding is applied: the directory it was found writing to is put back only here.
+          tmp_path = checks.default_tmp_path()
           OUTPUT_TEXTFILE = injector.select_output_filename(technique, tmp_path, TAG, prompt=False)
         cmd = shell = output = ""
         checks.check_for_stored_tamper(payload)
@@ -1522,6 +1537,12 @@ def do_time_related_process(url, timesec, filename, http_request_method, url_tim
     
 """
 The main results based exploitation process.
+
+Nothing here waits on the delay ('--time-sec', or the one '--tor' and '--unstable' raise): it is the
+time-related techniques' alone, and an answer read from the page, or from the file written for it, is
+there once the request returns.
+The one wait left is the reload asked for with '--url-reload', which takes the delay where it is
+longer than its own five seconds.
 """
 def do_results_based_process(url, timesec, filename, http_request_method, injection_type, technique):
 
@@ -1683,7 +1704,6 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
           if settings.URL_RELOAD:
             response = requests.url_reload(url, timesec)
           # Evaluate test results.
-          time.sleep(timesec)
           shell = injector.injection_test_results(response, TAG, randvcalc, technique, payload)
           done = bool(shell) or (no_result and i >= total)
           checks.injection_process(injection_type, technique, done=done, i=i, total=total)
@@ -1702,7 +1722,6 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
             settings.WEB_ROOT_PROBE_TIME_RELATED = False
         else:
           try:
-            time.sleep(timesec)
             output = injector.injection_output(url, OUTPUT_TEXTFILE, timesec, technique)
             response = checks.get_response(output)
             if type(response) is bool:
@@ -1828,7 +1847,6 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
         else:
           verify_payload = payloads.decision_combined(separator, verify_tags, OUTPUT_TEXTFILE)
         requests.perform_injection(prefix, suffix, whitespace, verify_payload, "", http_request_method, url)
-        time.sleep(timesec)
         verify_response = injector.fetch_output_response(url, OUTPUT_TEXTFILE, timesec, technique)
         verify_html_data = "" if verify_response is None or type(verify_response) is bool else checks.process_page_content(verify_response, action="decode", guard=verify_tags[0])
         # The markers written just now are the last thing in the file before a command is, so this
@@ -1845,7 +1863,6 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
             else:
               verify_payload = payloads.decision(separator, verify_tag, OUTPUT_TEXTFILE)
             requests.perform_injection(prefix, suffix, whitespace, verify_payload, "", http_request_method, url)
-            time.sleep(timesec)
             verify_response = injector.fetch_output_response(url, OUTPUT_TEXTFILE, timesec, technique)
             verify_html_data = "" if verify_response is None or type(verify_response) is bool else checks.process_page_content(verify_response, action="decode", guard=verify_tag)
             injector.remember_output_file(verify_response)
@@ -1862,7 +1879,6 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
             verify_response, _, verify_payload, _, _ = requests.perform_injection(prefix, suffix, whitespace, verify_payload, "", http_request_method, url)
             if settings.URL_RELOAD:
               verify_response = requests.url_reload(url, timesec)
-            time.sleep(timesec)
             verified = bool(injector.injection_test_results(verify_response, verify_tag, verify_randvcalc, technique, verify_payload))
           if not verified:
             break

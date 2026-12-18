@@ -164,7 +164,8 @@ def halt(condition):
   # own 'and'/'or' - unlike some, it never reads one as the false this grammar does not mean.
   # Wrapped whole: '..' binds tighter than 'and'/'or' here, so the payload's own concatenation onto
   # this would otherwise reach straight through 'or' into one side of it alone.
-  return "((" + condition + ") and \"\" or os.exit())"
+  # Wrapped in a call, which is a statement where a terminator puts it and the same value inside an expression; parentheses alone are not a statement.
+  return "select(1,((" + condition + ") and \"\" or os.exit()))"
 
 """
 Evaluate one expression and then another, within a single expression.
@@ -174,7 +175,8 @@ there, so the first one's side effect still runs, but only the second is what th
 as. The comma operator another grammar reaches for here has no equivalent of its own in this one.
 """
 def sequence(first, second):
-  return "(select(2," + first + "," + second + "))"
+  # A bare call, so it is a statement too; the second argument is parenthesised instead, so it is still one value where a call would hand back several.
+  return "select(2," + first + ",(" + second + "))"
 
 # The shell's comparison operators, as this language spells them.
 COMPARISON = {"-le": "<=", "-ge": ">=", "-lt": "<", "-gt": ">", "-eq": "==", "-ne": "~="}

@@ -874,7 +874,8 @@ def main(filename, url, http_request_method):
       err_msg += " Please ensure it is up and try again."
     settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
     logs.print_logs_notification(filename, url)
-    if any((settings.REVERSE_TCP, settings.BIND_TCP)):
+    # A single target ends here as said; returning started the whole target over in the next pass of run().
+    if any((settings.REVERSE_TCP, settings.BIND_TCP)) or not (settings.MULTI_TARGETS or settings.CRAWLING):
       raise SystemExit(settings.EXIT_FAILURE)
 
   # Ctrl-C before controller.do_check() even starts (rare - do_check() has
@@ -1338,5 +1339,7 @@ def entry_point():
     logs.finalize_report(settings.EXIT_FAILURE)
     har.write()
     common.unhandled_exception()
+    # A run that crashed did not end the way it meant to, and a caller reading the exit code is told so.
+    raise SystemExit(settings.EXIT_FAILURE)
 
 # eof

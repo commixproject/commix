@@ -90,14 +90,33 @@ def failover(request, err_msg):
     return False
   request.proxies_tried = tried + 1
   rotate_proxy()
+  if is_socks():
+    # Carried by the socket now: what the proxy before it named on the request is taken off, credentials included.
+    request._tunnel_host = None
+    request.full_url = request.full_url
+    for name in list(request.unredirected_hdrs):
+      if name.lower() == "proxy-authorization":
+        del request.unredirected_hdrs[name]
   # A tunnelled request keeps its tunnel and changes only the proxy it is opened through.
-  if getattr(request, "_tunnel_host", None):
+  elif getattr(request, "_tunnel_host", None):
     request.host = menu.options.proxy
     # The tunnel is asked for with the credentials the request carries, so they are the next proxy's own.
     _authorize(request)
   else:
     apply_to_request(request)
   stability.note_attempt()
+  return True
+
+"""
+Move on to the next proxy of the list after a request the caller sends itself could not reach the one it used - once, however many requests met the same dead proxy.
+"""
+def advance(used, err_msg):
+  if len(settings.PROXY_LIST) < 2 or not re.search(r"(connection\s*refused|no\s*route|unreachable|tunnel)", str(err_msg), re.IGNORECASE):
+    return False
+  with settings.REQUESTS_LOCK:
+    if menu.options.proxy != used:
+      return True
+    rotate_proxy()
   return True
 
 """
@@ -142,6 +161,11 @@ def configure():
     socks.setdefaultproxy(socks.PROXY_TYPE_SOCKS5 if scheme == "socks5" else socks.PROXY_TYPE_SOCKS4, address, int(port), username=username, password=password)
     socks.wrapmodule(_http_client)
   else:
+    # An HTTP proxy is spoken to in plain whatever it was named, so one named 'https://' is told so.
+    if scheme == "https" and not settings.HTTPS_PROXY_WARNING:
+      settings.HTTPS_PROXY_WARNING = True
+      warn_msg = "The proxy given as 'https://' is reached over plain HTTP, so what it is sent, credentials included, travels to it unencrypted."
+      settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
     try:
       socks.unwrapmodule(_http_client)
     except Exception:
@@ -156,7 +180,8 @@ def apply_to_request(request, scheme=None):
   # Named before the proxy is, or the request sent down an HTTPS tunnel names the proxy as its host.
   if request.type == "https" and not request._tunnel_host and not request.has_header(settings.HOST):
     request.add_unredirected_header(settings.HOST, request.host)
-  request.set_proxy(menu.options.proxy, scheme or settings.SCHEME)
+  # By the request's own scheme, not the target's: a plain request named with 'https' opens TLS to the proxy itself.
+  request.set_proxy(menu.options.proxy, scheme or request.type)
   _authorize(request)
 
 """

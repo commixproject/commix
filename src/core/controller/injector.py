@@ -69,6 +69,14 @@ def retrieval_concurrency():
     return settings.THREADS
   return 1
 
+"""
+What a Windows command wrote, as it was read off the file it wrote it to byte by byte: with the
+carriage returns of its line breaks and the break the shell ends the output on, which every other
+technique hands back without.
+"""
+def as_written(text):
+  return text.replace(settings.END_LINE.CR, "").rstrip(settings.END_LINE.LF)
+
 # Retrieve a command's output from a target that answers only by how long it takes.
 def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter, filename, url_time_response, technique):
 
@@ -76,6 +84,11 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
 
   if settings.TARGET_OS == settings.OS.WINDOWS:
     cmd, previous_cmd = execution.windows_transform_cmd(cmd, technique, interpreter)
+
+  reads_raw_bytes = settings.TARGET_OS == settings.OS.WINDOWS and technique == settings.INJECTION_TECHNIQUE.TIME_BASED and not interpreter
+
+  def _as_written(text):
+    return as_written(text) if reads_raw_bytes else text
 
   if menu.options.file_write or menu.options.reg_read or menu.options.reg_add or menu.options.reg_del:
     minlen = 0
@@ -86,6 +99,8 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
     timesec = settings.CALIBRATED_TIMESEC
 
   found_chars = False
+  # The command is written into the output file, so a deletion an earlier run recorded no longer holds.
+  session_handler.mark_file_written(url, technique, vuln_parameter, http_request_method)
   # Retrieving a user command's output is exploitation, even when the finding was resumed.
   settings.DETECTION_PHASE = False
   settings.EXPLOITATION_PHASE = True
@@ -754,7 +769,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
       resolved = dict((pos, ordinal) for pos, ordinal in results_by_position.items()
                       if ordinal is not None and ordinal != UNRESOLVED_POSITION)
       if len(resolved) >= len(positions) and not settings.INCOMPLETE_OUTPUT:
-        value = checks.decoded_byte_output("".join(chr(resolved[pos]) for pos in positions))
+        value = _as_written(checks.decoded_byte_output("".join(chr(resolved[pos]) for pos in positions)))
       else:
         # Recorded against the measured length: every position this run was willing to read can be
         # resolved and the output still be the shorter part of a longer one.
@@ -1116,6 +1131,16 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
     else:
       # Extract positions concurrently - never more workers than positions to fill.
       remaining = positions_to_extract
+
+      # One position's answer, as a worker handed it back.
+      def _take_result(future):
+        pos, ascii_char, conn_error_flag = future.result()
+        if ascii_char is None:
+          failed_positions.add(pos)
+        results_by_position[pos] = UNRESOLVED_POSITION if ascii_char is None else ascii_char
+        if conn_error_flag:
+          conn_error_positions.add(pos)
+
       while remaining:
         num_workers = min(settings.THREADS, len(remaining)) or 1
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=num_workers)
@@ -1125,12 +1150,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
           for pos in remaining:
             futures[executor.submit(_extract_position, pos)] = pos
           for future in concurrent.futures.as_completed(futures):
-            pos, ascii_char, conn_error_flag = future.result()
-            if ascii_char is None:
-              failed_positions.add(pos)
-            results_by_position[pos] = UNRESOLVED_POSITION if ascii_char is None else ascii_char
-            if conn_error_flag:
-              conn_error_positions.add(pos)
+            _take_result(future)
             _print_progress()
         except SystemExit as exc:
           _save_progress()
@@ -1138,6 +1158,10 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
         except KeyboardInterrupt:
           # wait=True lets in-flight workers finish, so nothing races the retry below.
           _stop_executor(executor, futures, wait=True)
+          # And what they finished while it waited is kept, not only what the loop had taken before the interrupt.
+          for future in futures:
+            if future.done() and not future.cancelled() and future.exception() is None and futures[future] not in results_by_position:
+              _take_result(future)
           _save_progress()
           checks.handle_exploitation_interrupt(filename, url)
           remaining = [pos for pos in positions_to_extract if results_by_position.get(pos) is None]
@@ -1202,11 +1226,8 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
 
     check_end  = time.time()
     check_exec_time = int(check_end - check_start)
-    output = checks.decoded_byte_output("".join(str(p) for p in output))
-
-    # Check for empty output.
-    if output == (len(output) * settings.SINGLE_WHITESPACE):
-      output = ""
+    # An output of spaces alone is what the command printed: a position that was not read is marked, never a space.
+    output = _as_written(checks.decoded_byte_output("".join(str(p) for p in output)))
 
   else:
     check_start = 0
@@ -1266,6 +1287,8 @@ def results_based_injection(separator, TAG, cmd, prefix, suffix, whitespace, htt
     response, vuln_parameter, payload, prefix, suffix = requests.perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http_request_method, url)
     return response
 
+  # The command is written into the output file, so a deletion an earlier run recorded no longer holds.
+  session_handler.mark_file_written(url, technique, vuln_parameter, http_request_method)
   response = check_injection(separator, TAG, cmd, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, interpreter, filename, technique)
   
   if technique == settings.INJECTION_TECHNIQUE.RESULTS_BASED or technique == settings.INJECTION_TECHNIQUE.DYNAMIC_CODE:
@@ -1644,7 +1667,7 @@ def output_file_content(response):
   content = checks.process_page_content(response, action="encode")
   content = content.rstrip(settings.END_LINE.LF)
   # The bytes the file's own encoding could not read, back as the bytes the target wrote.
-  content = checks.decoded_byte_output(checks.restored_unreadable_bytes(content))
+  content = checks.output_as_printed(content)
   if settings.TARGET_OS == settings.OS.WINDOWS:
     content = content.replace(settings.END_LINE.CR, "")
   return content
@@ -1907,7 +1930,7 @@ def injection_results(response, TAG, cmd, technique, url, OUTPUT_TEXTFILE, times
                  for marked in shell]
         # And the bytes the page's own encoding could not read, back as the bytes the target sent -
         # written out at the point the page was read rather than thrown away, so they are still here.
-        shell = [checks.decoded_byte_output(checks.restored_unreadable_bytes(kept)) for kept in shell]
+        shell = [checks.output_as_printed(kept) for kept in shell]
       except UnicodeDecodeError:
         pass
       if settings.TARGET_OS == settings.OS.WINDOWS:

@@ -81,6 +81,8 @@ How each language is asked to evaluate the payload left in the file named by 'CO
 
 Python is told which mode to read it in: an expression where the sink carried no terminator, a
 statement where it did, which is the difference 'eval()' and 'exec()' make on the target itself.
+Lua is compiled in that one mode too: tried as an expression first, a payload that was no statement
+of its own was read as one behind 'return' and passed.
 """
 EVALUATORS = {
   "python": ["python3", "-c",
@@ -90,7 +92,8 @@ EVALUATORS = {
            "open my $f,'<',$ENV{COMMIX_PAYLOAD} or die;my $c=do{local $/;<$f>};eval $c;die $@ if $@;"],
   "ruby": ["ruby", "-e", "eval(File.read(ENV['COMMIX_PAYLOAD']))"],
   "lua": ["lua", "-e", "local f=io.open(os.getenv('COMMIX_PAYLOAD'));local s=f:read('*a');"
-                       "assert(load('return '..s) or load(s))()"],
+                       "if os.getenv('COMMIX_MODE')~='exec' then s='return '..s end;"
+                       "assert((loadstring or load)(s))()"],
   "php": ["php", "-r", "eval(file_get_contents(getenv('COMMIX_PAYLOAD')));"],
   "javascript": ["node", "-e",
                  "eval(require('fs').readFileSync(process.env.COMMIX_PAYLOAD,'utf8'))"],
@@ -154,6 +157,39 @@ class GrammarPayloads(unittest.TestCase):
     if not reached:
       self.skipTest("none of the evaluated languages are installed on this host")
     self.assertEqual([], offenders)
+
+@unittest.skipUnless(shutil.which("lua"), "needs lua")
+class ALuaPayloadIsAStatementWhereATerminatorPutsIt(unittest.TestCase):
+  """
+  Lua takes only a call or an assignment as a statement, and its halt and its sequence were each a
+  parenthesised expression: every boolean-based and tempfile-based payload behind a terminator was a
+  syntax error, while the same payload inside an expression read as it should.
+  """
+  def _payloads(self, separator):
+    from src.utils import settings
+    from src.core.eval.grammars import lua
+    from src.core.eval.payloads import boolean_based, tempfile_based
+    previous = getattr(settings, "EVAL_GRAMMAR", None)
+    settings.EVAL_GRAMMAR = lua
+    try:
+      return {"halt": boolean_based.condition_check(separator),
+              "sequence": tempfile_based.decision(separator, 3, "TAG", os.devnull, 0, "GET")}
+    finally:
+      settings.EVAL_GRAMMAR = previous
+
+  def _compiles(self, chunk):
+    done = subprocess.run(["lua", "-e", "local s=io.read('*a');local f,e=(loadstring or load)(s);if not f then io.write(e) os.exit(3) end;f()"],
+                          input=chunk, capture_output=True, text=True, timeout=60)
+    return done.returncode, done.stdout
+
+  def test_behind_a_terminator_each_is_a_statement(self):
+    for name, payload in self._payloads(";").items():
+      with self.subTest(name):
+        self.assertEqual((0, ""), self._compiles("local a=1;" + payload + "local b=2"))
+
+  def test_inside_an_expression_each_is_still_one_value(self):
+    self.assertEqual((0, ""), self._compiles("assert(('a' .. " + self._payloads("")["halt"] + " .. 'b') == 'ab')"))
+    self.assertEqual((0, ""), self._compiles("assert(select('#', " + self._payloads("")["sequence"] + ") == 1)"))
 
 class WhatAGrammarReadsBackOffAnOutput(unittest.TestCase):
   """

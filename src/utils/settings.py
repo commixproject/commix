@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.2"
-REVISION = "389"
+REVISION = "390"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -748,6 +748,11 @@ Turned off again for the rest of this target where the exact reading is not answ
 is how a filter refusing it answers.
 """
 RESULTS_BASED_EXACT_OUTPUT = False
+
+# Whether the plain reading turns pathname expansion off first: a '*', '?' or '[..]' of the output is
+# otherwise matched against the target's files, and a list of them comes back in its place. Turned
+# off for the rest of the target where a payload carrying it is not answered at all.
+RESULTS_BASED_NOGLOB = True
 
 # The answer to that question, kept for the rest of the target: asked once, before the first command
 # the user asked for, rather than once per command.
@@ -1773,6 +1778,8 @@ COOKIE_INJECTION = None
 COOKIE_URL_ENCODE = None
 # Whether '--skip-urlencode' was said to leave a form's payloads unencoded.
 SKIP_URLENCODE_WARNED = False
+# And to leave a query string's payloads unencoded.
+SKIP_URLENCODE_QUERY_WARNED = False
 
 HTTP_HEADERS_INJECTION = None
 # User-Agent injection
@@ -2136,6 +2143,12 @@ LAST_OUTPUT_FILE_CMD = None
 MAX_INVALID_URL_ANSWERS = 3
 # Findings confirmed this run, for the end-of-run summary.
 CONFIRMED_INJECTION_POINTS = []
+# The pass whose inference-based findings are not yet re-asked: (url, method, count of findings before it).
+UNVERIFIED_PASS = None
+# The place a held-back action is running in, while it runs.
+ACTIVE_PLACE_STATE = None
+# The place shared by everything held back for the parameter being tested.
+PARAMETER_PLACE_STATE = None
 
 # One entry per technique that proved a point, with the executor that reaches it - see proof.py.
 PROOF_EXECUTORS = []
@@ -2669,6 +2682,8 @@ PAYLOAD_BASELINE_SAMPLED = False
 CONCURRENT_BASELINE = False
 LAGGING_CHECKED = False
 LAGGING_DETECTED = False
+# The answer to the lagging question, per time-related technique, for the parameter being tested.
+LAGGING_CHOICES = {}
 TIME_DELAY_CANDIDATES = 3
 # Retries for a failed (not just slow) request during time-based measurement.
 TIME_RELATED_ATTACK_RETRIES = 3
@@ -2802,6 +2817,12 @@ EXIT_NOTHING_FOUND = 2
 
 # Requests dropped on a timeout because '--ignore-timeouts' was given, counted for the run's summary.
 IGNORED_TIMEOUTS = 0
+# Requests in a row given up on for lateness, and the answer to asking whether to go on after MAX_CONSECUTIVE_TIMEOUTS of them.
+CONSECUTIVE_TIMEOUTS = 0
+CONTINUE_AFTER_TIMEOUTS = None
+MAX_CONSECUTIVE_TIMEOUTS = 15
+# Whether the target was already said to be skipped for it.
+UNRESPONSIVE_TARGET_SAID = False
 
 # The parameters '--randomize' was given, each one carrying a fresh value on every request.
 RANDOMIZE_PARAMETERS_LIST = []
@@ -2847,6 +2868,8 @@ PARAM_FILTER_PLACES = []
 
 # Said once, however many requests a SOCKS4 proxy carries.
 SOCKS4_DNS_WARNING = False
+# Said once, that a proxy named 'https://' is reached over plain HTTP.
+HTTPS_PROXY_WARNING = False
 
 # The proxies read from '--proxy-file', and which of them is in use.
 PROXY_LIST = []
@@ -2972,13 +2995,17 @@ Each one is a signature rather than a guess at what an error looks like, because
 worth printing is that they cannot be anything else: a page saying them ran what it was given and
 could not make sense of it, which is a different answer from a parameter that never reached a shell.
 """
-SHELL_ERROR_REGEXES = (
+SHELL_ONLY_ERROR_REGEXES = (
   # POSIX shells, naming themselves before whatever they could not do.
   r"(?P<result>[\w./\\-]{0,64}sh: [^\n]{0,192}?(?:command not found|not found|[Ss]yntax error|unexpected|[Uu]nterminated|[Pp]ermission denied|[Nn]o such file or directory|cannot (?:open|create|execute))[^\n]{0,96})",
   # Windows command interpreter.
   r"(?P<result>'[^'\n]{1,64}' is not recognized as an internal or external command[^\n]{0,64})",
   r"(?P<result>The syntax of the command is incorrect\.)",
   r"(?P<result>The system cannot find the (?:path|file) specified\.)",
+)
+
+# And the interpreters' own, which say the payload reached a language rather than a shell.
+SHELL_ERROR_REGEXES = SHELL_ONLY_ERROR_REGEXES + (
   # PHP, reporting from the function the payload landed in.
   r"(?P<result>(?:Warning|Notice|Fatal error|Parse error)[^\n]{0,192}?(?:shell_exec|passthru|proc_open|pcntl_exec|popen|system|exec|eval)\(\)[^\n]{0,160})",
   r"(?P<result>[^\n]{0,96}?has been disabled for security reasons[^\n]{0,32})",
@@ -2988,6 +3015,10 @@ SHELL_ERROR_REGEXES = (
   r"(?P<result>(?:Syntax|Name|Type|Value|Import|ModuleNotFound|Attribute|Indentation|Reference|OS|FileNotFound|Permission)Error\s*:\s*[^\n]{1,160})",
   r"(?P<result>Can't locate [^\n]{1,96} in @INC[^\n]{0,64})",
 )
+
+# What an application says when the value could not be read as the type it expected, before any language evaluated it.
+CAST_ERROR_SIGNATURES = ("ValueError: invalid literal", "java.lang.NumberFormatException", "System.FormatException",
+                         "Input string was not in a correct format", "Type mismatch", "TypeMismatchException")
 
 """
 What has to be on a page before it is worth taking apart for the above.

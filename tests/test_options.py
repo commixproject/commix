@@ -13,12 +13,14 @@ the Free Software Foundation, either version 3 of the License, or
 For more see the file 'readme/COPYING' for copying permission.
 """
 
+import io
 import sys
 import unittest
 
 from src.utils import settings
 from src.core import options
 from src.core.requests import tor
+from src.core.requests import proxy
 from src.core.parse import cmdline as menu
 
 OPTIONS_STATE = ("url", "cdel", "pdel", "tor", "tor_port", "tor_type", "proxy", "ignore_proxy",
@@ -402,3 +404,92 @@ class TheParameterDelimiterSplitsTheQueryAndTheBodyAlike(unittest.TestCase):
 
   def test_where_it_is_not_found_nothing_changes(self):
     self.assertEqual(("&", ";"), self._delimiters("http://t/?a=1&b=2", "c=3;d=4"))
+
+class TheTorCheckTrustsOnlyTheNetworksOwnWord(unittest.TestCase):
+  """
+  '--check-tor' asks the Tor project's own page whether the request came through Tor, and goes on
+  only on a plain yes - a no, a page that is not the answer, or no answer at all ends the run.
+  """
+  def setUp(self):
+    self._saved = (proxy.use_proxy, settings.print_data_to_stdout, menu.options.check_tor, menu.options.offline)
+    self.printed, self.asked = [], []
+    settings.print_data_to_stdout = lambda text: self.printed.append(str(text))
+    menu.options.check_tor, menu.options.offline = True, False
+
+  def tearDown(self):
+    proxy.use_proxy, settings.print_data_to_stdout, menu.options.check_tor, menu.options.offline = self._saved
+
+  def answer(self, body):
+    def use_proxy(request):
+      self.asked.append(request.get_full_url())
+      if isinstance(body, Exception):
+        raise body
+      return io.BytesIO(body)
+    proxy.use_proxy = use_proxy
+
+  def refused(self):
+    with self.assertRaises(SystemExit) as raised:
+      tor.do_check()
+    self.assertEqual(settings.EXIT_FAILURE, raised.exception.code)
+    return "".join(self.printed)
+
+  def test_a_yes_lets_the_run_go_on(self):
+    self.answer(b'{"IsTor":true,"IP":"127.0.0.1"}')
+    tor.do_check()
+    self.assertEqual([settings.CHECK_TOR_API_PAGE], self.asked)
+    self.assertNotIn("not properly set", "".join(self.printed))
+
+  def test_a_no_ends_the_run(self):
+    self.answer(b'{"IsTor":false,"IP":"127.0.0.1"}')
+    self.assertIn("not properly set", self.refused())
+
+  def test_a_page_that_is_not_the_answer_ends_the_run(self):
+    self.answer(b"<html>proxy error</html>")
+    self.assertIn("not properly set", self.refused())
+
+  def test_no_answer_ends_the_run(self):
+    self.answer(IOError("refused"))
+    self.assertIn("not properly set", self.refused())
+
+  def test_an_offline_run_asks_nothing(self):
+    menu.options.offline = True
+    self.answer(b'{"IsTor":true}')
+    self.assertIn("while offline", self.refused())
+    self.assertEqual([], self.asked)
+
+  def test_nothing_is_asked_unless_the_switch_is_given(self):
+    menu.options.check_tor = False
+    self.answer(b'{"IsTor":false}')
+    tor.do_check()
+    self.assertEqual([], self.asked)
+
+
+class TorRaisesTheDelayOnlyWhereNoneWasGiven(_AValidatedRun):
+  """
+  '--tor' doubles the delay only where no '--time-sec' was given, as the reference does: a value
+  given by hand is the one that was meant. That nothing but a time-related technique waits on the
+  delay is shown on a whole run, in the synthetic tests.
+  """
+  def setUp(self):
+    super(TorRaisesTheDelayOnlyWhereNoneWasGiven, self).setUp()
+    self._delay = (settings.TIMESEC, menu.options.timesec, settings.USER_APPLIED_TIMESEC)
+    settings.TIMESEC = menu.options.timesec = 0
+
+  def tearDown(self):
+    settings.TIMESEC, menu.options.timesec, settings.USER_APPLIED_TIMESEC = self._delay
+    super(TorRaisesTheDelayOnlyWhereNoneWasGiven, self).tearDown()
+
+  def test_tor_raises_the_delay_when_none_was_given(self):
+    menu.options.tor = True
+    settings.USER_APPLIED_TIMESEC = False
+    options.validate()
+    self.assertEqual(settings.MIN_SAFE_TIMESEC * 2, settings.TIMESEC)
+    self.assertTrue(any("'--tor'" in _ for _ in self._printed))
+
+  def test_tor_keeps_a_delay_given_by_hand(self):
+    menu.options.tor = True
+    settings.USER_APPLIED_TIMESEC = True
+    menu.options.timesec = settings.TIMESEC = 7
+    options.validate()
+    self.assertEqual(7, settings.TIMESEC)
+    self.assertFalse(any("'--tor'" in _ for _ in self._printed))

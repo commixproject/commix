@@ -42,13 +42,14 @@ def tamper(payload):
     # Matched however the gap is spelled where this reads it, and written with the run's own.
     gap = checks.tamper_blank_pattern()
     if settings.TARGET_OS != settings.OS.WINDOWS:
-      payload = re.sub(r"sleep" + gap + r"(\$\(\(\d+\*\([^()]*\)\)\))",
-                       lambda x: "timeout" + whitespace + x.group(1) + ".01" + whitespace + "ping" + whitespace + "localhost", payload)
-      for match in re.finditer(r"sleep" + gap + r"([1-9]\d+|[0-9])", payload):
-        # A delay of none has nothing to wait for, so nothing is given to wait on either.
-        written = ("timeout" + whitespace + "0" if match.group(1) == "0" else
-                   "timeout" + whitespace + match.group(1) + whitespace + "ping" + whitespace + "localhost")
-        payload = payload.replace(match.group(0), written)
+      # Ended the way 'sleep' ends, with 0: 'timeout' answers 124 for the wait it cut short, which stops a '&&' after it. A pipe's last command cannot be negated, and nothing reads its status.
+      def waited(match, delay):
+        before = match.string[:match.start()].rstrip()
+        negation = "" if before.endswith("|") and not before.endswith("||") else "!" + settings.SINGLE_WHITESPACE
+        return negation + "timeout" + whitespace + delay + whitespace + "ping" + whitespace + "localhost"
+      payload = re.sub(r"sleep" + gap + r"(\$\(\(\d+\*\([^()]*\)\)\))", lambda x: waited(x, x.group(1) + ".01"), payload)
+      # A delay of none has nothing to wait for, and a bare 'timeout' is a usage error that stops the chain: it is a command that succeeds at once.
+      payload = re.sub(r"sleep" + gap + r"([1-9]\d+|[0-9])(?![\d.])", lambda x: "true" if x.group(1) == "0" else waited(x, x.group(1)), payload)
     else:
       payload = re.sub(r"powershell\.exe" + gap + r"-InputFormat" + gap + r"none" + gap + r"Start-Sleep" + gap + r"-s",
                        "timeout", payload)

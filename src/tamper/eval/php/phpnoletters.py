@@ -80,7 +80,7 @@ _EXEC_NAMES = list(settings.EXECUTION_FUNCTIONS_LVL3) + ["phpinfo", "sleep"]
 
 # The real functions the other techniques' own helpers (trim/length/ordinal/to_number) are built
 # from - read for what they answer, so hiding one has to answer with the same value it hid.
-_VALUE_NAMES = ["rtrim", "strlen", "ord", "substr", "intval"]
+_VALUE_NAMES = ["rtrim", "strlen", "ord", "substr", "intval", "chr"]
 
 # Each name's own pattern, compiled once rather than once per payload - none of the five changes
 # for the life of the process.
@@ -101,7 +101,7 @@ def _matching_paren(text, open_index):
     char = text[i]
     # A backslash shields whatever follows it, so a backtick of the command's own does not read as
     # the one that ends the command.
-    if char == "' + B*2 + '" and in_backtick:
+    if char == "\\" and in_backtick:
       i += 2
       continue
     if char == "`":
@@ -141,10 +141,17 @@ def _hide_value_calls(payload, name):
     pos = close_paren + 1
   return "".join(pieces)
 
+"""
+Whether the call is part of an expression - joined onto, interpolated into or passed into one -
+rather than a statement of its own, read off the boundary on either side of it.
+"""
+def _in_expression(before, after):
+  return before.rstrip()[-1:] in (".", "{", "(") or after.lstrip()[:1] in (".", "}", ")")
+
 # 'print(...)' is classic.py's own wrapper, not something the target ever chose - rebuilt through
 # 'printf' since 'print' cannot be reached by name the way a real function can, wherever in the
-# boundary-wrapped payload it sits. A stray trailing ';' left behind it is a harmless empty statement,
-# and the one true statement a bare, unwrapped sink needs its payload to end on.
+# boundary-wrapped payload it sits. Standing as a statement it is ended with ';', which a bare,
+# unwrapped sink needs and anywhere else is a harmless empty statement - but not inside an expression.
 def _hide_print(payload):
   start = payload.find("print(")
   if start == -1 or (start > 0 and (payload[start - 1].isalnum() or payload[start - 1] in "_\\")):
@@ -154,7 +161,10 @@ def _hide_print(payload):
   if close_paren == -1:
     return payload
   inner = payload[open_paren + 1:close_paren]
-  replacement = _hidden_call("printf", "\"" + _hide_letters("%s") + "\"," + inner) + ";"
+  replacement = _hidden_call("printf", "\"" + _hide_letters("%s") + "\"," + inner)
+  # A ';' inside an expression ends it half-written, which the interpreter refuses.
+  if not _in_expression(payload[:start], payload[close_paren + 1:]):
+    replacement += ";"
   return payload[:start] + replacement + payload[close_paren + 1:]
 
 """
@@ -175,13 +185,14 @@ BACKTICK_SPAN = r"`((?:[^`\\]|\\.)*)`"
 """
 Hide every letter left inside a backtick-run shell command, the punctuation around it untouched.
 
-The command is read back as it was written before its letters are hidden and written for the
-operator again afterwards: what is written here is octal escapes, which the operator's own
-string would otherwise read for itself and hand the shell the letters they were hiding.
+The command is read back as it was written and escaped for the operator first, its letters hidden
+after: the operator's own string is what reads the octal escapes, at evaluation time, and hands the
+shell the letters - escaped once more, they reached the shell as backslashes and digits.
 """
 def _hide_backtick(match):
-  command = _hide_letters(settings.EVAL_GRAMMAR.backtick_command(match.group(1)))
-  return "`" + settings.EVAL_GRAMMAR.backticked(command) + "`"
+  command = settings.EVAL_GRAMMAR.backticked(settings.EVAL_GRAMMAR.backtick_command(match.group(1)))
+  # Hidden after the operator's own escaping, so each escape reaches the operator as one and is decoded there.
+  return "`" + re.sub(r"[A-Za-z%]", lambda _: "\\%03o" % ord(_.group(0)), command) + "`"
 
 def tamper(payload):
   # Run for what they do or read for what they answer, every one is hidden the same way.

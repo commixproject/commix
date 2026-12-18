@@ -667,11 +667,11 @@ class SkippedValueIsAccountedFor(unittest.TestCase):
     settings.VERBOSITY_LEVEL = self._verbosity
     settings.print_data_to_stdout = self._out
 
-  def summarise(self, optimized, value):
+  def summarise(self, optimized, value, payloads=("JGX;echo T >/var/www/html/T.txt;",)):
     settings.TESTABLE_VALUE_OPTIMIZED = optimized
     settings.TESTABLE_VALUE = value
     settings.CONFIRMED_INJECTION_POINTS = [
-      ("File-based", "Blind command injection", "addr", "JGX;echo T >/var/www/html/T.txt;", "GET", 63)
+      ("File-based", "Blind command injection", "addr", payload, "GET", 63) for payload in payloads
     ]
     original = checks.target_fingerprint_summary
     checks.target_fingerprint_summary = lambda: None
@@ -691,6 +691,16 @@ class SkippedValueIsAccountedFor(unittest.TestCase):
 
   def test_nothing_is_said_where_there_is_no_value_to_name(self):
     self.assertNotIn("was not required", self.summarise(True, ""))
+
+  def test_nothing_is_said_where_every_listed_payload_shows_the_real_value(self):
+    # Found before the value was dropped: nothing listed differs, so there is nothing to explain.
+    output = self.summarise(True, "JGX", ("127.0.0.1;echo T;", "127.0.0.1&echo T"))
+    self.assertNotIn("was not required", output)
+
+  def test_it_is_said_where_one_of_several_listed_payloads_carries_the_stand_in(self):
+    output = self.summarise(True, "JGX", ("127.0.0.1;echo T;", "JGX;echo T;"))
+    self.assertIn("was not required", output)
+    self.assertIn("'JGX'", output)
 
   def test_it_is_kept_for_a_reader_following_the_run(self):
     # About how the run went rather than about the target, so a default run does not carry it.
@@ -2569,6 +2579,338 @@ class AFindingKeepsTheScriptsItWasProvedThrough(unittest.TestCase):
       settings.PROOF_EXECUTORS[:] = state[1]
 
 
+class AHeldBackActionRunsInThePlaceItWasFoundIn(unittest.TestCase):
+  """
+  An action held back until the end runs after every later parameter has rewritten the request, so it
+  is sent through the place its own finding was made in, and the run's place is left as it was.
+  """
+  OPTIONS = ("data", "cookie", "proof", "web_root")
+  NAMES = ("COOKIE_INJECTION", "HTTP_HEADER", "INJECTION_PLACE", "WEB_ROOT", "TESTABLE_VALUE", "DEFINED_WEBROOT", "CUSTOM_FILENAME")
+
+  def setUp(self):
+    self._options = dict((_, getattr(menu.options, _, None)) for _ in self.OPTIONS)
+    self._settings = dict((_, getattr(settings, _)) for _ in self.NAMES)
+    self._executors = list(settings.PROOF_EXECUTORS)
+    self._cleanups = dict(settings.PENDING_FILE_CLEANUPS)
+
+  def tearDown(self):
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    settings.PROOF_EXECUTORS[:] = self._executors
+    settings.PENDING_FILE_CLEANUPS.clear()
+    settings.PENDING_FILE_CLEANUPS.update(self._cleanups)
+
+  def test_a_body_parameter_tested_after_the_finding_does_not_take_its_action(self):
+    from src.core.controller import handler
+    menu.options.data = "c=1" + settings.INJECT_TAG + "&e=2"
+    settings.TESTABLE_VALUE = "1"
+    seen = []
+    deferred = handler._deferred_action(lambda: seen.append((menu.options.data, settings.TESTABLE_VALUE)))
+    menu.options.data = "c=1&e=2" + settings.INJECT_TAG
+    settings.TESTABLE_VALUE = "2"
+    deferred()
+    self.assertEqual([("c=1" + settings.INJECT_TAG + "&e=2", "1")], seen)
+    self.assertEqual(("c=1&e=2" + settings.INJECT_TAG, "2"), (menu.options.data, settings.TESTABLE_VALUE))
+
+  def test_a_cookie_finding_is_still_sent_in_the_cookie(self):
+    from src.core.controller import handler
+    menu.options.data = None
+    menu.options.cookie = "k=2" + settings.INJECT_TAG + "; z=3"
+    settings.COOKIE_INJECTION = True
+    settings.INJECTION_PLACE = settings.COOKIE
+    seen = []
+    deferred = handler._deferred_action(lambda: seen.append((menu.options.cookie, settings.COOKIE_INJECTION, settings.INJECTION_PLACE)))
+    # What the cookie sweep leaves behind once it is over.
+    menu.options.cookie = "k=2; z=3"
+    settings.COOKIE_INJECTION = False
+    settings.INJECTION_PLACE = settings.HTTPMETHOD.GET
+    deferred()
+    self.assertEqual([("k=2" + settings.INJECT_TAG + "; z=3", True, settings.COOKIE)], seen)
+    self.assertEqual(("k=2; z=3", False), (menu.options.cookie, settings.COOKIE_INJECTION))
+
+  def test_a_proof_is_run_in_the_place_it_was_proved_in(self):
+    from src.core.controller import proof
+    menu.options.proof = True
+    del settings.PROOF_EXECUTORS[:]
+    menu.options.data = "c=1" + settings.INJECT_TAG + "&e=2"
+    seen = []
+    proof.register("technique", "c", "POST", lambda cmd: seen.append(menu.options.data))
+    menu.options.data = "c=1&e=2" + settings.INJECT_TAG
+    settings.PROOF_EXECUTORS[0][3]("id")
+    self.assertEqual(["c=1" + settings.INJECT_TAG + "&e=2"], seen)
+
+  def test_an_output_file_is_removed_from_where_it_was_written(self):
+    from src.core.controller import handler
+    seen = []
+    def deleted(*args):
+      seen.append((settings.WEB_ROOT, settings.DEFINED_WEBROOT, menu.options.data))
+    menu.options.data = "c=1" + settings.INJECT_TAG + "&e=2"
+    settings.WEB_ROOT = "/var/www/html/"
+    settings.DEFINED_WEBROOT = "http://target/out.txt"
+    technique = settings.INJECTION_TECHNIQUE.FILE_BASED
+    with mock.patch.object(handler, "delete_previous_shell", deleted), \
+         mock.patch.object(handler.proof, "register", lambda *args, **kwargs: None), \
+         mock.patch.object(handler, "pseudo_terminal_shell_generic", lambda *args, **kwargs: True):
+      settings.PENDING_FILE_CLEANUPS.clear()
+      handler.pseudo_terminal_shell(None, ";", None, "TAG", None, "", "", " ", "POST", "http://target/", "c", None, "f", technique, False, 1, "", "out.txt", 0)
+      # A later parameter's tempfile-based attempt empties the web root, and its body is its own.
+      settings.WEB_ROOT = ""
+      settings.DEFINED_WEBROOT = False
+      menu.options.data = "c=1&e=2" + settings.INJECT_TAG
+      settings.PENDING_FILE_CLEANUPS["out.txt"]()
+    self.assertEqual([("/var/www/html/", "http://target/out.txt", "c=1" + settings.INJECT_TAG + "&e=2")], seen)
+    self.assertEqual("", settings.WEB_ROOT)
+
+
+class ACleanupRegisteredByAHeldBackActionKeepsWhatItLearned(unittest.TestCase):
+  """
+  A resumed finding registers its file's cleanup before its held-back command has read where the
+  file is served - so everything held back for one parameter shares one place, and the cleanup finds
+  there what the command went on to learn, instead of a copy taken before it knew.
+  """
+  NAMES = ("DEFINED_WEBROOT", "ACTIVE_PLACE_STATE", "PARAMETER_PLACE_STATE")
+
+  def setUp(self):
+    self._settings = dict((_, getattr(settings, _)) for _ in self.NAMES)
+    self._cleanups = dict(settings.PENDING_FILE_CLEANUPS)
+    settings.ACTIVE_PLACE_STATE = settings.PARAMETER_PLACE_STATE = None
+
+  def tearDown(self):
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    settings.PENDING_FILE_CLEANUPS.clear()
+    settings.PENDING_FILE_CLEANUPS.update(self._cleanups)
+
+  def _run(self, register_inside):
+    settings.DEFINED_WEBROOT = ""
+    seen = []
+    def register():
+      held = checks.held_place_state()
+      settings.PENDING_FILE_CLEANUPS["F.txt"] = lambda: checks.in_place_state(held, lambda: seen.append(settings.DEFINED_WEBROOT))
+    def action():
+      if register_inside:
+        register()
+      settings.DEFINED_WEBROOT = "http://t/F.txt"
+    if not register_inside:
+      register()
+    place = checks.held_place_state()
+    # Where the run stands at the end: on a later parameter's place.
+    settings.PARAMETER_PLACE_STATE, settings.DEFINED_WEBROOT = None, "http://t/later.txt"
+    checks.in_place_state(place, action)
+    self.assertEqual("http://t/later.txt", settings.DEFINED_WEBROOT)
+    settings.PENDING_FILE_CLEANUPS["F.txt"]()
+    self.assertEqual("http://t/later.txt", settings.DEFINED_WEBROOT)
+    return seen
+
+  def test_a_cleanup_registered_before_the_command_reads_where_it_found_the_file(self):
+    self.assertEqual(["http://t/F.txt"], self._run(register_inside=False))
+
+  def test_a_cleanup_registered_by_the_command_reads_it_too(self):
+    self.assertEqual(["http://t/F.txt"], self._run(register_inside=True))
+
+  def test_no_place_is_left_active_after_the_action(self):
+    checks.in_place_state(checks.place_state(), lambda: None)
+    self.assertIsNone(settings.ACTIVE_PLACE_STATE)
+
+
+class AHeldBackActionIsSentWithWhatTheRunRenewed(unittest.TestCase):
+  """
+  A held-back action goes back to where its finding was made, but a session cookie the server renewed
+  since, or credentials given after a 401, are the run's own: it is sent with those, not the ones it
+  was made with - and what it renews itself stays with the run. A value an injection marker sits in is
+  the finding's own, and is left as it is.
+  """
+  def setUp(self):
+    self._state = (menu.options.cookie, menu.options.auth_cred)
+
+  def tearDown(self):
+    menu.options.cookie, menu.options.auth_cred = self._state
+
+  def _held(self, cookie, auth_cred=None):
+    menu.options.cookie, menu.options.auth_cred = cookie, auth_cred
+    return checks.place_state()
+
+  def _sent(self, place):
+    seen = []
+    checks.in_place_state(place, lambda: seen.append((menu.options.cookie, menu.options.auth_cred)))
+    return seen[0]
+
+  def test_a_renewed_session_cookie_is_sent(self):
+    place = self._held("PHPSESSID=old; theme=dark")
+    menu.options.cookie = "PHPSESSID=new; theme=dark"
+    self.assertEqual("PHPSESSID=new; theme=dark", self._sent(place)[0])
+
+  def test_a_cookie_finding_keeps_its_marker_and_takes_the_rest(self):
+    place = self._held("PHPSESSID=old; k=2" + settings.INJECT_TAG)
+    menu.options.cookie = "PHPSESSID=new; k=2"
+    self.assertEqual("PHPSESSID=new; k=2" + settings.INJECT_TAG, self._sent(place)[0])
+
+  def test_a_marker_left_in_the_run_is_not_taken(self):
+    place = self._held("PHPSESSID=old; k=2")
+    menu.options.cookie = "PHPSESSID=old; k=" + settings.INJECT_TAG
+    self.assertEqual("PHPSESSID=old; k=2", self._sent(place)[0])
+
+  def test_credentials_given_later_are_sent(self):
+    place = self._held(None, "admin:old")
+    menu.options.auth_cred = "admin:new"
+    self.assertEqual("admin:new", self._sent(place)[1])
+
+  def test_what_the_action_renews_stays_with_the_run(self):
+    place = self._held("PHPSESSID=old")
+    menu.options.cookie = "PHPSESSID=new"
+    def renew():
+      menu.options.cookie = "PHPSESSID=newer"
+    checks.in_place_state(place, renew)
+    self.assertEqual("PHPSESSID=newer", menu.options.cookie)
+
+class AFindingLeftBeforeItsReAskIsNotKept(unittest.TestCase):
+  """
+  A finding that rests on an inference is written to the session when it is made and asked again once
+  the pass is over. A run that is quit, or moved on to the next parameter, before that re-ask has
+  answered takes it back out of the session, where only a finding that passed it is kept.
+  """
+  def setUp(self):
+    from src.utils import session_handler, logs
+    self.session_handler = session_handler
+    self._state = (list(settings.CONFIRMED_INJECTION_POINTS), settings.LOAD_SESSION, getattr(settings, "UNVERIFIED_PASS", None),
+                   session_handler.discard_injection_points, logs.print_logs_notification, checks.exit, checks.save_cmd_history,
+                   settings.print_data_to_stdout, menu.options.code)
+    self.discarded = []
+    session_handler.discard_injection_points = lambda url, method, points, after_row=None: self.discarded.append((url, method, list(points)))
+    logs.print_logs_notification = lambda filename, url: None
+    checks.exit = lambda code=0: SystemExit(code)
+    checks.save_cmd_history = lambda: None
+    settings.print_data_to_stdout = lambda text: None
+    settings.LOAD_SESSION = None
+    menu.options.code = None
+    self.time_row = (settings.INJECTION_TECHNIQUE.TIME_BASED, "blind", "b", "1;sleep", "GET", 10, "t")
+    settings.CONFIRMED_INJECTION_POINTS[:] = [self.time_row]
+    self._boundary = (dict(settings.CONFIRMED_BOUNDARY), settings.CHECKING_PARAMETER)
+    settings.CHECKING_PARAMETER = "b"
+    settings.CONFIRMED_BOUNDARY = {"b": ("", "", ";", " ")}
+
+  def tearDown(self):
+    from src.utils import logs
+    settings.CONFIRMED_BOUNDARY, settings.CHECKING_PARAMETER = self._boundary
+    (points, settings.LOAD_SESSION, settings.UNVERIFIED_PASS, self.session_handler.discard_injection_points,
+     logs.print_logs_notification, checks.exit, checks.save_cmd_history, settings.print_data_to_stdout, menu.options.code) = self._state
+    settings.CONFIRMED_INJECTION_POINTS[:] = points
+
+  def test_quitting_mid_pass_takes_an_inferred_finding_out_of_the_session(self):
+    settings.UNVERIFIED_PASS = ("http://t/?b=1", "GET", 0)
+    with self.assertRaises(SystemExit):
+      checks.user_aborted("", "http://t/?b=1")
+    self.assertEqual([("http://t/?b=1", "GET", [self.time_row])], self.discarded)
+
+  def test_quitting_outside_a_pass_takes_nothing_back(self):
+    settings.UNVERIFIED_PASS = None
+    with self.assertRaises(SystemExit):
+      checks.user_aborted("", "http://t/?b=1")
+    self.assertEqual([], self.discarded)
+
+  def test_a_finding_that_proves_itself_is_kept(self):
+    settings.CONFIRMED_INJECTION_POINTS.append((settings.INJECTION_TECHNIQUE.RESULTS_BASED, "classic", "b", "1;echo", "GET", 12, "r"))
+    checks.forget_unverified_findings("http://t/?b=1", "GET", 0)
+    self.assertEqual([], self.discarded)
+
+  def test_only_the_passes_own_findings_are_taken_back(self):
+    settings.CONFIRMED_INJECTION_POINTS.append((settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, "blind", "c", "1;test", "GET", 20, "b"))
+    checks.forget_unverified_findings("http://t/?c=1", "GET", 1)
+    self.assertEqual([("http://t/?c=1", "GET", [settings.CONFIRMED_INJECTION_POINTS[1]])], self.discarded)
+
+  def test_a_pass_the_re_ask_would_not_ask_keeps_its_findings(self):
+    settings.CONFIRMED_BOUNDARY = {}
+    checks.forget_unverified_findings("http://t/?b=1", "GET", 0)
+    self.assertEqual([], self.discarded)
+
+  def test_a_created_file_read_through_the_page_is_taken_back_as_the_re_ask_would_ask_it(self):
+    from src.core.techniques.tempfile_based import tfb_handler
+    file_row = (settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED, "semiblind", "b", "1;echo", "GET", 30, "f")
+    settings.CONFIRMED_INJECTION_POINTS[:] = [file_row]
+    with mock.patch.object(tfb_handler, "oracle_active", lambda url, parameter, separator: True):
+      checks.forget_unverified_findings("http://t/?b=1", "GET", 0)
+    self.assertEqual([("http://t/?b=1", "GET", [file_row])], self.discarded)
+
+  def test_a_created_file_read_back_itself_proves_the_pass(self):
+    from src.core.techniques.tempfile_based import tfb_handler
+    settings.CONFIRMED_INJECTION_POINTS.append((settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED, "semiblind", "b", "1;echo", "GET", 30, "f"))
+    with mock.patch.object(tfb_handler, "oracle_active", lambda url, parameter, separator: False):
+      checks.forget_unverified_findings("http://t/?b=1", "GET", 0)
+    self.assertEqual([], self.discarded)
+
+  def test_a_pass_left_any_way_takes_back_what_it_inferred(self):
+    for leaving in (SystemExit, KeyboardInterrupt, settings.NextParameterException, ConnectionResetError):
+      del self.discarded[:]
+      def action():
+        raise leaving()
+      with self.assertRaises(leaving):
+        checks.run_unverified_pass(("http://t/?b=1", "GET", 0, None), action)
+      self.assertEqual([("http://t/?b=1", "GET", [self.time_row])], self.discarded, leaving)
+      self.assertIsNone(settings.UNVERIFIED_PASS)
+
+  def test_a_pass_that_ends_keeps_what_its_re_ask_left(self):
+    self.assertEqual("ended", checks.run_unverified_pass(("http://t/?b=1", "GET", 0, None), lambda: "ended"))
+    self.assertEqual([], self.discarded)
+    self.assertIsNone(settings.UNVERIFIED_PASS)
+
+
+class TakingBackAPassTakesOnlyItsOwnRows(unittest.TestCase):
+  """
+  Taking back what a pass found, before its re-ask, removed every row for that technique and
+  parameter - a finding an earlier run confirmed included, when this run had found it again under
+  '--ignore-session'. Only the rows the pass itself wrote are taken back.
+  """
+  URL = "http://t/x.php?b=1"
+
+  def setUp(self):
+    import os, tempfile
+    from src.utils import session_handler
+    self.session_handler = session_handler
+    self._state = (settings.SESSION_FILE, settings.LOAD_SESSION, list(settings.CONFIRMED_INJECTION_POINTS),
+                   settings.print_data_to_stdout, menu.options.ignore_session)
+    self.directory = tempfile.mkdtemp()
+    settings.SESSION_FILE = os.path.join(self.directory, "session.db")
+    settings.print_data_to_stdout = lambda *args, **kwargs: None
+    menu.options.ignore_session, settings.LOAD_SESSION = True, False
+    self._boundary = (dict(settings.CONFIRMED_BOUNDARY), settings.CHECKING_PARAMETER)
+    settings.CHECKING_PARAMETER, settings.CONFIRMED_BOUNDARY = "b", {"b": ("", "", ";", " ")}
+
+  def tearDown(self):
+    import shutil
+    settings.CONFIRMED_BOUNDARY, settings.CHECKING_PARAMETER = self._boundary
+    (settings.SESSION_FILE, settings.LOAD_SESSION, points, settings.print_data_to_stdout, menu.options.ignore_session) = self._state
+    settings.CONFIRMED_INJECTION_POINTS[:] = points
+    shutil.rmtree(self.directory)
+
+  def _store(self, payload):
+    self.session_handler.import_injection_points(self.URL, settings.INJECTION_TECHNIQUE.TIME_BASED, "blind", "f", ";", "", "b", "", "",
+                                                 "TAG", "", payload, "GET", 0, 1, 1, 0, "True")
+
+  def _rows(self):
+    import sqlite3
+    connection = sqlite3.connect(settings.SESSION_FILE)
+    try:
+      return [row[0] for row in connection.execute("SELECT payload FROM \"" + self.session_handler.table_name(self.URL) + "_ip\"")]
+    finally:
+      connection.close()
+
+  def test_a_finding_confirmed_before_the_pass_stays(self):
+    self._store("earlier")
+    mark = self.session_handler.last_point_row(self.URL)
+    self._store("this pass")
+    settings.CONFIRMED_INJECTION_POINTS[:] = [(settings.INJECTION_TECHNIQUE.TIME_BASED, "blind", "b", "this pass", "GET", 10, "t")]
+    checks.forget_unverified_findings(self.URL, "GET", 0, mark)
+    self.assertEqual(["earlier"], self._rows())
+
+  def test_a_session_with_nothing_before_the_pass_is_emptied_of_it(self):
+    mark = self.session_handler.last_point_row(self.URL)
+    self._store("this pass")
+    settings.CONFIRMED_INJECTION_POINTS[:] = [(settings.INJECTION_TECHNIQUE.TIME_BASED, "blind", "b", "this pass", "GET", 10, "t")]
+    checks.forget_unverified_findings(self.URL, "GET", 0, mark)
+    self.assertEqual([], self._rows())
+
 class AFindingIsLabelledWhereItsParameterSits(unittest.TestCase):
   """
   The label of a finding is the parameter's place, as the message that found it says: a request that
@@ -4128,3 +4470,79 @@ class TheOtherParametersAreTestedWhenTheUserSaysSo(unittest.TestCase):
   def test_a_header_marker_leaves_the_body_parameters_to_be_tested(self):
     url = "http://t/a.php"
     self._assert_answers(lambda: self.parameters.specify_header_injection_parameter("1" + settings.ASTERISK_MARKER, "X-A"), lambda: self._post_pass(url, "id=1&z=1"), [])
+
+
+class ACarriageReturnNeverClosesAWordOfAPayload(unittest.TestCase):
+  """
+  Behind a CRLF the shell reads the carriage return as the last byte of the word before it, so a
+  payload that ends on one hands its last argument a stray byte - a URL given to curl stops being a
+  URL. No target is asked to take it: the separator is dropped from every list a payload is built
+  from, on either operating system, and the builders that receive one anyway only ever do so from a
+  caller that bypassed that list.
+  """
+  def setUp(self):
+    self.was = settings.TARGET_OS
+
+  def tearDown(self):
+    settings.TARGET_OS = self.was
+
+  def test_neither_operating_system_chains_on_it(self):
+    for target in (settings.OS.UNIX, settings.OS.WINDOWS):
+      settings.TARGET_OS = target
+      self.assertNotIn(settings.END_LINE.CRLF, checks.chainable_separators(settings.SPECIAL_SEPARATORS), target)
+      self.assertFalse(checks.separator_chains(settings.END_LINE.CRLF), target)
+
+  def test_a_bare_newline_still_chains_on_unix(self):
+    settings.TARGET_OS = settings.OS.UNIX
+    self.assertIn(settings.END_LINE.LF, checks.chainable_separators(settings.SPECIAL_SEPARATORS))
+
+  def test_the_out_of_band_entry_points_all_filter_separators_first(self):
+    import inspect
+    from src.core.controller import handler
+    source = inspect.getsource(handler)
+    self.assertGreaterEqual(source.count("chainable_separators("), 3)
+    self.assertGreaterEqual(source.count("separator_chains("), 2)
+
+class AnOutputIsPutBackAsBytesOnlyWhereItWasReadAsBytes(unittest.TestCase):
+  """
+  Every output was read back as bytes twice over: a '\\xNN' in it was taken for a byte the page's
+  encoding could not read, and its characters were read again as UTF-8. On a page read whole in its
+  encoding neither had happened, so a target that printed 'p\\xc3\\xa9q' was answered 'péq', and one
+  that printed 'Ã©' was answered 'é'. Each is done only where it did happen.
+  """
+  def setUp(self):
+    self._encoding = settings.DEFAULT_PAGE_ENCODING
+    settings.DEFAULT_PAGE_ENCODING = None
+
+  def tearDown(self):
+    settings.DEFAULT_PAGE_ENCODING = self._encoding
+
+  def _response(self, charset, body=b""):
+    served = type("Served", (object,), {})()
+    served.info = lambda: {"Content-Encoding": "", "Content-Type": "text/plain; charset=" + charset}
+    served.read = lambda: body
+    served.close = lambda: None
+    return served
+
+  def _printed(self, body, charset="utf-8"):
+    checks.decode_page_body(b"warm-up", self._response("iso-8859-1"))
+    text = checks.decode_page_body(body, self._response(charset))
+    return checks.output_as_printed(text)
+
+  def test_a_backslash_escape_the_target_printed_is_left_as_it_is(self):
+    self.assertEqual("p\\xc3\\xa9q", self._printed(b"p\\xc3\\xa9q"))
+
+  def test_text_that_looks_like_utf8_read_as_bytes_is_left_as_it_is(self):
+    self.assertEqual(u"Ã©", self._printed(u"Ã©".encode("utf-8")))
+
+  def test_a_byte_the_page_could_not_read_is_still_put_back(self):
+    self.assertEqual(u"café", self._printed(b"caf\xe9"))
+
+  def test_utf8_on_a_page_read_a_byte_to_a_character_is_still_read_as_utf8(self):
+    self.assertEqual(u"café", self._printed(b"caf\xc3\xa9", charset="iso-8859-1"))
+
+  def test_the_same_holds_for_an_output_file(self):
+    from src.core.controller import injector
+    checks.decode_page_body(b"warm-up", self._response("iso-8859-1"))
+    self.assertEqual("p\\xc3\\xa9q", injector.output_file_content(self._response("utf-8", b"p\\xc3\\xa9q")))
+    self.assertEqual(u"café", injector.output_file_content(self._response("utf-8", b"caf\xe9")))

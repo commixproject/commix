@@ -21,6 +21,9 @@ import os
 import re
 import sys
 import json
+import ssl
+import select
+import socket
 import shutil
 import tempfile
 import threading
@@ -100,11 +103,11 @@ def reply(handler, body, code=200, content_type="text/html", headers=()):
     handler.wfile.write(data)
 
 
-def run_commix(arguments, before="", timeout=180, extra_env=None, output_dir=None):
+def run_commix(arguments, before="", timeout=180, extra_env=None, output_dir=None, typed=None):
   """
   Commix in a process of its own, as a user runs it. 'before' is Python run first in that process,
   which is where a fault is put in (the entry point is called after it). An 'output_dir' given is the
-  caller's to keep, so a second run can resume from the first.
+  caller's to keep, so a second run can resume from the first. 'typed' is what the user types at a prompt.
   """
   kept = output_dir is not None
   output_dir = output_dir or tempfile.mkdtemp(prefix="commix-synthetic-")
@@ -114,7 +117,7 @@ def run_commix(arguments, before="", timeout=180, extra_env=None, output_dir=Non
     process = subprocess.Popen([sys.executable, "-c", code] + list(arguments) + ["--batch", "--output-dir=" + output_dir],
                                cwd=ROOT, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.PIPE)
     try:
-      out, _ = process.communicate(timeout=timeout) if sys.version_info[0] >= 3 else process.communicate()
+      out, _ = process.communicate(input=typed, timeout=timeout) if sys.version_info[0] >= 3 else process.communicate(input=typed)
     except subprocess.TimeoutExpired:
       process.kill()
       out, _ = process.communicate()
@@ -125,7 +128,7 @@ def run_commix(arguments, before="", timeout=180, extra_env=None, output_dir=Non
   return ANSI.sub("", out.decode("utf-8", errors="replace"))
 
 
-class M5_AFailureInABulkRunIsNamed(unittest.TestCase):
+class AFailureInABulkRunIsNamed(unittest.TestCase):
   """
   A target that makes the run raise used to be swallowed by a bare 'except: pass', so a crash read
   as 'nothing found' and the next target started without a word.
@@ -161,7 +164,7 @@ class M5_AFailureInABulkRunIsNamed(unittest.TestCase):
     self.assertIn("REACHED " + server.url("/two.php?b=2"), reached)
 
 
-class M8_TheLastErrorIsPerThread(unittest.TestCase):
+class TheLastErrorIsPerThread(unittest.TestCase):
   """
   The error the last request came back with is read to decide whether to send it again. Another
   thread starting its own request used to wipe it in between, and the request was sent again
@@ -196,7 +199,7 @@ class M8_TheLastErrorIsPerThread(unittest.TestCase):
       stability.set_last_http_error(None)
 
 
-class M14_AScriptFromAnotherHostIsNotFetched(unittest.TestCase):
+class AScriptFromAnotherHostIsNotFetched(unittest.TestCase):
   """
   A page that names a script on another host must not get it fetched with the cookie and
   credentials that were given for this one.
@@ -231,7 +234,7 @@ class M14_AScriptFromAnotherHostIsNotFetched(unittest.TestCase):
     self.assertEqual(0, len(foreign.requests))
 
 
-class M15_NullConnectionKeepsCompressionForTheOthers(unittest.TestCase):
+class NullConnectionKeepsCompressionForTheOthers(unittest.TestCase):
   """
   '--null-connection' turns compression off for the one request that reads a length. Per request
   and global, two threads overlapping left it off for everyone once the first had finished.
@@ -266,7 +269,7 @@ class M15_NullConnectionKeepsCompressionForTheOthers(unittest.TestCase):
       settings.PAGE_COMPRESSION = saved
 
 
-class M19_TheEvaluatedLanguageIsTheOneThatAnsweredMost(unittest.TestCase):
+class TheEvaluatedLanguageIsTheOneThatAnsweredMost(unittest.TestCase):
   """
   Python and Ruby (and JavaScript) share the word 'SyntaxError'. The last language swept used to
   be the one reported, so a Python traceback came back as Ruby.
@@ -285,7 +288,7 @@ class M19_TheEvaluatedLanguageIsTheOneThatAnsweredMost(unittest.TestCase):
     self.assertNotIn("identified evaluated language: 'Ruby'", output)
 
 
-class M20_AShellshockSweepOutlivesAnErrorPage(unittest.TestCase):
+class AShellshockSweepOutlivesAnErrorPage(unittest.TestCase):
   """
   One 500 from the target used to end the whole header sweep, so a CGI that failed once was
   reported as not vulnerable on every header it never got asked about. The error is raised where
@@ -320,7 +323,7 @@ class M20_AShellshockSweepOutlivesAnErrorPage(unittest.TestCase):
     self.assertGreater(len(probed), 1, "the sweep stopped at the first header: " + repr(sorted(probed)))
 
 
-class M22_ASlowerSecondTargetIsMeasuredForItself(unittest.TestCase):
+class ASlowerSecondTargetIsMeasuredForItself(unittest.TestCase):
   """
   The delay and the response time worked out for the first target stayed in force for the second,
   whose latency is its own: the second was never measured. Two targets in a list, a quick one and
@@ -416,7 +419,7 @@ class A7_APageThatEchoesTheQuestionIsNotAnAnswer(unittest.TestCase):
     self.assertNotIn("injectable via boolean-based blind command injection", output)
 
 
-class M26_ASkippedTimeBasedTechniqueRunsNothingElse(unittest.TestCase):
+class ASkippedTimeBasedTechniqueRunsNothingElse(unittest.TestCase):
   """
   Answering 'skip' to the lagging question used to run the file-based flow under the time-based
   label, and leave the time-related flag set for every technique after it.
@@ -439,7 +442,7 @@ class M26_ASkippedTimeBasedTechniqueRunsNothingElse(unittest.TestCase):
       (checks.response_times_unsteady, common.read_input, tb_handler.tb_injection_handler, settings.TIME_RELATED_ATTACK) = saved
 
 
-class M3_AnUnknownSystemIsAskedAboutEvenWithoutHeuristics(unittest.TestCase):
+class AnUnknownSystemIsAskedAboutEvenWithoutHeuristics(unittest.TestCase):
   """
   '--skip-heuristics' used to go on to the techniques with the system never settled, because the
   question lived in the heuristic it skipped.
@@ -451,7 +454,7 @@ class M3_AnUnknownSystemIsAskedAboutEvenWithoutHeuristics(unittest.TestCase):
     self.assertLess(output.index("Do you recognize the target's operating system"), output.index("Testing the results-based classic command injection technique"))
 
 
-class M17_AnEvalSinkTakesTheTimeModelBeforeItsTimeBasedTechnique(unittest.TestCase):
+class AnEvalSinkTakesTheTimeModelBeforeItsTimeBasedTechnique(unittest.TestCase):
   """
   Once the heuristic had named the language, the command-injection skip flag was set and the
   warm-up that read it never estimated the response time for the code sink's time-based technique.
@@ -483,7 +486,7 @@ class M17_AnEvalSinkTakesTheTimeModelBeforeItsTimeBasedTechnique(unittest.TestCa
     self.assertIn("ESTIMATED", estimated)
 
 
-class M21_ASkippedSubstitutionHasNoLengthToCompare(unittest.TestCase):
+class ASkippedSubstitutionHasNoLengthToCompare(unittest.TestCase):
   """
   Without '$(...)' the payload cannot carry a length, so the control it is compared against would be
   the probe itself - and every answer read as a statistical anomaly.
@@ -514,7 +517,7 @@ class M21_ASkippedSubstitutionHasNoLengthToCompare(unittest.TestCase):
       settings.TARGET_OS, settings.SKIP_SUBST = saved
 
 
-class M22_NothingLearnedAboutOneTargetIsCarriedToTheNext(unittest.TestCase):
+class NothingLearnedAboutOneTargetIsCarriedToTheNext(unittest.TestCase):
   """
   The delay worked out for the first target, the model taken, and a stored answer to the lagging
   question were still in force for the second, whose latency is its own.
@@ -1669,3 +1672,352 @@ class AResumedFindingsOptionsStayWithItsTarget(unittest.TestCase):
     self.assertEqual(0, read_from_first)
     self.assertTrue(tested_second)
     self.assertIn("appears to be injectable", output)
+
+
+class AnUnreachableTargetEndsTheRunWithAFailure(unittest.TestCase):
+  """
+  A target that takes the connection and never answers is reported, and the process exits with the
+  failure code rather than 0 - also where '--ignore-timeouts' lets the first connection carry on
+  past its error, which is the path that reports it as a connection that could not be established.
+  """
+  def _run(self, *options):
+    import socket
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    listener.settimeout(0.2)
+    held, stop = [], threading.Event()
+    def hold():
+      while not stop.is_set():
+        try:
+          held.append(listener.accept()[0])
+        except (socket.timeout, OSError):
+          pass
+    thread = threading.Thread(target=hold)
+    thread.daemon = True
+    thread.start()
+    work = tempfile.mkdtemp(prefix="commix-synthetic-")
+    try:
+      done = subprocess.run([sys.executable, "commix.py", "-u", "http://127.0.0.1:" + str(listener.getsockname()[1]) + "/s.php?addr=1",
+                             "--batch", "--disable-coloring", "--retries=0", "--timeout=2", "--output-dir=" + work] + list(options),
+                            cwd=ROOT, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    finally:
+      stop.set()
+      thread.join()
+      for connection in held:
+        connection.close()
+      listener.close()
+      shutil.rmtree(work, ignore_errors=True)
+    return done.returncode, ANSI.sub("", done.stdout.decode("utf-8", errors="replace"))
+
+  def test_the_run_fails_and_says_so(self):
+    code, output = self._run()
+    self.assertNotEqual(0, code)
+    self.assertEqual(1, output.count("[critical]"))
+
+  def test_the_run_fails_with_ignore_timeouts_as_well(self):
+    code, output = self._run("--ignore-timeouts")
+    self.assertNotEqual(0, code)
+    self.assertEqual(1, output.count("Unable to establish a connection"))
+    self.assertEqual(1, output.count("[critical]"))
+
+
+class AMinedNameIsJoinedWithTheDelimiterTheRunWasGiven(unittest.TestCase):
+  """
+  A target that reads its query split at ';' answers to a name nothing names; the mined name has to be
+  joined to the address with ';' as well (the address carries one, which is what names the delimiter), or
+  the target never sees it as a parameter of its own.
+  """
+  def _target(self, hidden):
+    from urllib.parse import urlparse, parse_qs
+    def respond(handler, number):
+      names = set(parse_qs(urlparse(handler.path).query.replace(";", "&"), keep_blank_values=True))
+      reply(handler, "<html><body>" + ("hello " * 5) + ("EXTRA " * 40 if hidden in names else "") + "</body></html>")
+    return Server(respond)
+
+  def _run(self, delimiter):
+    with self._target("debug") as server:
+      output = run_commix(["-u", server.url("/s.php?a=1" + delimiter + "b=2"), "--mine-params", "--param-del=" + delimiter, "--technique=r",
+                           "--os=unix", "--skip-heuristics", "--skip-waf", "--flush-session"], timeout=180)
+      return output, [_["path"] for _ in server.requests]
+
+  def test_the_mined_name_is_carried_with_the_given_delimiter(self):
+    output, paths = self._run(";")
+    self.assertIn("The target answers to 'debug'", output)
+    self.assertTrue([_ for _ in paths if ";debug=" in _], paths[-6:])
+    self.assertFalse([_ for _ in paths if "&debug=" in _])
+
+  def test_the_default_delimiter_is_unchanged(self):
+    output, paths = self._run("&")
+    self.assertIn("The target answers to 'debug'", output)
+    self.assertTrue([_ for _ in paths if "&debug=" in _])
+
+
+class TLSServer(Server):
+  """
+  A target on 127.0.0.1 that speaks TLS with the certificate it is given, and records what it is sent as 'Server' does.
+  """
+  def __init__(self, respond, certificate, key):
+    super(TLSServer, self).__init__(respond)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER) if hasattr(ssl, "PROTOCOL_TLS_SERVER") else ssl.SSLContext(ssl.PROTOCOL_SSLv23)
+    context.load_cert_chain(certificate, key)
+    self.httpd.socket = context.wrap_socket(self.httpd.socket, server_side=True)
+
+  def url(self, path="/"):
+    return "https://127.0.0.1:" + str(self.port) + path
+
+
+class TunnelProxy(object):
+  """
+  A proxy on 127.0.0.1 that answers CONNECT and nothing else, and keeps the request lines it was asked to tunnel.
+  """
+  def __init__(self):
+    self.connects = []
+    self._listener = socket.socket()
+    self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    self._listener.bind(("127.0.0.1", 0))
+    self._listener.listen(16)
+    self.port = self._listener.getsockname()[1]
+    self._open = True
+    thread = threading.Thread(target=self._accept)
+    thread.daemon = True
+    thread.start()
+
+  def _accept(self):
+    while self._open:
+      try:
+        client, _ = self._listener.accept()
+      except OSError:
+        return
+      thread = threading.Thread(target=self._tunnel, args=(client,))
+      thread.daemon = True
+      thread.start()
+
+  def _tunnel(self, client):
+    upstream = None
+    try:
+      head = b""
+      while b"\r\n\r\n" not in head:
+        chunk = client.recv(4096)
+        if not chunk:
+          return
+        head += chunk
+      line = head.split(b"\r\n")[0].decode("latin-1")
+      self.connects.append(line)
+      host, _, port = line.split(" ")[1].rpartition(":")
+      upstream = socket.create_connection((host, int(port)), timeout=10)
+      client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+      pair = [client, upstream]
+      while True:
+        ready, _, _ = select.select(pair, [], [], 30)
+        if not ready:
+          return
+        for side in ready:
+          data = side.recv(65536)
+          if not data:
+            return
+          (upstream if side is client else client).sendall(data)
+    except (OSError, ValueError):
+      pass
+    finally:
+      client.close()
+      if upstream is not None:
+        upstream.close()
+
+  def __enter__(self):
+    return self
+
+  def __exit__(self, *exc):
+    self._open = False
+    self._listener.close()
+
+  def url(self):
+    return "http://127.0.0.1:" + str(self.port)
+
+
+@unittest.skipUnless(shutil.which("openssl"), "a self-signed certificate is made with the 'openssl' command")
+class TheTunnelAProxyIsAskedForIsNotPartOfTheRequestWrittenDown(unittest.TestCase):
+  """
+  A target on HTTPS behind a proxy is reached by a CONNECT sent over the same connection the request goes out on, ahead of
+  it - which '-t' and '-v 2' wrote into the request block as lines of the request itself.
+  """
+  @classmethod
+  def setUpClass(cls):
+    cls.directory = tempfile.mkdtemp(prefix="commix-tunnel-")
+    cls.certificate, cls.key = os.path.join(cls.directory, "cert.pem"), os.path.join(cls.directory, "key.pem")
+    subprocess.check_call(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", cls.key, "-out", cls.certificate,
+                           "-days", "2", "-subj", "/CN=127.0.0.1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+  @classmethod
+  def tearDownClass(cls):
+    shutil.rmtree(cls.directory, ignore_errors=True)
+
+  def _run(self):
+    traffic = os.path.join(self.directory, "traffic.txt")
+    if os.path.exists(traffic):
+      os.remove(traffic)
+    with TLSServer(lambda handler, number: reply(handler, "<html><body>static page</body></html>"), self.certificate, self.key) as server, TunnelProxy() as proxy:
+      # Offline, so the check for a newer version is not one more request through the proxy.
+      out = run_commix(["-u", server.url("/x.php?addr=1"), "--technique=c", "--skip-waf", "--offline", "--proxy=" + proxy.url(), "-t", traffic, "-v", "2"], timeout=180)
+      sent, tunnelled = len(server.requests), list(proxy.connects)
+    with open(traffic, encoding="utf-8") as written:
+      return out, written.read(), sent, tunnelled
+
+  def test_the_connect_is_not_a_line_of_the_request(self):
+    out, written, sent, tunnelled = self._run()
+    # Reached through the tunnel: otherwise there is no CONNECT to be shown, and nothing below is tested.
+    self.assertTrue(sent)
+    self.assertEqual(sent, len(tunnelled))
+    self.assertTrue(all(_.startswith("CONNECT 127.0.0.1:") for _ in tunnelled))
+    # The request itself is written down, and what the proxy was asked is not.
+    self.assertIn("GET /x.php?addr=", written)
+    self.assertIn("GET /x.php?addr=", out)
+    self.assertEqual([], [_ for _ in written.splitlines() if "CONNECT" in _][:3])
+    self.assertEqual([], [_ for _ in out.splitlines() if "CONNECT" in _][:3])
+    self.assertEqual(sent, written.count("HTTP request [#"))
+
+
+@unittest.skipUnless(shutil.which("openssl"), "a self-signed certificate is made with the 'openssl' command")
+class ARedirectFromOneSchemeToTheOtherIsFollowed(unittest.TestCase):
+  """
+  The kind of connection was chosen from the scheme of the first request, so a redirect from HTTP to
+  HTTPS handed a plain connection a TLS context (and the reverse) and the run ended without an answer.
+  """
+  @classmethod
+  def setUpClass(cls):
+    cls.directory = tempfile.mkdtemp(prefix="commix-scheme-")
+    cls.certificate, cls.key = os.path.join(cls.directory, "cert.pem"), os.path.join(cls.directory, "key.pem")
+    subprocess.check_call(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", cls.key, "-out", cls.certificate,
+                           "-days", "2", "-subj", "/CN=127.0.0.1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+  @classmethod
+  def tearDownClass(cls):
+    shutil.rmtree(cls.directory, ignore_errors=True)
+
+  def _page(self, handler, number):
+    reply(handler, "<html><body>static page</body></html>")
+
+  def _run(self, first_is_tls):
+    holder = {}
+    def redirect(handler, number):
+      reply(handler, "", code=302, headers=[("Location", holder["target"].url("/x.php?addr=1"))])
+    if first_is_tls:
+      first, second = TLSServer(redirect, self.certificate, self.key), Server(self._page)
+    else:
+      first, second = Server(redirect), TLSServer(self._page, self.certificate, self.key)
+    with first, second:
+      holder["target"] = second
+      out = run_commix(["-u", first.url("/go?addr=1"), "--technique=c", "--skip-waf", "--offline"], timeout=180)
+      return out, len(second.requests)
+
+  def test_from_http_to_https(self):
+    out, reached = self._run(False)
+    self.assertTrue(reached, out[-400:])
+    self.assertNotIn("unexpected keyword argument", out)
+
+  def test_from_https_to_http(self):
+    out, reached = self._run(True)
+    self.assertTrue(reached, out[-400:])
+    self.assertNotIn("Cannot establish SSL connection", out)
+
+
+
+# Run first in the commix process: a wait of five seconds or more is said rather than taken, so that
+# a run which waits on the delay where it should not is seen, and is not slowed down by it.
+DELAY_RECORDER = (
+  "import time as _time\n"
+  "_sleep = _time.sleep\n"
+  "def _said(seconds):\n"
+  "  if seconds >= 5:\n"
+  "    print('waited on the delay: ' + str(seconds))\n"
+  "    seconds = 0\n"
+  "  _sleep(seconds)\n"
+  "_time.sleep = _said\n")
+
+# '--tor' with the Tor service stood down, so the requests go to the target directly.
+TOR_STOOD_DOWN = (
+  "import src.core.requests.tor as _tor\n"
+  "_tor.set_proxy_settings = lambda *args, **kwargs: None\n"
+  "_tor.do_check = lambda *args, **kwargs: None\n")
+
+class TheDelayIsWaitedOnByTheTimeRelatedTechniquesAlone(unittest.TestCase):
+  """
+  The delay ('--time-sec', or the one '--tor' and '--unstable' raise) is what the time-related
+  techniques measure. A results-based answer is in the page once the request returns, and waiting
+  on the delay after each payload made every decision cost it - ten seconds apiece under '--tor'.
+  """
+  def _target(self):
+    return Server(lambda handler, number: reply(handler, "<html><body>page</body></html>"))
+
+  def test_a_delay_given_by_hand_is_not_waited_on_after_a_results_based_payload(self):
+    with self._target() as server:
+      out = run_commix(["-u", server.url("/p.php?addr=1"), "--technique=c", "--os=unix", "--skip-waf", "--time-sec=5"],
+                       before=DELAY_RECORDER)
+    self.assertIn("does not seem to be injectable", out)
+    self.assertNotIn("waited on the delay", out)
+
+  def test_the_delay_tor_raises_is_not_waited_on_after_a_results_based_payload(self):
+    with self._target() as server:
+      out = run_commix(["-u", server.url("/p.php?addr=1"), "--technique=c", "--os=unix", "--skip-waf", "--tor"],
+                       before=DELAY_RECORDER + TOR_STOOD_DOWN)
+    self.assertIn("because you provided the switch '--tor'", out)
+    self.assertIn("does not seem to be injectable", out)
+    self.assertNotIn("waited on the delay", out)
+
+class TheDelayIsNotWaitedOnByAFindingsOwnChecks(unittest.TestCase):
+  """
+  The same, where something is found: the rounds that verify a results-based finding, and a
+  file-based one's write and read, do not wait on the delay either, and read the same output.
+  Opt-in: needs the commix-testbed container, with its address in COMMIX_TESTBED.
+  """
+  BASE = os.environ.get("COMMIX_TESTBED")
+
+  def _run(self, technique):
+    return run_commix(["-u", self.BASE + "/scenarios/regular/GET/classic.php?addr=127.0.0.1", "--host=www.commix-testbed.com",
+                       "--technique=" + technique, "--time-sec=5", "--flush-session", "--os-cmd=echo DELAYCHECK"],
+                      before=DELAY_RECORDER, timeout=420)
+
+  @unittest.skipUnless(BASE, "needs the commix-testbed container - set COMMIX_TESTBED=http://localhost:8081")
+  def test_a_results_based_finding_is_verified_without_waiting_on_the_delay(self):
+    out = self._run("c")
+    self.assertIn("appears to be injectable via results-based classic command injection technique", out)
+    self.assertIn("DELAYCHECK", out)
+    self.assertNotIn("waited on the delay", out)
+
+  @unittest.skipUnless(BASE, "needs the commix-testbed container - set COMMIX_TESTBED=http://localhost:8081")
+  def test_a_command_typed_at_the_shell_is_run_without_waiting_on_the_delay(self):
+    out = run_commix(["-u", self.BASE + "/scenarios/regular/GET/classic.php?addr=127.0.0.1", "--host=www.commix-testbed.com",
+                      "--technique=c", "--time-sec=5", "--flush-session", "--os-shell"],
+                     before=DELAY_RECORDER, timeout=420, typed=b"echo SHELLCHECK\nquit\n")
+    self.assertIn("Execution output: 'SHELLCHECK'", out)
+    self.assertNotIn("waited on the delay", out)
+
+  @unittest.skipUnless(BASE, "needs the commix-testbed container - set COMMIX_TESTBED=http://localhost:8081")
+  def test_a_file_based_finding_is_written_and_read_without_waiting_on_the_delay(self):
+    out = self._run("f")
+    self.assertIn("appears to be injectable via file-based blind command injection technique", out)
+    self.assertIn("DELAYCHECK", out)
+    self.assertNotIn("waited on the delay", out)
+
+class ATargetThatStopsAnsweringEndsTheRun(unittest.TestCase):
+  """
+  A target that answers the first requests and then none at all: each later request is given up on
+  after the timeout, and without a limit on how many in a row, the run went on through every payload
+  of the technique, one timeout at a time. Fifteen in a row are asked about, and a batch run stops.
+  """
+  def test_fifteen_unanswered_requests_in_a_row_end_the_run(self):
+    stop = threading.Event()
+    def respond(handler, number):
+      if number >= 4:
+        stop.wait(60)
+        return
+      reply(handler, "<html><body>page</body></html>")
+    try:
+      with Server(respond) as server:
+        out = run_commix(["-u", server.url("/p.php?addr=1"), "--technique=c", "--os=unix", "--skip-waf", "--timeout=3", "--retries=0"],
+                         timeout=150)
+    finally:
+      stop.set()
+    self.assertNotIn("[synthetic test timeout]", out)
+    self.assertIn("The target has not answered in time for 15 requests in a row.", out)

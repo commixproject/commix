@@ -240,6 +240,9 @@ to the delay-based reading this technique already does.
 def oracle_extract(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, TAG, cmd):
   if not _oracle_eligible(separator):
     return None
+  # Calibrating and the command both write the created file, so a deletion an earlier run recorded no longer holds.
+  from src.utils import session_handler
+  session_handler.mark_file_written(url, settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED, vuln_parameter, http_request_method)
   previous = settings.TIME_RELATED_ATTACK
   settings.TIME_RELATED_ATTACK = False
   try:
@@ -304,8 +307,10 @@ def exploitation(url, timesec, filename, tmp_path, http_request_method, url_time
       message = "Considerable lagging has been detected in the target's responses, which makes "
       message += "time-related techniques unreliable - a higher '--time-sec' (10 or more) stands "
       message += "clear of it. How do you want to proceed? [(C)ontinue/(s)kip] "
-      proceed_option = common.read_input(message, default="C", check_batch=True)
+      # Asked once per technique of a parameter, not again on each of its tamper and retry passes.
+      proceed_option = settings.LAGGING_CHOICES.get(technique) or common.read_input(message, default="C", check_batch=True)
       if proceed_option.lower() in settings.CHOICE_PROCEED :
+        settings.LAGGING_CHOICES[technique] = proceed_option
         if proceed_option.lower() == "c":
           break
         elif proceed_option.lower() == "s":

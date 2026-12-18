@@ -220,8 +220,11 @@ class ARunThatEndsEarlyStillWritesItsHar(unittest.TestCase):
 
   def test_on_an_unhandled_error(self):
     self._ended_by(ValueError("x"))
-    self.main.entry_point()
+    with self.assertRaises(SystemExit) as raised:
+      self.main.entry_point()
     self.assertEqual([True], self.written)
+    # A crash is not a run that ended the way it meant to.
+    self.assertEqual(settings.EXIT_FAILURE, raised.exception.code)
 
 class ARunCutShortStillWritesItsHar(unittest.TestCase):
   """

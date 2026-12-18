@@ -14,8 +14,13 @@ For more see the file 'readme/COPYING' for copying permission.
 """
 
 import io
+import gzip
 import zlib
 import importlib
+import os
+import shutil
+import tempfile
+import subprocess
 import unittest
 
 from src.utils import settings
@@ -23,6 +28,49 @@ from src.core.parse import cmdline as menu
 from src.core.controller import checks
 from src.core.requests import requests
 from src.core.requests import stability
+
+class AGzipPageCutInItsTrailerIsReadWhole(unittest.TestCase):
+  """
+  A gzip page whose last eight bytes (checksum and size) were cut off was dropped whole, so a target
+  that always compresses was never read; and the compressed page kept as the WAF baseline made every
+  plain page after it read as a block page.
+  """
+  PAGE = b"<html><body>" + b"18438526ce63 " * 40 + b"</body></html>"
+
+  def setUp(self):
+    self._state = (settings.PAGE_COMPRESSION, settings.WAF_CHECK_BASELINE, settings.print_data_to_stdout)
+    settings.PAGE_COMPRESSION, settings.WAF_CHECK_BASELINE = True, "compressed bytes"
+    settings.print_data_to_stdout = lambda *args: None
+
+  def tearDown(self):
+    settings.PAGE_COMPRESSION, settings.WAF_CHECK_BASELINE, settings.print_data_to_stdout = self._state
+
+  def _compressed(self, name=None):
+    written = io.BytesIO()
+    with gzip.GzipFile(filename=name or "", mode="wb", fileobj=written) as page:
+      page.write(self.PAGE)
+    return written.getvalue()
+
+  def test_a_page_whole_is_read_and_nothing_changes(self):
+    self.assertEqual(self.PAGE, checks.decompress_page(self._compressed(), "gzip"))
+    self.assertTrue(settings.PAGE_COMPRESSION)
+    self.assertEqual("compressed bytes", settings.WAF_CHECK_BASELINE)
+
+  def test_a_cut_in_the_trailer_still_gives_the_page(self):
+    for name in (None, "page.html"):
+      for cut in (8, 3):
+        with self.subTest(name=name, cut=cut):
+          settings.PAGE_COMPRESSION, settings.WAF_CHECK_BASELINE = True, "compressed bytes"
+          self.assertEqual(self.PAGE, checks.decompress_page(self._compressed(name)[:-cut], "gzip"))
+          self.assertFalse(settings.PAGE_COMPRESSION)
+          self.assertEqual("", settings.WAF_CHECK_BASELINE)
+
+  def test_a_cut_in_the_page_is_not_taken_for_the_page(self):
+    body = self._compressed()
+    body = body[:len(body) // 2]
+    self.assertEqual(body, checks.decompress_page(body, "gzip"))
+    self.assertFalse(settings.PAGE_COMPRESSION)
+    self.assertEqual("", settings.WAF_CHECK_BASELINE)
 
 class ADeflatePageIsReadInEitherForm(unittest.TestCase):
   """
@@ -53,6 +101,19 @@ class AFileWrittenToTheTargetIsWrittenAsItIs(unittest.TestCase):
 
   def test_a_carriage_return_is_written_as_one(self):
     self.assertEqual("a\\r\\nb", checks.escape_file_content("a\r\nb"))
+
+  @unittest.skipUnless(os.path.exists("/bin/sh"), "the write command is run by a POSIX shell")
+  def test_what_the_shell_writes_is_the_file_byte_for_byte(self):
+    settings.TARGET_OS = settings.OS.UNIX
+    content = 'lit \\n, \\\\, \\x41, c:\\dir\\new, \\0 \\a, tab\t, "q" $HOME `id` 100%\r\nend\n'
+    directory = tempfile.mkdtemp()
+    try:
+      written = os.path.join(directory, "x.txt")
+      subprocess.check_call(["/bin/sh", "-c", checks.write_content(checks.escape_file_content(content), written)])
+      with open(written, "rb") as result:
+        self.assertEqual(content.encode("utf-8"), result.read())
+    finally:
+      shutil.rmtree(directory, ignore_errors=True)
 
   def test_windows_saying_false_is_not_a_written_file(self):
     settings.TARGET_OS = settings.OS.WINDOWS
@@ -192,3 +253,28 @@ class APageIsReadNoFurtherThanItsCap(unittest.TestCase):
 
 if __name__ == "__main__":
   unittest.main()
+
+
+class AnEmptyFileDownloadedIsAnnouncedOnce(unittest.TestCase):
+  """
+  A download whose encoded read came back empty fell back to the plain read, which announced the
+  same file a second time.
+  """
+  def setUp(self):
+    self._state = (settings.TARGET_OS, settings.TIME_RELATED_ATTACK, settings.print_data_to_stdout, menu.options.file_read)
+    settings.TARGET_OS, settings.TIME_RELATED_ATTACK = settings.OS.UNIX, False
+    self.said = []
+    settings.print_data_to_stdout = self.said.append
+
+  def tearDown(self):
+    settings.TARGET_OS, settings.TIME_RELATED_ATTACK, settings.print_data_to_stdout, menu.options.file_read = self._state
+
+  def test_the_fetch_is_said_once(self):
+    directory = tempfile.mkdtemp()
+    try:
+      checks.shell_download(lambda cmd: "", "download /tmp/empty.txt " + os.path.join(directory, "empty.txt"), "")
+    finally:
+      shutil.rmtree(directory, ignore_errors=True)
+    self.assertEqual(1, len([_ for _ in self.said if "Fetching the contents of the file '/tmp/empty.txt'" in str(_)]))
+    self.assertTrue([_ for _ in self.said if "Retrieved no content" in str(_)])
+

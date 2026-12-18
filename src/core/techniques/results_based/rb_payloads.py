@@ -128,6 +128,25 @@ def single_line_output(cmd):
           settings.CMD_SUB_SUFFIX)
 
 """
+Turn pathname expansion off ahead of the plain reading, in the shell that prints it, joined on the
+characters the separator already carries. After '&' the two run as one job; after '||' a negated
+'set' hands on to the print; after a pipe the print is moved out of the pipeline, whose last command
+a shell may run in a subshell of its own. With no separator there is no family to join it with.
+"""
+def noglob(separator):
+  if not settings.RESULTS_BASED_NOGLOB:
+    return ""
+  if separator in (";", "\n", "\r\n"):
+    return "set -f" + separator
+  if separator in ("&", "&&"):
+    return "set -f&&"
+  if separator == "||":
+    return "! set -f||"
+  if separator == "|":
+    return "[ ]||! set -f||"
+  return ""
+
+"""
 Execute shell commands on vulnerable host.
 """
 def cmd_execution(separator, TAG, cmd):
@@ -179,7 +198,7 @@ def cmd_execution(separator, TAG, cmd):
                 )
     else:
       # Printed through the one command checks.print_words() names, and the markers through the same.
-      payload = (separator +
+      payload = (separator + noglob(separator) +
                 checks.print_words(TAG +
                 settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX  +
                 settings.CMD_SUB_PREFIX + cmd + settings.CMD_SUB_SUFFIX +

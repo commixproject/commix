@@ -1,4 +1,5 @@
 ## Version 4.2 (TBA)
+* Fixed: `--time-sec` handling and added automatic target skipping after 15 consecutive unanswered requests.
 * Revised: Tamper script `printf2echo.py` now switches every payload, both detection and exploitation, from `printf` to `echo`, for a target that refuses `printf` by name.
 * Fixed: Command output carrying a backslash (e.g. "C:\temp\new") or starting with "-n", which came back altered because payloads printed it with "echo".
 * Added: New tamper script `phpregreplace.py`, carrying a payload through the replacement string of a PHP sink evaluated by `preg_replace()`'s "e" modifier.

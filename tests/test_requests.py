@@ -25,6 +25,7 @@ except ImportError:
 
 from src.utils import settings
 from src.core.requests import requests, headers
+from src.utils import common
 from src.core.parse import cmdline as menu
 from src.thirdparty.six.moves import urllib as _urllib
 
@@ -609,7 +610,7 @@ class AGivenUpTimeoutIsNotReadAsADelay(unittest.TestCase):
     from src.core.requests import stability
     self._everything = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
                             if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, tuple)))
-    self._saved = (headers.do_check, requests.get_request_response, requests.second_order_response)
+    self._saved = (headers.do_check, requests.get_request_response, requests.second_order_response, headers.send_request)
     self._ignore_timeouts = menu.options.ignore_timeouts
     headers.do_check = lambda request: None
     requests.second_order_response = lambda payload: None
@@ -620,7 +621,7 @@ class AGivenUpTimeoutIsNotReadAsADelay(unittest.TestCase):
 
   def tearDown(self):
     from src.core.requests import stability
-    headers.do_check, requests.get_request_response, requests.second_order_response = self._saved
+    headers.do_check, requests.get_request_response, requests.second_order_response, headers.send_request = self._saved
     menu.options.ignore_timeouts = self._ignore_timeouts
     stability.clear_gave_up_on_timeout()
     for name, value in self._everything.items():
@@ -635,20 +636,43 @@ class AGivenUpTimeoutIsNotReadAsADelay(unittest.TestCase):
     elapsed, _ = requests.init_injection("1", "GET", "http://t/x.php?a=1" + settings.INJECT_TAG)
     self.assertIsNone(elapsed)
 
-  def test_a_real_answer_after_a_timeout_is_still_timed(self):
-    from src.core.requests import stability
+  def test_a_real_answer_after_a_failed_attempt_is_still_timed(self):
     calls = []
+    # Failed without being given up on for lateness, which is what the time-related resend is for.
     def answers_on_second_try(request):
       calls.append(request)
       if len(calls) == 1:
-        stability.note_gave_up_on_timeout()
         return False
-      stability.clear_gave_up_on_timeout()
       return ""
     requests.get_request_response = answers_on_second_try
     elapsed, _ = requests.init_injection("1", "GET", "http://t/x.php?a=1" + settings.INJECT_TAG)
+    self.assertEqual(2, len(calls))
     self.assertIsNotNone(elapsed)
     self.assertGreaterEqual(elapsed, 0.0)
+
+  def test_a_request_given_up_on_for_lateness_is_sent_once(self):
+    from src.core.requests import stability
+    calls = []
+    def never_answers(request):
+      calls.append(request)
+      stability.note_gave_up_on_timeout()
+      return False
+    requests.get_request_response = never_answers
+    elapsed, _ = requests.init_injection("1", "GET", "http://t/x.php?a=1" + settings.INJECT_TAG)
+    self.assertEqual(1, len(calls))
+    self.assertIsNone(elapsed)
+
+  def test_a_header_given_up_on_for_lateness_is_sent_once(self):
+    from src.core.requests import stability
+    calls = []
+    def never_answers(request):
+      calls.append(request)
+      stability.note_gave_up_on_timeout()
+      return False
+    headers.send_request = never_answers
+    elapsed = requests.header_injection("http://t/x.php", "1", "GET", lambda request, payload: None)
+    self.assertEqual(1, len(calls))
+    self.assertIsNone(elapsed)
 
   def test_a_header_injection_given_up_on_is_not_read_as_a_delay(self):
     from src.core.requests import stability
@@ -677,6 +701,33 @@ class ARedirectToHttpsNamesItsOwnHost(AnHttpProxyFollowsARedirect):
   """
   def test_a_redirect_to_https_names_its_own_host_not_the_proxy(self):
     self.assertEqual("other.example", self._redirected("https://other.example/next").get_header("Host"))
+
+class APlainRequestReachesAnHttpProxyInPlainAfterTheTargetTurnedHttps(AnHttpProxyFollowsARedirect):
+  """
+  Once a redirect had taken the target to HTTPS, every plain request after it was sent to the HTTP
+  proxy over TLS - the proxy never read a request, and the run ended unable to establish SSL.
+  """
+  def setUp(self):
+    AnHttpProxyFollowsARedirect.setUp(self)
+    self._scheme = settings.SCHEME
+    settings.SCHEME = "https"
+
+  def tearDown(self):
+    settings.SCHEME = self._scheme
+    AnHttpProxyFollowsARedirect.tearDown(self)
+
+  def test_a_plain_request_goes_to_the_proxy_in_plain(self):
+    from src.core.requests import proxy
+    request = _urllib.request.Request("http://first.example/a")
+    proxy.apply_to_request(request)
+    self.assertEqual(("http", "127.0.0.1:18093", None), (request.type, request.host, request._tunnel_host))
+
+  def test_an_https_request_is_still_tunnelled_whatever_the_target_s_scheme(self):
+    from src.core.requests import proxy
+    settings.SCHEME = "http"
+    request = _urllib.request.Request("https://other.example/next")
+    proxy.apply_to_request(request)
+    self.assertEqual(("https", "127.0.0.1:18093", "other.example"), (request.type, request.host, request._tunnel_host))
 
 if __name__ == "__main__":
   unittest.main()
@@ -839,6 +890,17 @@ class AnOperatingSystemIsNamedOnce(unittest.TestCase):
     requests.check_os("PHP/8.3.6-1ubuntu1")
     requests.check_os("Apache/2.4.58 (Debian)")
     self.assertEqual(2, len(self._named()))
+
+  def test_a_system_named_with_os_does_not_relabel_the_banner(self):
+    menu.options.os = "Windows"
+    requests.check_os("nginx/1.24.0 (Ubuntu)")
+    self.assertEqual(settings.OS.WINDOWS, settings.TARGET_OS)
+    self.assertIn("'Ubuntu' (Unix-like)", self._named()[0])
+
+  def test_a_windows_banner_is_labelled_windows_whatever_os_names(self):
+    menu.options.os = "Unix"
+    requests.check_os("Microsoft-IIS/10.0")
+    self.assertIn("(Windows)", self._named()[0])
 
 class ABodyIsUrlEncodedOnlyWhereItGoesOutAsAForm(unittest.TestCase):
   """
@@ -1078,6 +1140,117 @@ class AProxyOfTheListIsGivenOnlyItsOwnCredentials(unittest.TestCase):
     request = _urllib.request.Request("http://target.invalid/a.php?x=1", headers={"Proxy-Authorization": "Basic Z2l2ZW4="})
     self.proxy.apply_to_request(request, request.type)
     self.assertEqual("Basic Z2l2ZW4=", request.headers.get("Proxy-authorization"))
+
+class AnHttpsProxyIsSaidToBeReachedInPlain(unittest.TestCase):
+  """
+  Named 'https://', a proxy is still spoken to over plain HTTP - and what it is sent, credentials
+  included, crosses unencrypted, which is said once rather than left to be assumed otherwise.
+  """
+  def setUp(self):
+    from src.core.requests import proxy
+    self.proxy = proxy
+    self._state = (menu.options.proxy, settings.PROXY_SCHEME, settings.HTTPS_PROXY_WARNING, settings.print_data_to_stdout)
+    self.said = []
+    settings.print_data_to_stdout = lambda text: self.said.append(str(text))
+    settings.HTTPS_PROXY_WARNING = False
+    menu.options.proxy = "127.0.0.1:18401"
+
+  def tearDown(self):
+    menu.options.proxy, settings.PROXY_SCHEME, settings.HTTPS_PROXY_WARNING, settings.print_data_to_stdout = self._state
+    self.proxy.configure()
+
+  def _warnings(self, scheme):
+    settings.PROXY_SCHEME = scheme
+    for _ in range(2):
+      self.proxy.configure()
+    return sum("plain HTTP" in _ for _ in self.said)
+
+  def test_an_https_proxy_is_said_once(self):
+    self.assertEqual(1, self._warnings("https"))
+
+  def test_an_http_proxy_is_not(self):
+    self.assertEqual(0, self._warnings("http"))
+
+
+class AFailoverToASocksProxyTakesTheHttpProxyOffTheRequest(unittest.TestCase):
+  """
+  A request moved from an HTTP proxy to a SOCKS one kept the address of the HTTP proxy (and, for an
+  HTTPS target, the tunnel to it), so the SOCKS proxy was asked to connect to the one that had just
+  failed - or to itself.
+  """
+  def setUp(self):
+    from src.core.requests import proxy
+    self.proxy = proxy
+    self._state = (menu.options.proxy, menu.options.proxy_cred, menu.options.retries, settings.PROXY_SCHEME,
+                   list(settings.PROXY_LIST), settings.PROXY_LIST_INDEX, settings.PROXY_LIST_CRED, settings.MULTI_TARGETS,
+                   settings.print_data_to_stdout)
+    settings.print_data_to_stdout = lambda text: None
+    menu.options.retries, settings.MULTI_TARGETS = 5, False
+    settings.PROXY_LIST[:] = [("http", "alice:a1", "127.0.0.1", "18401"), ("socks5", None, "127.0.0.1", "18402")]
+    settings.PROXY_LIST_INDEX, settings.PROXY_LIST_CRED = 0, None
+    proxy.apply_proxy_from_list()
+
+  def tearDown(self):
+    (menu.options.proxy, menu.options.proxy_cred, menu.options.retries, settings.PROXY_SCHEME, proxy_list,
+     settings.PROXY_LIST_INDEX, settings.PROXY_LIST_CRED, settings.MULTI_TARGETS, settings.print_data_to_stdout) = self._state
+    settings.PROXY_LIST[:] = proxy_list
+    self.proxy.configure()
+
+  def test_the_request_names_the_target_and_no_proxy_after_the_move(self):
+    for target in ("http://target.invalid/a.php?x=1", "https://target.invalid/a.php?x=1"):
+      with self.subTest(target=target):
+        settings.PROXY_LIST_INDEX = 0
+        self.proxy.apply_proxy_from_list()
+        request = _urllib.request.Request(target)
+        self.proxy.apply_to_request(request, request.type)
+        self.assertEqual("127.0.0.1:18401", request.host)
+        self.assertTrue(self.proxy.failover(request, "Connection refused"))
+        self.assertEqual("target.invalid", request.host)
+        self.assertIsNone(getattr(request, "_tunnel_host", None))
+        self.assertEqual([], [name for name, value in request.header_items() if name.lower() == "proxy-authorization"])
+
+class TheDictionaryAttackMovesOnFromADeadProxyOfTheList(unittest.TestCase):
+  """
+  A pair that could not be tried because the proxy in use was down was asked three times through the
+  same proxy and then called wrong, so a valid pair was reported as not found with a live proxy beside it.
+  """
+  def setUp(self):
+    from src.core.requests import authentication, proxy
+    self.authentication, self.proxy = authentication, proxy
+    self._state = (menu.options.proxy, menu.options.proxy_cred, settings.PROXY_SCHEME, list(settings.PROXY_LIST),
+                   settings.PROXY_LIST_INDEX, settings.PROXY_LIST_CRED, settings.print_data_to_stdout,
+                   authentication._try_credentials_once)
+    settings.print_data_to_stdout = lambda text: None
+    settings.PROXY_LIST[:] = [("http", None, "127.0.0.1", "18401"), ("http", None, "127.0.0.1", "18402")]
+    settings.PROXY_LIST_INDEX, settings.PROXY_LIST_CRED = 0, None
+    proxy.apply_proxy_from_list()
+    self.used = []
+
+  def tearDown(self):
+    (menu.options.proxy, menu.options.proxy_cred, settings.PROXY_SCHEME, proxy_list, settings.PROXY_LIST_INDEX,
+     settings.PROXY_LIST_CRED, settings.print_data_to_stdout, self.authentication._try_credentials_once) = self._state
+    settings.PROXY_LIST[:] = proxy_list
+    self.proxy.configure()
+
+  def _once(self, *args):
+    self.used.append(menu.options.proxy)
+    if menu.options.proxy == "127.0.0.1:18401":
+      self.authentication._unreached.reason = "Tunnel connection failed: 503 Service Unavailable"
+      return None
+    return True
+
+  def test_the_pair_is_asked_again_through_the_next_proxy(self):
+    self.authentication._try_credentials_once = self._once
+    self.assertTrue(self.authentication._try_credentials("http://target.invalid/", "x", "GET", "basic", "admin", "admin"))
+    self.assertEqual("127.0.0.1:18402", menu.options.proxy)
+    self.assertIn("127.0.0.1:18402", self.used)
+
+  def test_a_single_proxy_is_asked_three_times_and_the_pair_is_called_wrong(self):
+    settings.PROXY_LIST[:] = []
+    menu.options.proxy = "127.0.0.1:18401"
+    self.authentication._try_credentials_once = self._once
+    self.assertFalse(self.authentication._try_credentials("http://target.invalid/", "x", "GET", "basic", "admin", "admin"))
+    self.assertEqual(3, len(self.used))
 
 class MiningAPostedTargetSendsItsBody(unittest.TestCase):
   """
@@ -1621,12 +1794,25 @@ class A401TheCredentialsStepSettlesIsNotReportedAsAnError(unittest.TestCase):
     self.assertEqual([], self._critical())
 
   def test_a_challenge_the_credentials_step_has_no_attack_for_is_still_an_error(self):
-    requests.request_failed(self._challenge("Bearer"))
+    with self.assertRaises(SystemExit):
+      requests.request_failed(self._challenge("Bearer"))
     self.assertEqual(1, len(self._critical()))
+
+  def test_a_challenge_with_no_scheme_named_ends_the_run_as_well(self):
+    from email.message import Message
+    with self.assertRaises(SystemExit):
+      requests.request_failed(_urllib.error.HTTPError("http://target/x", 401, "Unauthorized", Message(), None))
+    self.assertEqual(1, len(self._critical()))
+
+  def test_a_challenge_that_was_asked_to_be_ignored_goes_on(self):
+    settings.IGNORE_CODE = [401]
+    self.assertFalse(requests.request_failed(self._challenge("Bearer")))
+    self.assertEqual([], self._critical())
 
   def test_a_401_after_the_first_connection_is_still_an_error(self):
     settings.INIT_TEST = False
-    requests.request_failed(self._challenge("Basic"))
+    with self.assertRaises(SystemExit):
+      requests.request_failed(self._challenge("Basic"))
     self.assertEqual(1, len(self._critical()))
 
   def test_credentials_that_were_given_and_refused_still_end_the_run(self):
@@ -1639,3 +1825,298 @@ class A401TheCredentialsStepSettlesIsNotReportedAsAnError(unittest.TestCase):
     settings.CRAWLING = True
     requests.request_failed(self._challenge("Basic"))
     self.assertIn("Skipping to the next target", " ".join(self._critical()))
+
+class AnErrorOpeningTheRequestIsNotBlamedOnAGoodUrl(unittest.TestCase):
+  """
+  Opening a request can raise a ValueError for reasons the address given has nothing to do with: a
+  redirect to an address that does not parse, or a challenge the authentication handler cannot answer.
+  """
+  def setUp(self):
+    self._saved = (_urllib.request.build_opener, settings.print_data_to_stdout, settings.VERBOSITY_LEVEL)
+    self.said = []
+    settings.print_data_to_stdout = lambda text: self.said.append(settings.strip_ansi_codes(str(text)))
+    settings.VERBOSITY_LEVEL = 2
+
+  def tearDown(self):
+    _urllib.request.build_opener, settings.print_data_to_stdout, settings.VERBOSITY_LEVEL = self._saved
+
+  def _opened(self, url, error):
+    class Opener(object):
+      def open(self, request, timeout=None):
+        raise ValueError(error)
+    _urllib.request.build_opener = lambda *handlers: Opener()
+    with self.assertRaises(SystemExit) as ended:
+      headers.check_http_traffic(_urllib.request.Request(url))
+    self.assertEqual(settings.EXIT_FAILURE, ended.exception.code)
+    return " ".join(self.said)
+
+  def test_a_redirect_to_an_address_that_does_not_parse_names_the_error(self):
+    said = self._opened("http://127.0.0.1:9/x.php?a=1", "Invalid IPv6 URL")
+    self.assertIn("'Invalid IPv6 URL'", said)
+    self.assertIn("'http://127.0.0.1:9/x.php?a=1'", said)
+    self.assertNotIn("invalid target URL", said)
+
+  def test_a_challenge_the_handler_cannot_answer_names_the_error(self):
+    said = self._opened("http://127.0.0.1:9/x.php?a=1", "AbstractDigestAuthHandler does not support the following scheme: 'Bearer'")
+    self.assertIn("'Bearer'", said)
+    self.assertNotIn("invalid target URL", said)
+
+  def test_an_address_without_a_host_is_still_the_url(self):
+    request = _urllib.request.Request("http://127.0.0.1:9/")
+    request.full_url = "http:///x.php"
+    class Opener(object):
+      def open(self, request, timeout=None):
+        raise ValueError("no host given")
+    _urllib.request.build_opener = lambda *handlers: Opener()
+    with self.assertRaises(SystemExit):
+      headers.check_http_traffic(request)
+    self.assertIn("You provided an invalid target URL.", " ".join(self.said))
+
+
+class AConsecutiveTimeoutsStopTheTargetOnlyWhenTheyPileUp(unittest.TestCase):
+  """
+  A target that has not answered in time for fifteen requests in a row is asked whether to go on,
+  as the reference asks after its fifteen connection errors, with 'N' as the answer in a batch run.
+  Any answer from the target starts the count again; a time-related technique's own lateness is
+  its measurement, and is not counted.
+  """
+  NAMES = ("CONSECUTIVE_TIMEOUTS", "CONTINUE_AFTER_TIMEOUTS", "TIME_RELATED_ATTACK", "INIT_TEST",
+           "MULTI_TARGETS", "CRAWLING", "CRAWLING_PHASE", "IGNORED_TIMEOUTS", "VALID_URL",
+           "BIND_TCP", "REVERSE_TCP", "OOB_IGNORE_TIMEOUT", "UNRESPONSIVE_TARGET_SAID")
+
+  def setUp(self):
+    from src.core.requests import stability
+    from src.core.parse import cmdline as menu
+    self._settings = dict((_, getattr(settings, _)) for _ in self.NAMES)
+    self._ignore = menu.options.ignore_timeouts
+    self._printed = []
+    self._print = settings.print_data_to_stdout
+    self._retries_left = stability.retries_left
+    settings.print_data_to_stdout = lambda text: self._printed.append(str(text))
+    settings.CONSECUTIVE_TIMEOUTS, settings.CONTINUE_AFTER_TIMEOUTS = 0, None
+    settings.TIME_RELATED_ATTACK, settings.INIT_TEST = False, False
+    settings.MULTI_TARGETS = settings.CRAWLING = settings.CRAWLING_PHASE = False
+    settings.BIND_TCP = settings.REVERSE_TCP = settings.OOB_IGNORE_TIMEOUT = False
+    settings.UNRESPONSIVE_TARGET_SAID = False
+    menu.options.ignore_timeouts = False
+    stability.retries_left = lambda: False
+    self.asked = []
+    self.answer = "N"
+    self._read_input = common.read_input
+    def read_input(message, default=None, check_batch=False):
+      self.asked.append(message)
+      return self.answer
+    common.read_input = read_input
+
+  def tearDown(self):
+    from src.core.requests import stability
+    from src.core.parse import cmdline as menu
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+    menu.options.ignore_timeouts = self._ignore
+    stability.retries_left = self._retries_left
+    stability.note_answer_not_needed(False)
+    settings.print_data_to_stdout = self._print
+    common.read_input = self._read_input
+
+  def _late(self, times):
+    for _ in range(times):
+      requests.request_failed(Exception("timed out"))
+
+  def test_fourteen_in_a_row_are_not_yet_a_reason_to_ask(self):
+    self._late(14)
+    self.assertEqual([], self.asked)
+
+  def test_the_fifteenth_is_asked_and_a_batch_run_answers_no_and_ends(self):
+    with self.assertRaises(SystemExit) as stop:
+      self._late(15)
+    self.assertEqual(settings.EXIT_FAILURE, stop.exception.code)
+    self.assertEqual(1, len(self.asked))
+    self.assertTrue(any("15 requests in a row" in _ for _ in self._printed))
+
+  def test_an_answer_from_the_target_starts_the_count_again(self):
+    from src.core.requests import stability
+    self._late(14)
+    stability.note_answered()
+    self._late(14)
+    self.assertEqual([], self.asked)
+
+  def test_a_yes_goes_on_and_is_not_asked_again(self):
+    self.answer = "y"
+    self._late(40)
+    self.assertEqual(1, len(self.asked))
+    self.assertTrue(settings.CONTINUE_AFTER_TIMEOUTS)
+
+  def test_a_time_related_techniques_lateness_is_its_measurement_not_counted(self):
+    settings.TIME_RELATED_ATTACK = True
+    self._late(30)
+    self.assertEqual([], self.asked)
+    self.assertEqual(0, settings.CONSECUTIVE_TIMEOUTS)
+
+  # Ended, not carried on: each crawled target is tested inside a guard that takes this as its end and goes on with the next.
+  def test_a_crawled_target_ends_as_one_of_many_does(self):
+    settings.CRAWLING = True
+    with self.assertRaises(SystemExit):
+      self._late(15)
+    self.assertEqual(1, len(self.asked))
+    self.assertTrue(any("Skipping to the next target" in _ for _ in self._printed))
+
+  def test_a_link_the_crawl_could_not_fetch_is_not_counted(self):
+    settings.CRAWLING = settings.CRAWLING_PHASE = True
+    menu.options.ignore_timeouts = True
+    self._late(30)
+    self.assertEqual([], self.asked)
+    self.assertEqual(0, settings.CONSECUTIVE_TIMEOUTS)
+
+  # '--ignore-timeouts' gives up on these as on any other request; their lateness is what was expected of them.
+  def test_a_request_expected_to_be_left_unanswered_is_not_counted(self):
+    from src.core.requests import stability
+    menu.options.ignore_timeouts = True
+    for name in ("an out-of-band payload", "BIND_TCP", "REVERSE_TCP"):
+      with self.subTest(name=name):
+        if name.startswith("an "):
+          stability.note_answer_not_needed(True)
+        else:
+          setattr(settings, name, True)
+        try:
+          self._late(30)
+        finally:
+          stability.note_answer_not_needed(False)
+          if not name.startswith("an "):
+            setattr(settings, name, False)
+        self.assertEqual([], self.asked)
+        self.assertEqual(0, settings.CONSECUTIVE_TIMEOUTS)
+
+  def test_under_ignore_timeouts_the_fifteenth_is_asked_too(self):
+    menu.options.ignore_timeouts = True
+    with self.assertRaises(SystemExit):
+      self._late(15)
+    self.assertEqual(1, len(self.asked))
+
+  # The channel stays open for the rest of the run once out-of-band testing starts; only the payloads sent through it are expected to go unanswered.
+  def test_with_the_out_of_band_channel_open_the_other_requests_are_counted(self):
+    from src.core.requests import stability
+    settings.OOB_IGNORE_TIMEOUT = True
+    for ignore in (False, True):
+      with self.subTest(ignore_timeouts=ignore):
+        menu.options.ignore_timeouts = ignore
+        settings.CONSECUTIVE_TIMEOUTS, settings.CONTINUE_AFTER_TIMEOUTS, settings.UNRESPONSIVE_TARGET_SAID = 0, None, False
+        self.asked = []
+        stability.note_answer_not_needed(True)
+        try:
+          self._late(30)
+        finally:
+          stability.note_answer_not_needed(False)
+        self.assertEqual([], self.asked)
+        with self.assertRaises(SystemExit):
+          self._late(15)
+        self.assertEqual(1, len(self.asked))
+
+  def test_an_out_of_band_payload_is_marked_only_while_it_is_sent(self):
+    from src.core.requests import stability
+    from src.core.controller import handler
+    seen = []
+    perform = requests.perform_injection
+    requests.perform_injection = lambda *args: seen.append(stability.answer_not_needed()) or (None, None, None, None, None)
+    try:
+      handler.oob_inject("", "", " ", "payload", "addr", "GET", "http://127.0.0.1/")
+    finally:
+      requests.perform_injection = perform
+    self.assertEqual([True], seen)
+    self.assertFalse(stability.answer_not_needed())
+
+  # Counted up to the limit, then an answer on another thread before the question: the count it rests on is gone.
+  def test_no_question_on_a_count_another_answer_started_again(self):
+    real = settings.REQUESTS_LOCK
+    class Lock(object):
+      entered = 0
+      def __enter__(self):
+        Lock.entered += 1
+        real.acquire()
+        if Lock.entered == 2:
+          settings.CONSECUTIVE_TIMEOUTS = 0
+      def __exit__(self, *exc):
+        real.release()
+    settings.CONSECUTIVE_TIMEOUTS = 14
+    settings.REQUESTS_LOCK = Lock()
+    try:
+      self.assertFalse(requests._too_many_timeouts_in_a_row())
+    finally:
+      settings.REQUESTS_LOCK = real
+    self.assertEqual([], self.asked)
+
+  # Threads still waiting on the target when it is given up on end the same way, and say nothing more.
+  def test_a_target_given_up_on_is_said_to_be_so_once(self):
+    with self.assertRaises(SystemExit):
+      self._late(15)
+    with self.assertRaises(SystemExit):
+      self._late(1)
+    said = [_ for _ in self._printed if "15 requests in a row." in _]
+    self.assertEqual(1, len(said))
+    self.assertEqual(1, len(self.asked))
+
+
+class AnAnswerOnAnyRequestStartsTheTimeoutCountAgain(unittest.TestCase):
+  """
+  Any answer the target gives starts the count of requests in a row it has not answered in time
+  again, as the reference resets its count on every response: an answer to a request sent again,
+  and one to a request sent past the run's own opener, an error status included.
+  """
+  def setUp(self):
+    from src.core.requests import stability
+    self._state = (settings.CONSECUTIVE_TIMEOUTS, settings.TIMEOUT, settings.INIT_TEST,
+                   menu.options.ignore_proxy, settings.print_data_to_stdout, stability.should_keep_retrying)
+    settings.print_data_to_stdout = lambda text: None
+    menu.options.ignore_proxy = True
+    settings.TIMEOUT, settings.INIT_TEST = 5, False
+    class Handler(BaseHTTPRequestHandler):
+      def log_message(self, *args):
+        pass
+      def do_GET(self):
+        page = b"answered"
+        self.send_response(404 if "missing" in self.path else 200)
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+    self.server = HTTPServer(("127.0.0.1", 0), Handler)
+    self.url = "http://127.0.0.1:" + str(self.server.server_address[1])
+    self.thread = threading.Thread(target=self.server.serve_forever)
+    self.thread.daemon = True
+    self.thread.start()
+    settings.CONSECUTIVE_TIMEOUTS = 14
+
+  def tearDown(self):
+    from src.core.requests import stability
+    self.server.shutdown()
+    self.server.server_close()
+    (settings.CONSECUTIVE_TIMEOUTS, settings.TIMEOUT, settings.INIT_TEST,
+     menu.options.ignore_proxy, settings.print_data_to_stdout, stability.should_keep_retrying) = self._state
+
+  # Reached where the first attempts stopped without an answer while the request still has one left.
+  def test_an_answer_to_a_request_sent_again_counts(self):
+    from src.core.requests import stability
+    stability.should_keep_retrying = lambda *args: False
+    response = headers.check_http_traffic(_urllib.request.Request(self.url + "/?a=1"))
+    self.assertNotIn(response, (None, False))
+    self.assertEqual(0, settings.CONSECUTIVE_TIMEOUTS)
+
+  def test_an_answer_at_the_first_attempt_counts(self):
+    response = headers.check_http_traffic(_urllib.request.Request(self.url + "/?a=1"))
+    self.assertNotIn(response, (None, False))
+    self.assertEqual(0, settings.CONSECUTIVE_TIMEOUTS)
+
+  def test_an_error_status_on_the_runs_opener_is_an_answer_too(self):
+    try:
+      headers.check_http_traffic(_urllib.request.Request(self.url + "/missing"))
+    except (_urllib.error.HTTPError, SystemExit):
+      pass
+    self.assertEqual(0, settings.CONSECUTIVE_TIMEOUTS)
+
+  def test_an_answer_to_a_request_sent_past_the_runs_opener_counts(self):
+    headers.send_raw(self.url + "/?a=1", policy=False).read()
+    self.assertEqual(0, settings.CONSECUTIVE_TIMEOUTS)
+
+  def test_an_error_status_sent_past_the_runs_opener_is_an_answer_too(self):
+    with self.assertRaises(_urllib.error.HTTPError):
+      headers.send_raw(self.url + "/missing", policy=False)
+    self.assertEqual(0, settings.CONSECUTIVE_TIMEOUTS)

@@ -244,6 +244,18 @@ def retries_left():
 def give_up_request():
   _thread_state.given_up = True
 
+# Set while a payload that needs no answer (an out-of-band one) is sent: its lateness is expected, not a target gone quiet.
+def note_answer_not_needed(state):
+  _thread_state.answer_not_needed = state
+
+def answer_not_needed():
+  return getattr(_thread_state, "answer_not_needed", False)
+
+# The target answered (a response, or an error status it sent back): the run of lateness starts again.
+def note_answered():
+  with settings.REQUESTS_LOCK:
+    settings.CONSECUTIVE_TIMEOUTS = 0
+
 def request_given_up():
   return getattr(_thread_state, "given_up", False)
 

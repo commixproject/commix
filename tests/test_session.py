@@ -235,6 +235,34 @@ class AReplayUsesWhatTheFindingWasMadeWith(SessionFixture):
     self.assertEqual(self.tagged("127.0.0.1"), url)
     self.assertEqual("ZZZ", prefix)
 
+class AReplayedBodyKeepsItsOwnStructure(SessionFixture):
+  """
+  A JSON or XML body has no form delimiter in front of the value, so the stand-in took the place of
+  everything up to the body's first character and a resumed finding sent a body that was no longer one.
+  """
+  def setUp(self):
+    SessionFixture.setUp(self)
+    self._kinds = (settings.IS_JSON, settings.IS_XML, settings.TESTABLE_VALUE_STOOD_IN_FOR)
+
+  def tearDown(self):
+    settings.IS_JSON, settings.IS_XML, settings.TESTABLE_VALUE_STOOD_IN_FOR = self._kinds
+    SessionFixture.tearDown(self)
+
+  def test_a_json_body_keeps_what_comes_before_the_value(self):
+    settings.IS_JSON = True
+    session_handler.import_testable_value_status(self.URL, "addr", "POST", "ABC")
+    menu.options.data = '{"addr":"127.0.0.1' + settings.INJECT_TAG + '","name":"x"}'
+    session_handler.reapply_testable_value(self.URL, "addr", "POST")
+    self.assertEqual('{"addr":"ABC' + settings.INJECT_TAG + '","name":"x"}', menu.options.data)
+    self.assertEqual("127.0.0.1", settings.TESTABLE_VALUE_STOOD_IN_FOR)
+
+  def test_an_xml_body_keeps_what_comes_before_the_value(self):
+    settings.IS_XML = True
+    session_handler.import_testable_value_status(self.URL, "addr", "POST", "ABC")
+    menu.options.data = "<a><addr>127.0.0.1" + settings.INJECT_TAG + "</addr></a>"
+    session_handler.reapply_testable_value(self.URL, "addr", "POST")
+    self.assertEqual("<a><addr>ABC" + settings.INJECT_TAG + "</addr></a>", menu.options.data)
+
 class AReplayedFindingIsWrittenOutWithTheValueTheRunWasGiven(SessionFixture):
   """
   The address a replay carries is the stored finding's own, holding the stand-in rather than the
@@ -750,6 +778,78 @@ class AFindingIsReplayedWithTheTamperStateItWasMadeWith(SessionFixture):
     self.assertFalse([_ for _ in self.said if "POST data" in str(_)])
     self.assertIn(menu.options.data, (None, False))
 
+
+class ASessionSetAsideGivesNoLevelEither(SessionFixture):
+  """
+  A cookie finding raises the level a later run on the same target starts at; a run told to set
+  the session aside starts at the default, as it does for the target's system.
+  """
+  def setUp(self):
+    SessionFixture.setUp(self)
+    self._place = (settings.HTTP_HEADER, settings.INJECTION_PLACE, settings.IS_JSON, settings.IS_XML)
+    settings.HTTP_HEADER, settings.INJECTION_PLACE = settings.COOKIE.lower(), settings.COOKIE
+    settings.IS_JSON = settings.IS_XML = False
+    session_handler.import_injection_points(self.URL, settings.INJECTION_TECHNIQUE.RESULTS_BASED, settings.INJECTION_TYPE.RESULTS_BASED_CI, "", ";", True, "k",
+                                            "", "", "TAGXYZ", False, "payload", "GET", 0, 0, 0, 0, "1")
+
+  def tearDown(self):
+    settings.HTTP_HEADER, settings.INJECTION_PLACE, settings.IS_JSON, settings.IS_XML = self._place
+    SessionFixture.tearDown(self)
+
+  def test_the_stored_level_is_read_back(self):
+    self.assertEqual(settings.COOKIE_INJECTION_LEVEL, session_handler.applied_levels(self.URL, "GET"))
+
+  def test_ignore_session_starts_at_the_default(self):
+    menu.options.ignore_session = True
+    self.assertEqual(settings.DEFAULT_INJECTION_LEVEL, session_handler.applied_levels(self.URL, "GET"))
+
+  def test_flush_session_starts_at_the_default(self):
+    menu.options.flush_session = True
+    self.assertEqual(settings.DEFAULT_INJECTION_LEVEL, session_handler.applied_levels(self.URL, "GET"))
+
+
+class AResumedTempfileFindingWritesWhereItWasFound(unittest.TestCase):
+  """
+  A tempfile-based finding made with '--tmp-path' is resumed in that directory: the stored one is
+  put back while the finding is applied, so the output file is named after that, not before it.
+  """
+  class Stop(Exception):
+    pass
+
+  def setUp(self):
+    from src.core.controller import handler
+    from src.core.controller import injector
+    self.handler, self.injector = handler, injector
+    self._state = (settings.LOAD_SESSION, settings.STORED_TECHNIQUES, settings.TARGET_OS, menu.options.tmp_path,
+                   session_handler.apply_stored_technique, session_handler.reapply_testable_value, injector.select_output_filename,
+                   settings.TEMPFILE_BASED_STATE, handler._boundary_combinations)
+    # One boundary, the one the finding was stored on.
+    handler._boundary_combinations = lambda *args, **kwargs: iter([(" ", "", "", ";")])
+    technique = settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED
+    settings.LOAD_SESSION, settings.STORED_TECHNIQUES, settings.TARGET_OS = True, {technique: ("row",)}, settings.OS.UNIX
+    menu.options.tmp_path = None
+    self.named = []
+    def applied(row, url):
+      menu.options.tmp_path = "/var/stored/"
+      return (url, technique, settings.INJECTION_TYPE.BLIND, ";", "", "a", "", "", "TAGXYZ", "", "", "GET", 0, 1, 0, 0, "1")
+    session_handler.apply_stored_technique = applied
+    session_handler.reapply_testable_value = lambda url, vuln_parameter, method, prefix: (url, prefix)
+    def named(technique, tmp_path, TAG, prompt=True):
+      self.named.append(tmp_path)
+      raise self.Stop()
+    injector.select_output_filename = named
+
+  def tearDown(self):
+    (settings.LOAD_SESSION, settings.STORED_TECHNIQUES, settings.TARGET_OS, menu.options.tmp_path,
+     session_handler.apply_stored_technique, session_handler.reapply_testable_value, self.injector.select_output_filename,
+     settings.TEMPFILE_BASED_STATE, self.handler._boundary_combinations) = self._state
+
+  def test_the_stored_directory_names_the_file(self):
+    with self.assertRaises(self.Stop):
+      self.handler.do_time_related_process("http://t/a.php?a=1", 1, "", "GET", 0, settings.INJECTION_TYPE.BLIND,
+                                           settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED, "/tmp/")
+    self.assertEqual(["/var/stored/"], self.named)
+
 if __name__ == "__main__":
   unittest.main()
 
@@ -971,13 +1071,59 @@ class ACodeSinkIsResumedInTheLanguageItWasFoundIn(SessionFixture):
     self.controller.reset_parameter_state()
     self.assertEqual("python", menu.options.eval_sink)
 
-  def test_an_eval_given_now_is_not_replaced(self):
+  def likely_resume(self):
+    saved, menu.options.session_file = menu.options.session_file, settings.SESSION_FILE
+    try:
+      return session_handler.has_any_stored_technique(self.URL + settings.INJECT_TAG, "GET")
+    finally:
+      menu.options.session_file = saved
+
+  def test_a_stored_code_sink_makes_a_run_without_eval_a_likely_resume(self):
+    # Said before any parameter is looked at, so the page-stability sample a resume does not need is not taken.
     self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
-    menu.options.eval_sink = "ruby"
-    self.controller.check_for_stored_sessions(self.URL + settings.INJECT_TAG, "addr", "GET", settings.HTTPMETHOD.GET)
+    self.assertTrue(self.likely_resume())
+
+  def test_a_stored_code_sink_is_no_likely_resume_for_a_technique_this_run_skips(self):
+    self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
+    menu.options.tech = "t"
+    self.assertFalse(self.likely_resume())
+
+  def test_a_stored_command_finding_is_no_likely_resume_for_a_run_given_eval(self):
+    self.store(settings.INJECTION_TECHNIQUE.RESULTS_BASED, settings.INJECTION_TYPE.RESULTS_BASED_CI)
+    menu.options.eval_sink = "php"
+    self.assertFalse(self.likely_resume())
+
+  def _given(self, language, answer):
+    from unittest import mock
+    menu.options.eval_sink = language
+    with mock.patch("src.core.controller.controller.common.read_input", return_value=answer) as asked:
+      self.controller.check_for_stored_sessions(self.URL + settings.INJECT_TAG, "addr", "GET", settings.HTTPMETHOD.GET)
     self.controller.reset_parameter_state()
+    return asked
+
+  def test_an_eval_forced_over_the_stored_language_is_not_replaced(self):
+    self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
+    asked = self._given("ruby", "y")
+    self.assertEqual(1, asked.call_count)
     self.assertEqual("ruby", menu.options.eval_sink)
     self.assertIsNone(settings.EVAL_SINK_RESUMED)
+    # What was found in the other language is not resumed for it.
+    self.assertEqual({}, settings.STORED_TECHNIQUES)
+
+  def test_an_eval_not_forced_over_the_stored_language_gives_way_to_it(self):
+    self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
+    asked = self._given("ruby", "n")
+    self.assertEqual(1, asked.call_count)
+    self.assertIn("'python'", asked.call_args[0][0])
+    self.assertEqual("python", menu.options.eval_sink)
+    self.assertIn(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.STORED_TECHNIQUES)
+
+  def test_an_eval_naming_the_stored_language_or_all_asks_nothing(self):
+    self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
+    for language in ("python", settings.EVAL_ALL_LANGUAGES):
+      settings.EVAL_SINK_CAPTURED = False
+      self.assertEqual(0, self._given(language, "n").call_count)
+      self.assertEqual(language, menu.options.eval_sink)
 
   def test_the_next_parameter_is_tested_as_the_run_was_given(self):
     self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
@@ -995,3 +1141,120 @@ class ACodeSinkIsResumedInTheLanguageItWasFoundIn(SessionFixture):
     self.controller.check_for_stored_sessions(self.URL + settings.INJECT_TAG, "addr", "GET", settings.HTTPMETHOD.GET)
     self.assertFalse(settings.LOAD_SESSION)
     self.assertIsNone(menu.options.eval_sink)
+
+class AnOutputFileWrittenAgainIsDeletedAgain(SessionFixture):
+  """
+  A deletion recorded by one run was trusted by the next even after that run wrote the file again,
+  so a resumed finding, or one found again with '--ignore-session', left its output file on the
+  target and said it was already gone.
+  """
+  ADDRESS = "http://t/a.php"
+  BODIES = {"json": '{"addr":"127.0.0.1' + settings.INJECT_TAG + '","name":"x"}',
+            "xml": "<root><addr>127.0.0.1" + settings.INJECT_TAG + "</addr><count>4</count></root>"}
+
+  def setUp(self):
+    SessionFixture.setUp(self)
+    from unittest import mock
+    from src.core.requests import requests
+    self._saved = (getattr(settings, "INJECTION_PLACE", ""), settings.HTTP_HEADER, settings.IS_JSON, settings.IS_XML, settings.LEFTOVER_FILES[:])
+    self.sent = []
+    self.served = False
+    def perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http_request_method, url):
+      self.sent.append(payload)
+      return None, vuln_parameter, payload, prefix, suffix
+    for patch in (mock.patch.object(requests, "perform_injection", perform_injection),
+                  mock.patch.object(checks, "output_file_still_served", lambda: self.served)):
+      patch.start()
+      self.addCleanup(patch.stop)
+
+  def tearDown(self):
+    (settings.INJECTION_PLACE, settings.HTTP_HEADER, settings.IS_JSON, settings.IS_XML, settings.LEFTOVER_FILES[:]) = self._saved
+    SessionFixture.tearDown(self)
+
+  def _found(self, kind, tag, technique=settings.INJECTION_TECHNIQUE.FILE_BASED):
+    settings.IS_JSON, settings.IS_XML = kind == "json", kind == "xml"
+    settings.INJECTION_PLACE, settings.HTTP_HEADER = settings.HTTPMETHOD.POST, ""
+    menu.options.data = self.BODIES[kind]
+    session_handler.import_injection_points(self.ADDRESS, technique, settings.INJECTION_TYPE.BLIND, "", ";", True, "addr",
+                                            "", "", tag, False, "payload", "POST", 0, 0, 0, 0, "1")
+    return tag + ".txt"
+
+  def _command(self, name, technique=settings.INJECTION_TECHNIQUE.FILE_BASED):
+    from src.core.techniques.file_based import fb_injector
+    fb_injector.injection(";", name[:-4], "echo PAIRX", "", "", " ", "POST", self.ADDRESS, "addr", name, None, "", technique)
+
+  def _cleanup(self, name, technique=settings.INJECTION_TECHNIQUE.FILE_BASED):
+    from src.core.controller import handler
+    sent, said = len(self.sent), len(self.said)
+    handler.delete_previous_shell(";", name[:-4], "", "", " ", "POST", self.ADDRESS, "addr", name, None, "", technique)
+    deleted = [_ for _ in self.sent[sent:] if name in _]
+    already = any("already deleted" in str(_) for _ in self.said[said:])
+    return len(deleted), already
+
+  def _lifecycle(self, kind):
+    name = self._found(kind, "ABCDEF")
+    self.assertEqual((1, False), self._cleanup(name))
+    # Resumed and given a command: the file is there again, so it is deleted again, every time.
+    for _ in range(3):
+      self._command(name)
+      self.assertEqual((1, False), self._cleanup(name))
+    # Resumed without a command: nothing wrote the file, so the recorded deletion still holds.
+    self.assertEqual((0, True), self._cleanup(name))
+
+  def test_a_resumed_json_finding_deletes_the_file_it_wrote_again(self):
+    self._lifecycle("json")
+
+  def test_a_resumed_xml_finding_deletes_the_file_it_wrote_again(self):
+    self._lifecycle("xml")
+
+  def test_a_finding_made_again_over_a_deleted_one_deletes_its_own_file(self):
+    self.assertEqual((1, False), self._cleanup(self._found("json", "ABCDEF")))
+    self.assertEqual((1, False), self._cleanup(self._found("json", "GHIJKL")))
+
+  def test_a_delete_that_did_not_take_is_tried_again(self):
+    name = self._found("xml", "ABCDEF")
+    self._cleanup(name)
+    self._command(name)
+    self.served = True
+    self.assertEqual((1, False), self._cleanup(name))
+    self.served = False
+    self.assertEqual((1, False), self._cleanup(name))
+    self.assertTrue(session_handler.check_file_deleted(self.ADDRESS, settings.INJECTION_TECHNIQUE.FILE_BASED, "addr", "POST"))
+
+  def test_a_tempfile_command_counts_as_writing_its_file(self):
+    from unittest import mock
+    from src.core.controller import injector
+    technique = settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED
+    name = self._found("json", "ABCDEF", technique)
+    self.assertEqual((1, False), self._cleanup(name, technique))
+    class Sent(Exception):
+      pass
+    def sent():
+      raise Sent()
+    # Stopped where the first request would go out: the file is written from there on.
+    with mock.patch.object(checks, "time_related_attaks_msg", sent):
+      with self.assertRaises(Sent):
+        injector.time_related_injection(";", 10, "ABCDEF", "echo PAIRX", "", "", " ", 1, "POST", self.ADDRESS, "addr", name, None, "", 0, technique)
+    self.assertEqual((1, False), self._cleanup(name, technique))
+
+  def test_a_tempfile_command_read_through_the_page_counts_as_writing_its_file(self):
+    from unittest import mock
+    from src.core.techniques.tempfile_based import tfb_handler
+    technique = settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED
+    name = self._found("xml", "ABCDEF", technique)
+    self.assertEqual((1, False), self._cleanup(name, technique))
+    class Sent(Exception):
+      pass
+    def sent(*args):
+      raise Sent()
+    # Stopped where the oracle is calibrated, which writes the file before the command does.
+    with mock.patch.object(tfb_handler, "_oracle_eligible", lambda separator: True), mock.patch.object(tfb_handler, "_channel_for", sent):
+      with self.assertRaises(Sent):
+        tfb_handler.oracle_extract(";", "", "", " ", "POST", self.ADDRESS, "addr", name, "ABCDEF", "echo PAIRX")
+    self.assertEqual((1, False), self._cleanup(name, technique))
+
+  def test_a_finding_of_a_technique_without_a_file_leaves_the_record_alone(self):
+    self._found("json", "ABCDEF")
+    session_handler.mark_file_deleted(self.ADDRESS, settings.INJECTION_TECHNIQUE.FILE_BASED, "addr", "POST")
+    session_handler.mark_file_written(self.ADDRESS, settings.INJECTION_TECHNIQUE.RESULTS_BASED, "addr", "POST")
+    self.assertTrue(session_handler.check_file_deleted(self.ADDRESS, settings.INJECTION_TECHNIQUE.FILE_BASED, "addr", "POST"))

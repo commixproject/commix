@@ -197,5 +197,37 @@ class RegexResult(unittest.TestCase):
     self.assertIsNone(common.extract_regex_result(r"(?P<result>a)", ""))
     self.assertIsNone(common.extract_regex_result("", "abc"))
 
+
+class ACrashReportIsLookedUpOnlyWhenTheUserSaysSo(unittest.TestCase):
+  """
+  Looking a crash up on GitHub is a request to a third party, so it waits for a yes: '--batch'
+  takes the default, which is no, and nothing leaves the machine.
+  """
+  def setUp(self):
+    from src.core.parse import cmdline as menu
+    from src.thirdparty.six.moves import urllib as _urllib
+    self.menu, self.urllib = menu, _urllib
+    self._state = (menu.options.batch, settings.ANSWERS, _urllib.request.urlopen, settings.print_data_to_stdout, common.print_report_issue)
+    self.opened, self.printed = [], []
+    _urllib.request.urlopen = lambda *args, **kwargs: self.opened.append(args) or (_ for _ in ()).throw(IOError("not in a test"))
+    settings.print_data_to_stdout = lambda text="": self.printed.append(str(text))
+    common.print_report_issue = lambda *args, **kwargs: self.printed.append("manual")
+    settings.ANSWERS = None
+
+  def tearDown(self):
+    (self.menu.options.batch, settings.ANSWERS, self.urllib.request.urlopen, settings.print_data_to_stdout, common.print_report_issue) = self._state
+
+  def test_a_batch_run_sends_nothing(self):
+    self.menu.options.batch = True
+    common.create_github_issue("err", "Traceback\nValueError: x")
+    self.assertEqual([], self.opened)
+    self.assertIn("manual", self.printed)
+
+  def test_a_yes_given_in_advance_still_asks_github(self):
+    self.menu.options.batch = True
+    settings.ANSWERS = "GitHub issue report=Y"
+    common.create_github_issue("err", "Traceback\nValueError: x")
+    self.assertEqual(1, len(self.opened))
+
 if __name__ == "__main__":
   unittest.main()

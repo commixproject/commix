@@ -146,3 +146,34 @@ if __name__ == '__main__':
   unittest.main()
 
 # eof
+
+class ASafeVisitsAnswerIsNotTheRequestsOwn(unittest.TestCase):
+  """
+  The safe URL is visited from inside the policy of the request it is sent between, so what that
+  visit was answered with - an error status, a timeout, a redirect - is cleared before the request
+  goes out rather than read afterwards as the request's own.
+  """
+  def setUp(self):
+    from src.core.requests import headers
+    from src.core.parse import cmdline as menu
+    self.headers = headers
+    self._state = (headers.count_request, settings.DELAY, settings.ADAPTIVE_DELAY, menu.options.jitter, settings.REDIRECT_CODE)
+    settings.DELAY = settings.ADAPTIVE_DELAY = 0
+    menu.options.jitter = None
+
+  def tearDown(self):
+    from src.core.parse import cmdline as menu
+    self.headers.count_request, settings.DELAY, settings.ADAPTIVE_DELAY, menu.options.jitter, settings.REDIRECT_CODE = self._state
+    stability.set_last_http_error(None)
+    stability.clear_gave_up_on_timeout()
+
+  def test_what_the_visit_was_answered_with_is_cleared(self):
+    def safe_visit():
+      stability.set_last_http_error(Exception("HTTP Error 500"))
+      stability.note_gave_up_on_timeout()
+      settings.REDIRECT_CODE = "302"
+    self.headers.count_request = safe_visit
+    self.headers.apply_request_policy()
+    self.assertFalse(stability.answered_with_http_error())
+    self.assertFalse(stability.gave_up_on_timeout())
+    self.assertEqual("", settings.REDIRECT_CODE)

