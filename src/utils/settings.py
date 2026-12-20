@@ -524,7 +524,7 @@ STALE_SESSION_DAYS = 7
 
 # How old the session file was before this run wrote anything to it, or None where there was none.
 SESSION_FILE_AGE_DAYS = None
-STABLE_RELEASE = False
+STABLE_RELEASE = True
 VERSION = "v"
 if STABLE_RELEASE:
   VERSION = VERSION + VERSION_NUM

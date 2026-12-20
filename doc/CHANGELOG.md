@@ -1,4 +1,4 @@
-## Version 4.2 (TBA)
+## Version 4.2 (2026-12-20)
 * Fixed: `--time-sec` handling and added automatic target skipping after 15 consecutive unanswered requests.
 * Revised: Tamper script `printf2echo.py` now switches every payload, both detection and exploitation, from `printf` to `echo`, for a target that refuses `printf` by name.
 * Fixed: Command output carrying a backslash (e.g. "C:\temp\new") or starting with "-n", which came back altered because payloads printed it with "echo".
@@ -184,6 +184,8 @@
 * Added: Standardized JSON output formatting with 2-space indentation.
 * Revised: Improved JSON data handling to safely flatten/unflatten mixed nested structures.
 * Revised: Refactored GitHub issue reporting; automatic submission replaced by manual sanitized reports.
+
+_Note: For more check the [detailed changeset](https://github.com/commixproject/commix/compare/v4.1...v4.2)._
 
 ## Version 4.1 (2025-12-20)
 * Fixed: Multiple bug-fixes regarding several reported unhandled exceptions.
