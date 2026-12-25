@@ -216,6 +216,65 @@ class TestDnsOutputLoop(unittest.TestCase):
                 oob_injector._dns_output(ch, token)
         self.assertTrue(settings.INCOMPLETE_OUTPUT)
 
+    def _said(self, ch, token):
+        said = []
+        with mock.patch("time.time", side_effect=[0, 9999] + [9999] * 4):
+            with mock.patch("time.sleep"):
+                with mock.patch.object(settings, "print_data_to_stdout", side_effect=said.append):
+                    result = oob_injector._dns_output(ch, token)
+        return result, "".join(said)
+
+    def test_a_missing_middle_piece_is_said(self):
+        token = "ggg"
+        hexed = _hex("0123456789")
+        ch = MockChannel()
+        ch.add(token, index=1, total=3, hex_data=hexed[:6])
+        ch.add(token, index=3, total=3, hex_data=hexed[14:])
+        result, said = self._said(ch, token)
+        self.assertTrue(settings.INCOMPLETE_OUTPUT)
+        self.assertEqual("012" + "789", result)
+        self.assertIn("the piece '2' of '3' did not arrive", said)
+
+    def test_a_missing_last_piece_is_said_where_the_total_is_known(self):
+        token = "hhh"
+        hexed = _hex("0123456789")
+        ch = MockChannel()
+        ch.add(token, index=1, total=3, hex_data=hexed[:6])
+        ch.add(token, index=2, total=3, hex_data=hexed[6:14])
+        _, said = self._said(ch, token)
+        self.assertIn("the piece '3' of '3' did not arrive", said)
+
+    def test_several_missing_pieces_are_all_named(self):
+        token = "iii"
+        ch = MockChannel()
+        ch.add(token, index=1, total=5, hex_data=_hex("ab"))
+        ch.add(token, index=5, total=5, hex_data=_hex("cd"))
+        _, said = self._said(ch, token)
+        self.assertIn("the pieces '2', '3', '4' of '5' did not arrive", said)
+
+    def test_a_total_that_is_far_too_large_does_not_run_away(self):
+        token = "jjj"
+        ch = MockChannel()
+        ch.add(token, index=1, total=99999999, hex_data=_hex("ab"))
+        _, said = self._said(ch, token)
+        # Ten are named and the rest are counted in the total, however large it says it is.
+        self.assertIn("'11'", said)
+        self.assertNotIn("'12'", said)
+
+    def test_a_complete_output_says_nothing(self):
+        token = "kkk"
+        hexed = _hex("hello world")
+        mid = (len(hexed) // 2) & ~1
+        ch = MockChannel()
+        ch.add(token, index=1, total=2, hex_data=hexed[:mid])
+        ch.add(token, index=2, total=2, hex_data=hexed[mid:])
+        said = []
+        with mock.patch("time.time", side_effect=[0, 0]):
+            with mock.patch("time.sleep"):
+                with mock.patch.object(settings, "print_data_to_stdout", side_effect=said.append):
+                    oob_injector._dns_output(ch, token)
+        self.assertEqual([], said)
+
     def test_no_interactions_returns_empty_string(self):
         ch = MockChannel()
         with mock.patch("time.time", side_effect=[0, 9999]):

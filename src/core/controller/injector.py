@@ -133,7 +133,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
   def _warm_up_target_shell():
     if settings.TARGET_OS != settings.OS.WINDOWS:
       return
-    safe_candidate = int(maxlen) * 2 + 100
+    safe_candidate = settings.UNREACHABLE_OUTPUT_LENGTH
     if technique == settings.INJECTION_TECHNIQUE.TIME_BASED:
       probe = payloads.get_length(separator, cmd, safe_candidate, timesec, http_request_method)
     else:
@@ -189,7 +189,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
 
       # One sample, taken with a condition that cannot hold, so no delay is asked for.
       def _probe():
-        safe_candidate = int(maxlen) * 2 + 100
+        safe_candidate = settings.UNREACHABLE_OUTPUT_LENGTH
         if technique == settings.INJECTION_TECHNIQUE.TIME_BASED:
           probe = payloads.get_length(separator, cmd, safe_candidate, timesec, http_request_method)
         else:
@@ -367,7 +367,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
       exec_time, _, _, _, _ = requests.perform_injection(prefix, suffix, whitespace, probe, vuln_parameter, http_request_method, url)
       return exec_time
 
-    impossible = int(maxlen) * 2 + 100
+    impossible = settings.UNREACHABLE_OUTPUT_LENGTH
     cannot_hold = must_hold = None
     for _ in range(settings.FALSE_POSITIVE_RETRIES):
       try:
@@ -411,7 +411,7 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
   # be told apart, because a retrieval makes thousands of those comparisons and reads a character
   # wrong on any one of them. Returns how late such an answer was, or None where none of them were.
   def _confounded_by_threads(workers):
-    impossible = int(maxlen) * 2 + 100
+    impossible = settings.UNREACHABLE_OUTPUT_LENGTH
     if technique == settings.INJECTION_TECHNIQUE.TIME_BASED:
       quick = payloads.get_length(separator, cmd, impossible, timesec, http_request_method)
       slow = payloads.get_length(separator, cmd, int(minlen), timesec, http_request_method)

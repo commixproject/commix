@@ -446,19 +446,76 @@ def json_fragment_depths(fragments):
   return depths
 
 """
+Where each value of a JSON document sits in its text, by the path to it: the span of the value as it was written, so a value can be changed in place without the rest of the document being written out again.
+A key written twice in an object is recorded at each place, and the last of them is the one a parse keeps.
+"""
+def json_value_spans(body):
+  spans, size, index = {}, len(body), [0]
+  def skip():
+    while index[0] < size and body[index[0]] in " \t\r\n":
+      index[0] += 1
+  def literal():
+    start = index[0]
+    index[0] += 1
+    while index[0] < size and body[index[0]] != "\"":
+      index[0] += 2 if body[index[0]] == "\\" else 1
+    index[0] += 1
+    return start, index[0]
+  def value(path):
+    skip()
+    start = index[0]
+    if body[start] == "{":
+      index[0] += 1
+      skip()
+      while body[index[0]] != "}":
+        key = json.loads(body[slice(*literal())])
+        skip()
+        index[0] += 1
+        value(path + [key])
+        skip()
+        if body[index[0]] == ",":
+          index[0] += 1
+          skip()
+      index[0] += 1
+    elif body[start] == "[":
+      index[0] += 1
+      skip()
+      position = 0
+      while body[index[0]] != "]":
+        value(path + [position])
+        position += 1
+        skip()
+        if body[index[0]] == ",":
+          index[0] += 1
+          skip()
+      index[0] += 1
+    else:
+      if body[start] == "\"":
+        literal()
+      else:
+        while index[0] < size and body[index[0]] not in ",]} \t\r\n":
+          index[0] += 1
+      spans[tuple(path)] = (start, index[0])
+  value([])
+  return spans
+
+"""
 The candidates of a JSON body, one per value, read from the document rather than from its text: every
 member of every object and every element of every array, at any depth, an empty value included - so
 a comma inside a string is a character of that string and not where a parameter ends. Each is the
-whole document with that one value carrying the tag, written out the way the request writes it.
+whole document with that one value carrying the tag, every other byte of it as the user wrote it.
 None where the body is not one JSON document, which is then read as before.
 """
 def json_candidates(body):
-  import copy
   try:
     document = json.loads(body, object_pairs_hook=OrderedDict)
   except ValueError:
     return None
   if not isinstance(document, (dict, list)):
+    return None
+  try:
+    spans = json_value_spans(body)
+  except (IndexError, ValueError, RecursionError):
     return None
   marked = settings.CUSTOM_INJECTION_MARKER and settings.ASTERISK_MARKER in body
   leaves = []
@@ -488,14 +545,20 @@ def json_candidates(body):
       # A GraphQL document carried as a string is tested at its argument, as one sent on its own is.
       argument = re.search(settings.GRAPHQL_ARGUMENT_REGEX, text) if isinstance(value, str) and checks.is_GraphQL_check(text) else None
       tagged = text[:argument.end(2)] + settings.INJECT_TAG + text[argument.end(2):] if argument else text + settings.INJECT_TAG
-    candidate = copy.deepcopy(document)
-    holder = candidate
-    for key in path[:-1]:
-      holder = holder[key]
-    holder[path[-1]] = tagged.replace(settings.ASTERISK_MARKER, "")
-    written = checks.format_json(candidate)
-    if written.replace(settings.ASTERISK_MARKER, "") not in candidates:
-      candidates.append(written.replace(settings.ASTERISK_MARKER, ""))
+    start, end = spans[tuple(path)]
+    raw = body[start:end]
+    # The value is written as it stood: a string keeps its own escapes, a number its own spelling.
+    if marked:
+      replacement = raw.replace(settings.ASTERISK_MARKER, settings.INJECT_TAG)
+    elif isinstance(value, str):
+      replacement = json.dumps(tagged, ensure_ascii=False) if argument else raw[:-1] + settings.INJECT_TAG + "\""
+    else:
+      replacement = "\"" + raw + settings.INJECT_TAG + "\""
+    written = (body[:start] + replacement + body[end:]).replace(settings.ASTERISK_MARKER, "")
+    if written not in candidates:
+      if not candidates:
+        checks.nested_json_msg(document)
+      candidates.append(written)
   return candidates
 
 """
@@ -733,7 +796,7 @@ def split_post_parameters(parameter):
     multi_parameters = graphql_fragments(parameter)
   elif settings.IS_XML:
     # Expand self-closing tags; keep menu.options.data in sync.
-    expanded_parameter = re.sub(r"<([^\s/>]+)((?:[^>]*[^/>])?)\s*/>", r"<\1\2></\1>", parameter)
+    expanded_parameter = re.sub(settings.XML_SELF_CLOSING_REGEX, r"<\1\2></\1>", parameter)
     if expanded_parameter != parameter:
       parameter = expanded_parameter
       menu.options.data = expanded_parameter

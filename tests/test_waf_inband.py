@@ -30,7 +30,7 @@ class _Answer(object):
     self.body = body.encode(settings.DEFAULT_CODEC)
     self.headers = {}
 
-  def read(self):
+  def read(self, *amt):
     return self.body
 
   def info(self):

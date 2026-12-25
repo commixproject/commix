@@ -707,6 +707,86 @@ class AJsonDocumentIsReadForEveryValue(unittest.TestCase):
     self.assertEqual(1, len(candidates))
     self.assertTrue(all(_.count(settings.INJECT_TAG) == 1 for _ in candidates))
 
+class AJsonBodyIsSentAsTheUserWroteIt(unittest.TestCase):
+  """
+  Only the value under test changes: the rest of the body reaches the target as it was written, as
+  it does where the body is marked by hand. Written out again from what a parse made of it, an
+  object with the keys 0 and 1 became a list, 1E5 became 100000.0, and a key written twice was
+  sent once.
+  """
+  def setUp(self):
+    import copy
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = dict((name, getattr(menu.options, name)) for name in ("batch", "skip_empty", "data", "test_parameter"))
+    menu.options.batch, menu.options.skip_empty, menu.options.test_parameter = True, False, None
+    settings.TESTABLE_PARAMETERS_LIST, settings.RANDOMIZE_PARAMETERS_LIST = [], []
+    settings.IS_JSON, settings.CUSTOM_INJECTION_MARKER = True, False
+
+  def tearDown(self):
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+
+  def _candidate(self, body, tested):
+    import io, contextlib
+    with contextlib.redirect_stdout(io.StringIO()):
+      candidates = parameters.json_candidates(body)
+    return [_ for _ in candidates if tested in _][0]
+
+  def test_an_object_with_the_keys_0_and_1_stays_an_object(self):
+    body = '{"user":"abc","map":{"0":"x","1":"y"}}'
+    self.assertEqual('{"user":"abc' + settings.INJECT_TAG + '","map":{"0":"x","1":"y"}}', self._candidate(body, 'abc' + settings.INJECT_TAG))
+
+  def test_a_number_keeps_its_spelling(self):
+    body = '{"user":"abc","big":1E5,"p":1.50,"q":-0,"r":0.10}'
+    self.assertEqual(body.replace('"abc"', '"abc' + settings.INJECT_TAG + '"'), self._candidate(body, 'abc' + settings.INJECT_TAG))
+
+  def test_a_key_written_twice_is_sent_twice(self):
+    body = '{"dup":"a","dup":"b","user":"abc"}'
+    self.assertEqual(body.replace('"abc"', '"abc' + settings.INJECT_TAG + '"'), self._candidate(body, 'abc' + settings.INJECT_TAG))
+
+  def test_the_layout_and_the_escapes_are_kept(self):
+    body = '{\n    "user": "abc",\n    "t": "caf\\u00e9 \\/ \\"q\\"",\n    "n": [ 1 ,  2 ]\n}'
+    self.assertEqual(body.replace('"abc"', '"abc' + settings.INJECT_TAG + '"'), self._candidate(body, 'abc' + settings.INJECT_TAG))
+
+  def test_the_escapes_of_the_value_under_test_are_kept_too(self):
+    body = '{"t":"caf\\u00e9","n":1}'
+    self.assertEqual('{"t":"caf\\u00e9' + settings.INJECT_TAG + '","n":1}', self._candidate(body, 'caf'))
+
+  def test_a_number_under_test_is_a_string_spelt_as_it_was(self):
+    self.assertEqual('{"n":"1E5' + settings.INJECT_TAG + '","m":2}', self._candidate('{"n":1E5,"m":2}', '"1E5'))
+
+  def test_a_value_is_found_where_it_was_written(self):
+    body = '{"k":"a\\"}]","m":[1, 2],"o":{"0":true,"1":null},"x":-1.5e3}'
+    spans = parameters.json_value_spans(body)
+    self.assertEqual('"a\\"}]"', body[slice(*spans[("k",)])])
+    self.assertEqual('2', body[slice(*spans[("m", 1)])])
+    self.assertEqual('true', body[slice(*spans[("o", "0")])])
+    self.assertEqual('null', body[slice(*spans[("o", "1")])])
+    self.assertEqual('-1.5e3', body[slice(*spans[("x",)])])
+
+  def _warned(self, body):
+    from src.core.controller import checks
+    said, original = [], settings.print_data_to_stdout
+    settings.DUPLICATE_JSON_KEYS_WARNED = False
+    settings.print_data_to_stdout = said.append
+    try:
+      checks.warn_on_duplicate_json_keys(body)
+    finally:
+      settings.print_data_to_stdout = original
+    return " ".join(said)
+
+  def test_a_key_written_twice_in_one_object_is_said_to_be(self):
+    said = self._warned('{"a":{"dup":1,"dup":2},"b":3}')
+    self.assertIn("'dup'", said)
+    self.assertIn("only the last of each is tested", said)
+
+  def test_the_same_name_in_two_objects_is_not_a_repeat(self):
+    self.assertEqual("", self._warned('[{"id":1},{"id":2}]'))
+    self.assertEqual("", self._warned('{"user":"a","n":{"user":"b"}}'))
+
 class APathMarkerIsAPlaceOfItsOwn(unittest.TestCase):
   """
   A marker in the path of a URL - where a REST-style address carries its values - is a place to test
@@ -962,6 +1042,124 @@ class AnXmlElementKeepsItsAttributesWhileTheOthersAreTested(unittest.TestCase):
 
   def test_an_element_whose_text_is_part_of_its_name(self):
     self._assert_kept('<r><auth token="abc" k=\'v\'>au</auth><addr>127.0.0.1</addr></r>', '<auth token="abc" k=\'v\'>', "au")
+
+class AnXmlBodyIsSentAsItWasWritten(unittest.TestCase):
+  """
+  Only the value under test changes. A self-closing element is written out as an empty pair to be
+  tested; one nothing was put into went out as that pair, and the extra boundary it made kept the
+  layout from being put back - so a body given on one line was sent with an element to a line, and an
+  indented one lost its indentation.
+  """
+  PAYLOAD = "PAYLOAD"
+
+  def setUp(self):
+    import copy
+    self._settings = dict((name, copy.deepcopy(value)) for name, value in vars(settings).items()
+                          if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, set, tuple)))
+    self._options = dict((name, getattr(menu.options, name)) for name in ("batch", "skip_empty", "data", "test_parameter", "skip_xmlencode"))
+    menu.options.batch, menu.options.skip_empty, menu.options.test_parameter, menu.options.skip_xmlencode = True, False, None, False
+    settings.TESTABLE_PARAMETERS_LIST, settings.RANDOMIZE_PARAMETERS_LIST = [], []
+    settings.CUSTOM_INJECTION_MARKER = False
+    settings.RANDOM_TAG = "zQwErTyUi"
+
+  def tearDown(self):
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    for name, value in self._settings.items():
+      setattr(settings, name, value)
+
+  # What each candidate of the body is sent as, in the order they are tested, with the name it is tested under.
+  def _sent(self, body):
+    import io, contextlib
+    from src.core.controller import checks
+    settings.IS_XML, settings.XML_TAG_SEPARATORS = False, []
+    settings.USER_DEFINED_POST_DATA = menu.options.data = body
+    sent = []
+    with contextlib.redirect_stdout(io.StringIO()):
+      found = parameters.do_POST_check(body, "POST")
+      for candidate in [_ for _ in ([found] if isinstance(found, str) else found) if settings.INJECT_TAG in _]:
+        name = parameters.vuln_POST_param(candidate, "http://t/")
+        menu.options.data = candidate
+        sent.append((name, checks.restore_xml_layout(checks.process_injectable_value(self.PAYLOAD, menu.options.data))))
+    return sent
+
+  def _without(self, text, name):
+    # The same text with the element under test, however it is written, set aside.
+    return re.sub(r"<" + name + r"\b[^>]*?/>|<" + name + r"\b[^>]*>[^<]*</" + name + ">", "<" + name + "/>", text)
+
+  def _assert_as_written(self, body, tested):
+    sent = [_ for name, _ in self._sent(body) if name == tested]
+    self.assertEqual(1, len(sent))
+    self.assertEqual(self._without(body, tested), self._without(sent[0], tested))
+    self.assertIn(self.PAYLOAD, sent[0])
+
+  def test_a_body_on_one_line_stays_on_one_line(self):
+    self._assert_as_written("<r><flag/><b>1</b></r>", "b")
+
+  def test_an_indented_body_keeps_its_indentation(self):
+    self._assert_as_written("<r>\n  <flag/>\n  <b>1</b>\n</r>", "b")
+
+  def test_every_self_closing_element_goes_out_self_closing(self):
+    self._assert_as_written("<r><a/><b>1</b><c/><d/></r>", "b")
+
+  def test_the_attributes_and_the_spacing_of_one_are_kept(self):
+    self._assert_as_written('<r><a x="1" /><c  y=\'2\'/><b>1</b></r>', "b")
+
+  def test_an_element_written_as_a_pair_stays_a_pair(self):
+    sent = [_ for name, _ in self._sent("<r><x></x><y/><b>1</b></r>") if name == "b"][0]
+    self.assertIn("<x></x><y/>", sent)
+
+  def test_the_element_under_test_is_the_only_one_that_is_filled(self):
+    sent = dict(self._sent("<r><a/><flag/><b>1</b></r>"))
+    self.assertEqual("<r><a/><flag>PAYLOAD</flag><b>1</b></r>", sent["flag"])
+    # One after it takes the place of the one in front: each is told by where it stands, not by what it is called.
+    sent = dict(self._sent("<r><flag/><a x=\"1\"/><b>1</b></r>"))
+    self.assertEqual("<r><flag>PAYLOAD</flag><a x=\"1\"/><b>1</b></r>", sent["flag"])
+
+  def test_two_empty_elements_of_a_name_are_told_apart_by_their_place(self):
+    sent = [_ for name, _ in self._sent("<r><x/><x></x><b>1</b></r>") if name == "x"]
+    self.assertIn("<r><x>PAYLOAD</x><x></x><b>1</b></r>", sent)
+    self.assertIn("<r><x/><x>PAYLOAD</x><b>1</b></r>", sent)
+
+  def test_an_empty_pair_under_test_keeps_the_line_it_is_on(self):
+    sent = dict(self._sent("<r><x></x><b>1</b></r>"))
+    self.assertEqual("<r><x>PAYLOAD</x><b>1</b></r>", sent["x"])
+
+  def test_an_empty_pair_under_test_keeps_the_indentation(self):
+    sent = dict(self._sent("<r>\n  <x></x>\n  <b>1</b>\n</r>"))
+    self.assertEqual("<r>\n  <x>PAYLOAD</x>\n  <b>1</b>\n</r>", sent["x"])
+
+  def test_an_empty_pair_with_attributes_among_self_closing_ones(self):
+    sent = dict(self._sent("<r>\n <a/>\n <x k=\"1\"></x>\n <b>1</b>\n <c/>\n</r>"))
+    self.assertEqual("<r>\n <a/>\n <x k=\"1\">PAYLOAD</x>\n <b>1</b>\n <c/>\n</r>", sent["x"])
+
+  def test_the_second_of_two_empty_pairs_is_found_by_its_place(self):
+    sent = [_ for name, _ in self._sent("<r>\n<x></x>\n\t<x></x>\n<b>1</b></r>") if name == "x"]
+    self.assertIn("<r>\n<x>PAYLOAD</x>\n\t<x></x>\n<b>1</b></r>", sent)
+    self.assertIn("<r>\n<x></x>\n\t<x>PAYLOAD</x>\n<b>1</b></r>", sent)
+
+  def test_no_boundary_is_taken_out_where_none_was_lost(self):
+    from src.core.controller import checks
+    settings.IS_XML = True
+    settings.USER_DEFINED_POST_DATA = "<r><x></x><b>1</b></r>"
+    menu.options.data = "<r><x></x><b>" + settings.INJECT_TAG + "</b></r>"
+    self.assertIsNone(checks.filled_empty_pair(settings.USER_DEFINED_POST_DATA))
+    menu.options.data = "<r><x>" + settings.INJECT_TAG + "</x><b>1</b></r>"
+    self.assertEqual(1, checks.filled_empty_pair(settings.USER_DEFINED_POST_DATA))
+
+  def test_a_body_with_nothing_self_closing_is_not_touched(self):
+    self._assert_as_written("<r>\n  <a>x</a>\n  <b>1</b>\n</r>", "b")
+
+  def test_data_that_does_not_match_the_body_is_left_alone(self):
+    from src.core.controller import checks
+    settings.IS_XML = True
+    settings.USER_DEFINED_POST_DATA = "<r><a/><b>1</b></r>"
+    # More empty pairs than the body had, or one fewer with nothing tagged to say which: not this body's.
+    self.assertEqual("<r><a></a><c></c></r>", checks.restore_self_closing("<r><a></a><c></c></r>"))
+    menu.options.data = "<r><a></a></r>"
+    self.assertEqual("<r><b>1</b></r>", checks.restore_self_closing("<r><b>1</b></r>"))
+    settings.USER_DEFINED_POST_DATA = None
+    self.assertEqual("<r><a></a><b>1</b></r>", checks.restore_self_closing("<r><a></a><b>1</b></r>"))
 
 class AMarkedHeaderIsNamedByItsPlaceNotItsValue(unittest.TestCase):
   """

@@ -421,11 +421,42 @@ class AnArrayBodyStaysAnArray(unittest.TestCase):
     for body in ('[{"a":', "not json at all"):
       self.assertEqual(body, checks.json_data(body))
 
+  def test_the_body_is_handed_back_as_it_was_given(self):
+    from src.core.controller import checks
+    for body in ('{"map":{"0":"x","1":"y"},"big":1E5,"dup":1,"dup":2}', '[{"a":1.50},{"0":"x"}]', '{\n  "a": [ 1 ]\n}'):
+      self.assertEqual(body, checks.json_data(body))
+
   def test_an_object_is_still_an_object(self):
     import json
     from src.core.requests import parameters
     tag = settings.INJECT_TAG
     self.assertEqual({"cmd": "1" + tag}, json.loads(parameters.json_int_check('{"cmd":"1' + tag + '"}', "1")))
+
+class ALoneSurrogateInABodyIsWrittenBackEscaped(unittest.TestCase):
+  """
+  A JSON escape may stand for half a pair, which parses to a character no codec writes: the body
+  rebuilt around it could not be encoded, and the run ended on an unhandled error.
+  """
+  def setUp(self):
+    self._formatting = settings.JSON_FORMATTING
+
+  def tearDown(self):
+    settings.JSON_FORMATTING = self._formatting
+
+  def _sent(self, body):
+    import json
+    from collections import OrderedDict
+    from src.core.controller import checks
+    settings.JSON_FORMATTING = checks.json_formatting(body)
+    return checks.format_json(json.loads(body, object_pairs_hook=OrderedDict))
+
+  def test_the_body_encodes_and_keeps_the_escape(self):
+    sent = self._sent('{"note":"x\\ud800y","user":"abc"}')
+    sent.encode(settings.DEFAULT_CODEC)
+    self.assertIn("\\ud800", sent)
+
+  def test_a_whole_pair_is_still_the_character_it_stands_for(self):
+    self.assertIn(u"\U0001f600", self._sent('{"e":"\\ud83d\\ude00"}'))
 
 class CompressionIsOnlyPutBackByTheLastRequestThatTurnedItOff(unittest.TestCase):
   def test_the_first_to_finish_does_not_put_it_back_under_another(self):
@@ -475,6 +506,45 @@ class ALowFixesInTheRequests(unittest.TestCase):
       self.assertIn("Cookie", same.headers)
     finally:
       menu.options.proxy, settings.FOLLOW_REDIRECT = state
+
+class ARedirectToTheSameHostKeepsWhatWasSaidToIt(unittest.TestCase):
+  """
+  The name of a host is the same in any case, and a port left out is the scheme's own: a redirect
+  between those spellings is still a redirect to the one host, and the cookie and the credentials go
+  with it. Compared as the text of the address, it was taken for another host and they were dropped.
+  """
+  def setUp(self):
+    self._state = (menu.options.proxy, settings.FOLLOW_REDIRECT, menu.options.drop_set_cookie)
+    menu.options.proxy, settings.FOLLOW_REDIRECT, menu.options.drop_set_cookie = None, True, True
+
+  def tearDown(self):
+    menu.options.proxy, settings.FOLLOW_REDIRECT, menu.options.drop_set_cookie = self._state
+
+  def _carried(self, origin, target):
+    from src.core.requests import redirection
+    request = redirection.Request(origin, headers={"Host": "a.example", "Cookie": "s=1", "Authorization": "Basic eA==", "X-Api-Key": "k", "Accept": "*/*"}, method="GET")
+    return sorted(redirection.RedirectHandler().redirect_request(request, None, 302, "Found", {}, target).headers)
+
+  def test_the_same_host_in_another_case_keeps_everything(self):
+    self.assertEqual(["Accept", "Authorization", "Cookie", "Host", "X-api-key"], self._carried("http://a.example/x", "http://A.EXAMPLE/n"))
+
+  def test_a_port_the_scheme_implies_is_the_same_host(self):
+    for origin, target in (("http://a.example/x", "http://a.example:80/n"), ("https://a.example/x", "https://a.example:443/n"),
+                           ("http://a.example:80/x", "http://a.example/n")):
+      self.assertIn("Cookie", self._carried(origin, target), origin + " -> " + target)
+
+  def test_another_port_or_host_is_still_another_host(self):
+    for target in ("http://a.example:8080/n", "http://b.example/n", "http://a.example.evil/n", "http://evil.a.example/n"):
+      self.assertEqual(["Accept"], self._carried("http://a.example/x", target), target)
+
+  def test_a_port_that_is_not_a_number_is_compared_as_written(self):
+    from src.core.requests import redirection
+    parts = _urllib.parse.urlparse
+    self.assertTrue(redirection.same_host(parts("http://a.example:x/"), parts("http://a.example:x/")))
+    self.assertFalse(redirection.same_host(parts("http://a.example:x/"), parts("http://a.example:y/")))
+
+  def test_a_secure_request_still_does_not_hand_its_cookie_to_plain_http(self):
+    self.assertNotIn("Cookie", self._carried("https://a.example/x", "http://a.example/n"))
 
 class MiningSkipsOnlyTheNamesTheAddressCarries(unittest.TestCase):
   def test_a_name_inside_another_is_not_carried(self):
@@ -2120,3 +2190,143 @@ class AnAnswerOnAnyRequestStartsTheTimeoutCountAgain(unittest.TestCase):
     with self.assertRaises(_urllib.error.HTTPError):
       headers.send_raw(self.url + "/missing", policy=False)
     self.assertEqual(0, settings.CONSECUTIVE_TIMEOUTS)
+
+class AnyStatusTheTargetAnswersWithIsItsAnswer(unittest.TestCase):
+  """
+  A target, or a protection in front of it, answers with whatever number it likes: 999, 600, 199. The
+  run goes on as it does for a 403 or a 500 - the answer is read, and counted - rather than ending
+  on the first status outside the classes the HTTP specification names.
+  """
+  def setUp(self):
+    self._state = (settings.TIMEOUT, settings.INIT_TEST, menu.options.ignore_proxy, settings.print_data_to_stdout,
+                   list(settings.IGNORE_CODE), list(settings.HTTP_ERROR_CODES_SUM))
+    settings.print_data_to_stdout = lambda text: None
+    menu.options.ignore_proxy = True
+    settings.TIMEOUT, settings.INIT_TEST = 5, False
+    settings.IGNORE_CODE[:] = []
+    class Handler(BaseHTTPRequestHandler):
+      def log_message(self, *args):
+        pass
+      def do_GET(self):
+        page = b"answered"
+        self.send_response(int(self.path.split("?")[0].strip("/")))
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+    self.server = HTTPServer(("127.0.0.1", 0), Handler)
+    self.url = "http://127.0.0.1:" + str(self.server.server_address[1])
+    self.thread = threading.Thread(target=self.server.serve_forever)
+    self.thread.daemon = True
+    self.thread.start()
+
+  def tearDown(self):
+    self.server.shutdown()
+    self.server.server_close()
+    (settings.TIMEOUT, settings.INIT_TEST, menu.options.ignore_proxy, settings.print_data_to_stdout) = self._state[:4]
+    settings.IGNORE_CODE[:] = self._state[4]
+    settings.HTTP_ERROR_CODES_SUM[:] = self._state[5]
+
+  def _answer(self, code):
+    return headers.check_http_traffic(_urllib.request.Request(self.url + "/" + str(code) + "?a=1"))
+
+  def test_the_usual_error_classes_are_an_answer_that_ends_nothing(self):
+    for code in (403, 418, 500):
+      self.assertIsNone(self._answer(code), code)
+
+  def test_a_status_outside_those_classes_is_one_too(self):
+    for code in (199, 600, 999):
+      self.assertIsNone(self._answer(code), code)
+
+  def test_it_is_counted_with_the_others(self):
+    self._answer(999)
+    self.assertIn(999, settings.HTTP_ERROR_CODES_SUM)
+
+  def test_it_is_handed_back_as_the_answer_where_the_run_was_told_to_ignore_it(self):
+    # With its body, as an ordinary error status is; a 1xx has none, the client reading it as an answer without one.
+    settings.IGNORE_CODE[:] = [500]
+    usual = self._answer(500).read()
+    for code in (199, 600, 999):
+      settings.IGNORE_CODE[:] = [code]
+      error = self._answer(code)
+      self.assertEqual(code, error.code)
+      self.assertEqual(b"" if code < 200 else usual, error.read(), code)
+
+class APageIsReadNoFurtherThanAPageMayReach(unittest.TestCase):
+  """
+  Only the answer to an ordinary request was read up to the page size limit. An error page, and every
+  answer read on the raw path (stability, response-time samples, traffic recording), was read whole,
+  so a target that sent an endless or huge body filled the memory of the machine running the tool.
+  """
+  class _Endless(object):
+    def __init__(self):
+      self.asked = []
+    def read(self, amt=None):
+      self.asked.append(amt)
+      return b"A" * (amt if amt is not None else 1000)
+    def info(self):
+      return {}
+    def getheader(self, *a):
+      return None
+    def close(self):
+      pass
+
+  def setUp(self):
+    self._limit = settings.MAX_PAGE_SIZE
+    settings.MAX_PAGE_SIZE = 10
+
+  def tearDown(self):
+    settings.MAX_PAGE_SIZE = self._limit
+
+  def test_an_error_page_is_read_up_to_the_limit(self):
+    from src.core.controller import checks
+    served = self._Endless()
+    try:
+      checks.process_page_content(served, action="encode")
+    except Exception:
+      pass
+    self.assertEqual([10], served.asked)
+
+  def test_no_answer_on_the_raw_path_is_read_whole(self):
+    import inspect, re
+    for module in (requests, headers):
+      code = [l for l in inspect.getsource(module).split("\n") if not l.strip().startswith("#")]
+      self.assertEqual([], [l.strip() for l in code if re.search(r"\b\w*response\.read\(\)", l)], module.__name__)
+
+class ABodyCutShortIsTheAnswerOnTheRawPathToo(unittest.TestCase):
+  """
+  A target that closed the connection before the whole body arrived had the part that did arrive read
+  as its answer on the way a page is first read, but on the raw path (stability, response-time samples)
+  the same answer raised, was counted as no answer, and could take the time-related techniques away.
+  """
+  def setUp(self):
+    import socket
+    self.server = socket.socket()
+    self.server.bind(("127.0.0.1", 0))
+    self.server.listen(1)
+    def serve():
+      for _ in range(2):
+        conn, _ = self.server.accept()
+        conn.recv(65536)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nContent-Type: text/html\r\n\r\nabc")
+        conn.close()
+    self.thread = threading.Thread(target=serve)
+    self.thread.daemon = True
+    self.thread.start()
+    self._proxy, menu.options.proxy = menu.options.proxy, None
+    # Recording reads the answer before the test does, so a '-t' or '--har' left set elsewhere is cleared here.
+    self._recording = (menu.options.traffic_file, menu.options.har)
+    menu.options.traffic_file = menu.options.har = None
+
+  def tearDown(self):
+    menu.options.proxy = self._proxy
+    menu.options.traffic_file, menu.options.har = self._recording
+    self.server.close()
+
+  def test_the_part_that_arrived_is_read(self):
+    from src.thirdparty.six.moves import http_client as _http_client
+    url = "http://127.0.0.1:" + str(self.server.getsockname()[1]) + "/"
+    # Read whole, the same answer raises - which is why no answer on this path is read whole.
+    with self.assertRaises(_http_client.IncompleteRead):
+      headers.send_raw(_urllib.request.Request(url), timeout=5, policy=False).read()
+    response = headers.send_raw(_urllib.request.Request(url), timeout=5, policy=False)
+    self.assertEqual(b"abc", response.read(settings.MAX_PAGE_SIZE))

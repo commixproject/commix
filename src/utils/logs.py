@@ -461,12 +461,31 @@ def add_footer(filename):
                      "   Target OS: " + settings.TARGET_OS.title(), group="footer")
 
 """
+Name the files this run put on the target and has not removed, for a run that ends before it can -
+otherwise they stay there with nothing said about them.
+"""
+def name_files_left_behind():
+  for written in settings.PENDING_FILE_CLEANUPS:
+    # A bare name is the file-based one, written into the document root.
+    if "/" not in written and "\\" not in written:
+      written = settings.WEB_ROOT + written
+    if written not in settings.LEFTOVER_FILES:
+      settings.LEFTOVER_FILES.append(written)
+  settings.PENDING_FILE_CLEANUPS.clear()
+  if settings.LEFTOVER_FILES:
+    warn_msg = "Files left behind on the target: '" + "', '".join(settings.LEFTOVER_FILES) + "'."
+    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+    del settings.LEFTOVER_FILES[:]
+
+"""
 The end of a run that reached '--time-limit': said, what was found written out, and the run stopped -
 the one way out, whether the alarm or a request noticed first.
 """
 def time_limit_reached():
   err_msg = "Reached the specified time limit of " + str(menu.options.time_limit) + " second(s)."
   settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
+  # Removing a file is a request of its own, which a run past its limit does not send.
+  name_files_left_behind()
   # What was found before the cutoff is still what was found - left unwritten, a bounded run
   # hands back nothing at all, and reads the same as one that found nothing.
   write_report(settings.REPORT_STATUS_TIME_LIMIT)

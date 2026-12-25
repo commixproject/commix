@@ -325,7 +325,11 @@ def pseudo_terminal_shell_generic(url, filename, technique, no_result, execute_c
                 return True
             else:
               # execute_cmd() itself is responsible for logging the executed command.
-              shell = execute_cmd(cmd)
+              settings.USER_TYPED_CMD = cmd
+              try:
+                shell = execute_cmd(cmd)
+              finally:
+                settings.USER_TYPED_CMD = None
               if shell:
                 settings.command_execution_output(shell)
               else:

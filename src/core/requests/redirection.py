@@ -37,6 +37,20 @@ class Request(_urllib.request.Request):
   def get_method(self):
     return self._method or _urllib.request.Request.get_method(self)
 
+"""
+Whether two addresses are the one host, as the name and the port a request to either would reach.
+
+A name is the same in any case, and a port the address leaves out is the scheme's own, so
+'http://a.example/' and 'http://A.EXAMPLE:80/' are one host; compared as written they were two, and
+a redirect between them left the cookies and the credentials behind.
+"""
+def same_host(first, second):
+  try:
+    ports = {"http": 80, "https": 443}
+    return (first.hostname, first.port or ports.get(first.scheme)) == (second.hostname, second.port or ports.get(second.scheme))
+  except ValueError:
+    return first.netloc == second.netloc
+
 class RedirectHandler(_urllib.request.HTTPRedirectHandler, object):
   """
   Subclass the HTTPRedirectHandler to make it use our
@@ -63,20 +77,21 @@ class RedirectHandler(_urllib.request.HTTPRedirectHandler, object):
       credentials still attached would hand them to whichever host it named.
       """
       leaving, origin = _urllib.parse.urlparse(target), _urllib.parse.urlparse(request.get_full_url())
+      elsewhere = not same_host(leaving, origin)
       # Another host, or the same one reached over plain HTTP after a secure request: either way what was said to the first is not said to the next.
-      if leaving.netloc != origin.netloc or (origin.scheme == "https" and leaving.scheme != "https"):
+      if elsewhere or (origin.scheme == "https" and leaving.scheme != "https"):
         for header in list(carried):
           lowered = header.lower()
           if lowered.replace("-", "") in ("authorization", "proxyauthorization", "cookie") or \
-             (leaving.netloc != origin.netloc and any(word in lowered for word in ("auth", "token", "api-key", "apikey", "secret", "session"))):
+             (elsewhere and any(word in lowered for word in ("auth", "token", "api-key", "apikey", "secret", "session"))):
             del carried[header]
       # The name of the host the redirect leaves, which the one it arrives at would otherwise be reached under.
-      if leaving.netloc != origin.netloc:
+      if elsewhere:
         for header in list(carried):
           if header.lower() == "host":
             del carried[header]
       # What the redirect sets goes on with the request it asks for, as it would with the run's next one.
-      if not menu.options.drop_set_cookie and leaving.netloc == origin.netloc:
+      if not menu.options.drop_set_cookie and not elsewhere:
         from src.core.requests import cookies
         applied = cookies.handle_server_cookies(headers)
         if applied:

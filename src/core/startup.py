@@ -79,6 +79,8 @@ def bootstrap():
   # whatever started this run deciding it has had long enough. Ctrl-C is left alone: it has menus of
   # its own, and a person at the keyboard to read them.
   def _terminated(signum, frame):
+    # Named, not removed: a request sent from here could wait on the lock the interrupted one holds.
+    logs.name_files_left_behind()
     logs.write_report(settings.REPORT_STATUS_TERMINATED)
     har.write()
     os._exit(settings.EXIT_FAILURE)

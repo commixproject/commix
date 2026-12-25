@@ -446,7 +446,7 @@ other one is; the answer is read once here and handed on to its caller unchanged
 def _record_raw(request, response, number, started):
   if not (menu.options.traffic_file or har.active()) or getattr(response, "fp", True) is None:
     return
-  raw = response.read()
+  raw = response.read(settings.MAX_PAGE_SIZE)
   response.read = (lambda _b: lambda *a, **kw: _b)(raw)
   code, response_headers = response.getcode(), response.info()
   page = checks.decompress_page(raw, response_headers.get("Content-Encoding") or "")
@@ -515,6 +515,15 @@ def valid_request_url(request):
     return parsed.scheme.lower() in ("http", "https") and bool(parsed.hostname)
   except ValueError:
     return False
+
+"""
+Whether a response came from the host the request was made to: what another host a redirect led to sets is that host's own.
+"""
+def from_requested_host(request, response):
+  try:
+    return _urllib.parse.urlparse(response.geturl()).netloc.lower() == _urllib.parse.urlparse(request.get_full_url()).netloc.lower()
+  except Exception:
+    return True
 
 """
 Checking the HTTP Headers & HTTP/S Request.
@@ -783,7 +792,7 @@ def check_http_traffic(request):
       response_headers[settings.URI_HTTP_HEADER] = response.geturl()
       response_headers = str(response_headers).strip(settings.END_LINE.LF)
       # Handle server-set cookies.
-      if not menu.options.drop_set_cookie:
+      if not menu.options.drop_set_cookie and from_requested_host(request, response):
         cookies.handle_server_cookies(response)
       # The page as it was read back, the way the error path below records it - what a file like
       # this is opened for is the answer, and the bytes it arrived compressed in are not it.
@@ -802,7 +811,7 @@ def check_http_traffic(request):
 
     # This is useful when handling exotic HTTP errors (i.e. requests for authentication).
     except _urllib.error.HTTPError as err:
-      if not menu.options.drop_set_cookie:
+      if not menu.options.drop_set_cookie and from_requested_host(request, err):
         cookies.handle_server_cookies(err)
       try:
         if getattr(err, 'fp', None) is None:
@@ -836,8 +845,8 @@ def check_http_traffic(request):
       not settings.CRAWLED_URLS_NUM != 0 and \
       not settings.MULTI_TARGETS) and settings.CRAWLED_SKIPPED_URLS_NUM != 0:
         settings.print_data_to_stdout(settings.SINGLE_WHITESPACE)
-      # Check for 3xx, 4xx, 5xx HTTP error codes.
-      if str(err.code).startswith(('3', '4', '5')):
+      # Any status the target answers with is its answer, one outside the usual classes (1xx, 6xx and up) no less than a 4xx or a 5xx.
+      if not str(err.code).startswith('2'):
         settings.HTTP_ERROR_CODES_SUM.append(err.code)
         # Nothing is returned for it, so this is what tells a caller the request did reach the target.
         stability.set_last_http_error(err)
@@ -1040,8 +1049,9 @@ def do_check(request, safe=False):
   if request.data is not None and not checks.get_header(request.headers, settings.CONTENT_TYPE) and settings.CONTENT_TYPE.lower() not in supplied_headers.lower():
     request.add_unredirected_header(settings.CONTENT_TYPE, settings.DEFAULT_HTTP_CONTENT_TYPE_VALUE)
 
-  # The MIME media type for JSON.
-  if request.data is not None and menu.options.data and not (menu.options.requestfile or menu.options.logfile):
+  # The MIME media type for JSON - unless the user named one, which is what the target expects.
+  user_type = re.search(r"(?i)(?:\A|\\n|\n)\s*" + re.escape(settings.CONTENT_TYPE) + r"\s*:", supplied_headers)
+  if request.data is not None and menu.options.data and not (menu.options.requestfile or menu.options.logfile) and not user_type:
     if re.search(settings.JSON_RECOGNITION_REGEX, menu.options.data) or \
        re.search(settings.JSON_LIKE_RECOGNITION_REGEX, menu.options.data):
       request.add_unredirected_header(settings.CONTENT_TYPE, settings.HTTP_CONTENT_TYPE_JSON_HEADER_VALUE)

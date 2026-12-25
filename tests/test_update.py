@@ -282,10 +282,12 @@ class ACopyThatIsNotAClone(_UpdaterCase):
     _UpdaterCase.tearDown(self)
 
   def test_a_newer_version_is_named_and_nothing_is_replaced(self):
-    update._latest_version = lambda: ("4.3", "1")
+    # One major version above the running one, so the test does not age with each release.
+    newer = str(int(settings.VERSION_NUM.split(".")[0]) + 1) + ".0"
+    update._latest_version = lambda: (newer, "1")
     code, written = self.run_updater()
     self.assertEqual(settings.EXIT_FAILURE, code)
-    self.assertIn("A newer version ('v4.3.dev1') is available", written)
+    self.assertIn("A newer version ('v" + newer + ".dev1') is available", written)
     self.assertEqual(self.listing, sorted(os.listdir(self.install)))
     self.assertEqual("first\n", _read(self.install, "README.md"))
 

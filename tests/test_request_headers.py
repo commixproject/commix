@@ -306,3 +306,64 @@ class ARandomizedFieldIsRefreshedInEveryBodyFormat(unittest.TestCase):
     sent = self._sent("r=12345&a=12345")
     self.assertNotIn("r=12345", sent)
     self.assertIn("a=12345", sent)
+
+class AContentTypeTheUserNamedIsTheOneSent(unittest.TestCase):
+  """
+  A JSON, XML, GraphQL or multipart body had its type set by the tool in a way that outranks the
+  header the user gave, so a SOAP or vendor-typed endpoint got 'application/xml' or 'application/json'
+  and refused every request. The type is only guessed where the user named none.
+  """
+  def setUp(self):
+    self._state = (menu.options.data, menu.options.headers, menu.options.header, menu.options.requestfile, menu.options.logfile, settings.EXTRA_HTTP_HEADERS)
+    menu.options.requestfile = menu.options.logfile = menu.options.header = None
+
+  def tearDown(self):
+    (menu.options.data, menu.options.headers, menu.options.header, menu.options.requestfile, menu.options.logfile, settings.EXTRA_HTTP_HEADERS) = self._state
+
+  def _sent_type(self, data, supplied):
+    from src.core.requests import headers
+    from src.thirdparty.six.moves import urllib as _urllib
+    menu.options.data, menu.options.headers = data, supplied
+    settings.EXTRA_HTTP_HEADERS = bool(supplied)
+    request = _urllib.request.Request("http://t/x", data=data.encode())
+    headers.do_check(request)
+    # As the request goes out: a header added unredirected outranks one of the same name.
+    wire = dict(request.unredirected_hdrs)
+    wire.update(dict((k, v) for k, v in request.headers.items() if k not in wire))
+    return dict((k.lower(), v) for k, v in wire.items()).get("content-type")
+
+  def test_a_named_type_is_kept_for_every_guessed_body(self):
+    for data, named in (("<r><b>1</b></r>", "text/xml; charset=utf-8"), ("<r><b>1</b></r>", "application/soap+xml"),
+                        ('{"a":"1"}', "application/vnd.api+json")):
+      self.assertEqual(named, self._sent_type(data, "Content-Type: " + named), data)
+
+  def test_with_none_named_the_type_is_still_guessed(self):
+    self.assertEqual(settings.HTTP_CONTENT_TYPE_XML_HEADER_VALUE, self._sent_type("<r><b>1</b></r>", None))
+    self.assertEqual(settings.HTTP_CONTENT_TYPE_JSON_HEADER_VALUE, self._sent_type('{"a":"1"}', None))
+
+  def test_a_header_whose_name_only_contains_it_does_not_count(self):
+    self.assertEqual(settings.HTTP_CONTENT_TYPE_JSON_HEADER_VALUE, self._sent_type('{"a":"1"}', "X-Content-Type-Options: nosniff"))
+
+class ACookieIsTakenOnlyFromTheHostTheRequestWasMadeTo(unittest.TestCase):
+  """
+  A redirect the target answers with is followed to whichever host it names, and what that host set
+  was merged into the run's cookies and sent to the target with every request after it.
+  """
+  class _Answer(object):
+    def __init__(self, url):
+      self._url = url
+    def geturl(self):
+      return self._url
+
+  def _from_requested_host(self, answered_from):
+    from src.thirdparty.six.moves import urllib as _urllib
+    from src.core.requests import headers
+    request = _urllib.request.Request("http://target.example:8080/p?a=1")
+    return headers.from_requested_host(request, self._Answer(answered_from))
+
+  def test_the_host_asked_is_its_own(self):
+    self.assertTrue(self._from_requested_host("http://TARGET.example:8080/other"))
+
+  def test_another_host_a_redirect_led_to_is_not(self):
+    self.assertFalse(self._from_requested_host("http://localhost:18442/landing"))
+    self.assertFalse(self._from_requested_host("http://target.example:9090/p"))

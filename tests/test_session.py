@@ -97,6 +97,16 @@ class TheSessionKeepsOneRowPerThingItKnows(SessionFixture):
     session_handler.clear(self.URL)
     self.assertEqual(2, self._rows("_ip"))
 
+  def test_a_command_and_a_code_finding_on_one_parameter_are_both_kept(self):
+    # Code injection is found through the same techniques as command injection, and a run that finds one ends by sweeping the session.
+    self.addCleanup(setattr, settings, "EVAL_GRAMMAR", settings.EVAL_GRAMMAR)
+    settings.EVAL_GRAMMAR = type("Grammar", (object,), {"NAME": "php"})
+    for injection_type in (settings.INJECTION_TYPE.RESULTS_BASED_CI, settings.INJECTION_TYPE.RESULTS_BASED_CE):
+      session_handler.import_injection_points(self.URL, "results-based", injection_type, "", ";", "", "addr", "", "", "QZTAGX", "",
+                                              "p", "GET", 0, 1, 0, 0, "True")
+    session_handler.clear(self.URL)
+    self.assertEqual(2, self._rows("_ip"))
+
   def test_the_row_kept_is_the_one_a_resumed_run_would_have_used(self):
     # Read back in order with the last of them kept, so the newest is the one that was in use - and
     # the only one whose stored payload was built with the options this session was given.
@@ -199,6 +209,35 @@ class AStandInIsRememberedOnlyWhereItHeld(SessionFixture):
     from src.core.controller import controller
     self.assertNotIn("import_testable_value_status",
                      controller.probe_skip_testable_value_early.__code__.co_names)
+
+class TheStoredDocumentRootIsComparedAsADirectory(SessionFixture):
+  """
+  The document root a finding was made with is stored with its trailing separator; given again
+  without one, it named the same directory and still read as another, so the finding was dropped and
+  detected afresh on every run.
+  """
+  def setUp(self):
+    SessionFixture.setUp(self)
+    self._saved = (settings.USER_APPLIED_WEB_ROOT, menu.options.web_root, settings.TARGET_OS, settings.WEB_ROOT)
+    settings.USER_APPLIED_WEB_ROOT = True
+    settings.TARGET_OS = settings.OS.UNIX
+
+  def tearDown(self):
+    (settings.USER_APPLIED_WEB_ROOT, menu.options.web_root, settings.TARGET_OS, settings.WEB_ROOT) = self._saved
+    SessionFixture.tearDown(self)
+
+  def _row(self, web_root):
+    return (self.URL, "file-based", settings.INJECTION_TYPE.BLIND, ";", "", "addr", "", "", "QZTAGX", "", "p", "", "GET",
+            0, 1, 0, 0, settings.INJECTION_LEVEL, "", "", "", "unix", "", web_root, "")
+
+  def test_the_same_root_without_its_trailing_separator_is_replayed(self):
+    menu.options.web_root = "/var/www/html"
+    session_handler.apply_stored_technique(self._row("/var/www/html/"))
+    self.assertEqual("/var/www/html/", settings.WEB_ROOT)
+
+  def test_another_root_still_forces_a_fresh_detection(self):
+    menu.options.web_root = "/srv/www"
+    self.assertRaises(session_handler.StoredWebRootConflict, session_handler.apply_stored_technique, self._row("/var/www/html/"))
 
 class AReplayUsesWhatTheFindingWasMadeWith(SessionFixture):
   """
@@ -422,6 +461,64 @@ class TheSessionKeysByTheSiteNotByHowItWasWritten(SessionFixture):
     session_handler.import_valid_credentials(url, "Basic", url, "admin", "old")
     session_handler.import_valid_credentials(url, "basic", url, "admin", "new")
     self.assertEqual("admin:new", session_handler.export_valid_credentials(url, "basic"))
+
+class AFindingIsResumedOnlyForTheAddressItWasMadeOn(SessionFixture):
+  """
+  An address is matched letter for letter, up to its query: the same path in another case can be
+  another script on the target, so a finding made for one is not replayed against the other.
+  """
+  URL = "http://t/App/run.php?addr=127.0.0.1"
+
+  def setUp(self):
+    SessionFixture.setUp(self)
+    self._tech = (menu.options.tech, menu.options.eval_sink, menu.options.oob)
+    menu.options.tech, menu.options.eval_sink, menu.options.oob = "", False, False
+    self.addCleanup(self._restore)
+    session_handler.import_injection_points(
+      self.URL, settings.INJECTION_TECHNIQUE.RESULTS_BASED, settings.INJECTION_TYPE.RESULTS_BASED_CI,
+      "", ";", True, "addr", "", "", "TAG", False, "127.0.0.1;echo TAG;", "GET", 0, 0, 0, 0, "1")
+
+  def _restore(self):
+    menu.options.tech, menu.options.eval_sink, menu.options.oob = self._tech
+
+  def _resumed(self, url):
+    return len(session_handler.load_stored_techniques(url, "addr", "GET"))
+
+  def test_the_address_it_was_made_on_resumes_it_with_or_without_a_query(self):
+    for url in (self.URL, "http://t/App/run.php?addr=other", "http://t/App/run.php"):
+      self.assertEqual(1, self._resumed(url), url)
+
+  def test_the_same_path_in_another_case_does_not(self):
+    for url in ("http://t/app/run.php?addr=1", "http://t/APP/RUN.PHP?addr=1", "http://t/App/Run.php?addr=1"):
+      self.assertEqual(0, self._resumed(url), url)
+
+  def test_a_longer_or_a_shorter_path_does_not_either(self):
+    for url in ("http://t/App/run.phpx?addr=1", "http://t/App/run.ph?addr=1", "http://t/App/run.php/x?addr=1"):
+      self.assertEqual(0, self._resumed(url), url)
+
+  def test_every_lookup_of_a_stored_finding_reads_the_address_the_same_way(self):
+    for url, wanted in ((self.URL, True), ("http://t/app/run.php?addr=1", False)):
+      self.assertEqual(wanted, bool(session_handler.applied_techniques(url, "GET", "addr")), url)
+
+  def test_a_finding_is_taken_back_only_on_the_address_it_was_made_on(self):
+    point = (settings.INJECTION_TECHNIQUE.RESULTS_BASED, "type", "addr", "payload", "GET", 1, "title")
+    table = session_handler.table_name(self.URL) + "_ip"
+    def rows():
+      with sqlite3.connect(settings.SESSION_FILE) as conn:
+        return conn.execute("SELECT COUNT(*) FROM \"" + table + "\";").fetchone()[0]
+    session_handler.discard_injection_points("http://t/app/run.php?addr=1", "GET", [point])
+    self.assertEqual(1, rows())
+    session_handler.discard_injection_points(self.URL, "GET", [point])
+    self.assertEqual(0, rows())
+
+  def test_a_wildcard_character_in_a_path_is_only_itself(self):
+    other = "http://t/a_b/run.php?addr=127.0.0.1"
+    session_handler.import_injection_points(
+      other, settings.INJECTION_TECHNIQUE.RESULTS_BASED, settings.INJECTION_TYPE.RESULTS_BASED_CI,
+      "", ";", True, "addr", "", "", "TAG", False, "127.0.0.1;echo TAG;", "GET", 0, 0, 0, 0, "1")
+    self.assertEqual(1, self._resumed(other))
+    self.assertEqual(0, self._resumed("http://t/aXb/run.php?addr=1"))
+    self.assertEqual(0, self._resumed("http://t/a%b/run.php?addr=1"))
 
 class TheSessionFileIsTheOwnersAlone(SessionFixture):
   def test_a_session_file_is_not_readable_by_others(self):
@@ -1258,3 +1355,27 @@ class AnOutputFileWrittenAgainIsDeletedAgain(SessionFixture):
     session_handler.mark_file_deleted(self.ADDRESS, settings.INJECTION_TECHNIQUE.FILE_BASED, "addr", "POST")
     session_handler.mark_file_written(self.ADDRESS, settings.INJECTION_TECHNIQUE.RESULTS_BASED, "addr", "POST")
     self.assertTrue(session_handler.check_file_deleted(self.ADDRESS, settings.INJECTION_TECHNIQUE.FILE_BASED, "addr", "POST"))
+
+class ACorruptSessionFileIsReplacedWhenFlushed(SessionFixture):
+  """
+  '--flush-session' only emptied the tables of the session file, so a file that was not a session at
+  all could not be flushed: the run went on with it, failed at the first finding it stored, and told
+  the user to flush the session - the switch that had just failed.
+  """
+  def test_a_corrupt_file_is_removed_and_a_new_one_works(self):
+    with open(settings.SESSION_FILE, "wb") as f:
+      f.write(os.urandom(4096))
+    session_handler.flush()
+    with session_handler._session_connection() as conn:
+      conn.execute("CREATE TABLE t (a TEXT)")
+      conn.commit()
+    self.assertEqual(0o600, os.stat(settings.SESSION_FILE).st_mode & 0o777)
+    self.assertIn("so it was removed and a new one is started", settings.strip_ansi_codes("".join(self.said)))
+
+  def test_a_session_file_that_reads_is_flushed_and_kept(self):
+    with session_handler._session_connection() as conn:
+      conn.execute("CREATE TABLE t (a TEXT)")
+      conn.commit()
+    session_handler.flush()
+    self.assertTrue(os.path.isfile(settings.SESSION_FILE))
+    self.assertNotIn("removed", settings.strip_ansi_codes("".join(self.said)))

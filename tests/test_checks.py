@@ -25,6 +25,128 @@ from src.utils import settings
 from src.core.controller import checks
 from src.core.parse import cmdline as menu
 
+class APercentSequenceInATypedCommandIsSaidNotChanged(unittest.TestCase):
+  """
+  A '%' and two hex digits in the command the user typed is sent as it is - the payloads write their
+  own such sequences - so the target decodes it into a byte: 'printf '%02d' 5' ran with a byte in
+  place of '%02', and on Windows 'echo %CD%' with one in place of '%CD', with nothing said. What is
+  sent stays the same; the user is told, and told how to write the text itself.
+  """
+  def setUp(self):
+    self._state = (settings.USER_TYPED_CMD, menu.options.skip_urlencode, set(settings._PRINTED_ONCE_MESSAGES))
+    menu.options.skip_urlencode = False
+    settings._PRINTED_ONCE_MESSAGES.clear()
+
+  def tearDown(self):
+    settings.USER_TYPED_CMD, menu.options.skip_urlencode = self._state[0], self._state[1]
+    settings._PRINTED_ONCE_MESSAGES.clear()
+    settings._PRINTED_ONCE_MESSAGES.update(self._state[2])
+
+  def _encoded(self, typed, payload):
+    said = []
+    settings.USER_TYPED_CMD = typed
+    with mock.patch.object(settings, "print_data_to_stdout", side_effect=said.append):
+      sent = checks.encode_payload(payload)
+    return sent, "".join(said)
+
+  def test_what_is_sent_is_unchanged(self):
+    for typed, sent in (("printf '%02d' 5", "printf%20%27%02d%27%205"), ("echo %CD%", "echo%20%CD%25"),
+                        ("date +%d", "date%20%2B%25d"), ("echo 100%", "echo%20100%25"), ("printf '%2502d' 5", "printf%20%27%2502d%27%205")):
+      self.assertEqual(sent, self._encoded(typed, ";" + typed)[0][3:], typed)
+
+  def test_a_sequence_the_target_decodes_is_said(self):
+    said = self._encoded("printf '%02d' 5", ";printf '%02d' 5")[1]
+    self.assertIn("'%02' in the command 'printf '%02d' 5' as an encoded byte", said)
+    self.assertIn("Write '%2502' to send the text itself.", said)
+
+  def test_a_windows_variable_that_reads_as_hex_is_said(self):
+    said = self._encoded("echo %CD% %DATE%", "&echo %CD% %DATE%")[1]
+    self.assertIn("'%CD', '%DA'", said)
+    self.assertIn("'%25CD', '%25DA'", said)
+
+  def test_text_with_no_such_sequence_says_nothing(self):
+    for typed in ("echo %USERNAME%", "date +%d", "echo 100%", "printf '%2502d' 5", "id"):
+      self.assertEqual("", self._encoded(typed, ";" + typed)[1], typed)
+
+  def test_a_command_of_commix_own_says_nothing(self):
+    self.assertEqual("", self._encoded(None, ";printf '%02d' 5")[1])
+
+  def test_a_sequence_a_tamper_script_took_out_says_nothing(self):
+    self.assertEqual("", self._encoded("printf '%02d' 5", ";ZWNobyAlMDJk")[1])
+
+  def test_it_is_said_with_the_encoding_skipped_too(self):
+    menu.options.skip_urlencode = True
+    sent, said = self._encoded("printf '%02d' 5", ";printf '%02d' 5")
+    self.assertEqual(";printf '%02d' 5", sent)
+    self.assertIn("'%02'", said)
+
+  def test_a_second_order_request_says_nothing(self):
+    settings.set_side_request("second_order", True)
+    try:
+      self.assertEqual("", self._encoded("printf '%02d' 5", ";printf '%02d' 5")[1])
+    finally:
+      settings.set_side_request("second_order", False)
+
+  def test_it_is_said_once_for_a_command(self):
+    settings.USER_TYPED_CMD = "printf '%02d' 5"
+    said = []
+    with mock.patch.object(settings, "print_data_to_stdout", side_effect=said.append):
+      for _ in range(3):
+        checks.encode_payload(";printf '%02d' 5")
+    self.assertEqual(1, len(said))
+
+  def test_the_typed_command_is_known_only_while_it_runs(self):
+    seen = []
+    state = menu.options.os_cmd
+    menu.options.os_cmd = "printf '%02d' 5"
+    try:
+      with mock.patch.object(checks, "print_enumenation"), mock.patch.object(checks, "print_single_os_cmd"):
+        checks.run_single_os_cmd(lambda cmd: seen.append(settings.USER_TYPED_CMD) or "", None)
+    finally:
+      menu.options.os_cmd = state
+    self.assertEqual(["printf '%02d' 5"], seen)
+    self.assertIsNone(settings.USER_TYPED_CMD)
+
+class TheProtectionProbeIsSentWithTheHeadersTheRunWasGiven(unittest.TestCase):
+  """
+  The probe is read against the page an ordinary request was answered with. A header the run marked
+  for injection was left off it, so it went out as the library's own client and with no referer or
+  host - a request no ordinary one resembles, which is what a protection answers differently.
+  """
+  def setUp(self):
+    names = ("agent", "referer", "host", "cookie")
+    self._options = dict((name, getattr(menu.options, name)) for name in names)
+    self._flags = (settings.USER_AGENT_INJECTION, settings.REFERER_INJECTION, settings.HOST_INJECTION)
+    menu.options.agent, menu.options.referer, menu.options.host, menu.options.cookie = "UAcustom*", "http://r.example/*", "h.example*", None
+
+  def tearDown(self):
+    for name, value in self._options.items():
+      setattr(menu.options, name, value)
+    settings.USER_AGENT_INJECTION, settings.REFERER_INJECTION, settings.HOST_INJECTION = self._flags
+
+  def _probe(self):
+    import io, contextlib
+    with contextlib.redirect_stdout(io.StringIO()):
+      request, _ = checks.check_waf("http://t.example/a?q=1", "GET")
+    return dict((name.lower(), value) for name, value in request.headers.items())
+
+  def test_a_marked_header_is_sent_without_its_marker(self):
+    settings.USER_AGENT_INJECTION = settings.REFERER_INJECTION = settings.HOST_INJECTION = True
+    sent = self._probe()
+    self.assertEqual("UAcustom", sent.get("user-agent"))
+    self.assertEqual("http://r.example/", sent.get("referer"))
+    self.assertEqual("h.example", sent.get("host"))
+
+  def test_an_unmarked_run_sends_the_same(self):
+    settings.USER_AGENT_INJECTION = settings.REFERER_INJECTION = settings.HOST_INJECTION = None
+    sent = self._probe()
+    self.assertEqual(("UAcustom", "http://r.example/", "h.example"), (sent.get("user-agent"), sent.get("referer"), sent.get("host")))
+
+  def test_the_flags_are_as_they_were_afterwards(self):
+    settings.USER_AGENT_INJECTION, settings.REFERER_INJECTION, settings.HOST_INJECTION = True, None, True
+    self._probe()
+    self.assertEqual((True, None, True), (settings.USER_AGENT_INJECTION, settings.REFERER_INJECTION, settings.HOST_INJECTION))
+
 class WhatTheOutputHasAlreadyTurnedOutToBeMadeOf(unittest.TestCase):
   """
   A byte bisected out of the whole pool every time pays no attention to the ones already read, so
@@ -405,6 +527,47 @@ class BooleanOracleNoise(unittest.TestCase):
     checks.find_dynamic_content(true_page, self.page("0.031/0.052/0.061/0.011"))
     self.assertTrue(settings.DYNAMIC_MARKINGS)
     self.assertFalse(checks.calibrate_boolean_oracle(true_page, false_page))
+
+class ATimeFindingIsAskedAgainWithTheDelayItWasFoundWith(unittest.TestCase):
+  """
+  The re-check of a time-based finding waits at least the minimum safe delay, which a slow target raises.
+  """
+  def _asked_delay(self, timesec, target_time):
+    from src.core.controller import injector
+    from src.utils import session_handler
+    asked = []
+    real = (checks._boolean_reasked, injector.false_positive_check, settings.print_data_to_stdout, session_handler.discard_injection_points)
+    state = (settings.CONFIRMED_INJECTION_POINTS, settings.CONFIRMED_BOUNDARY, settings.CHECKING_PARAMETER, settings.LOAD_SESSION,
+             settings.URL_TIME_RESPONSE, settings.UNSTABLE_REQUEST_CHOICE, settings.TIME_RELATED_ATTACK)
+    checks._boolean_reasked = lambda *args: False
+    injector.false_positive_check = lambda *args, **kwargs: asked.append(args[6]) or (0, "1")
+    settings.print_data_to_stdout = lambda text: None
+    session_handler.discard_injection_points = lambda *args: None
+    try:
+      settings.CHECKING_PARAMETER, settings.LOAD_SESSION = "GET parameter 'addr'", False
+      settings.URL_TIME_RESPONSE, settings.UNSTABLE_REQUEST_CHOICE = target_time, False
+      settings.CONFIRMED_BOUNDARY = {settings.CHECKING_PARAMETER: ("", "", ";", " ")}
+      settings.CONFIRMED_INJECTION_POINTS = [(settings.INJECTION_TECHNIQUE.TIME_BASED, "type", "addr", "", "GET", 1, None)]
+      checks.final_false_positive_check("http://t/", "GET", "addr", timesec, 0)
+    finally:
+      checks._boolean_reasked, injector.false_positive_check, settings.print_data_to_stdout, session_handler.discard_injection_points = real
+      (settings.CONFIRMED_INJECTION_POINTS, settings.CONFIRMED_BOUNDARY, settings.CHECKING_PARAMETER, settings.LOAD_SESSION,
+       settings.URL_TIME_RESPONSE, settings.UNSTABLE_REQUEST_CHOICE, settings.TIME_RELATED_ATTACK) = state
+    return asked
+
+  def test_a_target_slower_than_the_delay_asked_for_raises_it(self):
+    asked = self._asked_delay(2, 3)
+    self.assertEqual([3 + settings.TIME_DELAY_STEP * 2], asked[:1])
+    self.assertGreater(asked[0], 3)
+
+  def test_a_delay_above_the_minimum_is_kept(self):
+    self.assertEqual([30], self._asked_delay(30, 3)[:1])
+
+  def test_a_fast_target_is_asked_at_the_least_safe_delay(self):
+    self.assertEqual([max(2, settings.MIN_SAFE_TIMESEC)], self._asked_delay(2, 0)[:1])
+
+  def test_no_delay_given_is_the_least_safe_one(self):
+    self.assertEqual([settings.MIN_SAFE_TIMESEC], self._asked_delay(0, 0)[:1])
 
 class ReAskedTechniques(unittest.TestCase):
   """
@@ -1421,7 +1584,7 @@ class ALowFixesInTheChecks(unittest.TestCase):
     from src.core.controller import injector
     tag = "ABCDEF"
     page = "<p>" + tag + tag + "root" + tag + tag + " </p><i>last</i> " + tag + tag + "root" + tag + tag + " "
-    served = type("Served", (object,), {"read": lambda s: page.encode(), "close": lambda s: None,
+    served = type("Served", (object,), {"read": lambda s, *amt: page.encode(), "close": lambda s: None,
                                         "info": lambda s: {"Content-Type": "text/html", "Content-Encoding": ""}})()
     self.assertEqual(["root", "root"], injector.injection_results(served, tag, "id", settings.INJECTION_TECHNIQUE.RESULTS_BASED, "", "", 0))
 
@@ -4520,7 +4683,7 @@ class AnOutputIsPutBackAsBytesOnlyWhereItWasReadAsBytes(unittest.TestCase):
   def _response(self, charset, body=b""):
     served = type("Served", (object,), {})()
     served.info = lambda: {"Content-Encoding": "", "Content-Type": "text/plain; charset=" + charset}
-    served.read = lambda: body
+    served.read = lambda *amt: body
     served.close = lambda: None
     return served
 

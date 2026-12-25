@@ -383,7 +383,7 @@ def init_injection(url):
   settings.SKIP_COMMAND_INJECTIONS = False
 
   # Reset injection checker and technique flags
-  settings.PENDING_FILE_CLEANUPS = {}
+  logs.name_files_left_behind()
   settings.CONFIRMED_INJECTION_POINTS = []
   settings.PENDING_POST_DETECTION_ACTIONS = []
   settings.ORACLE_STATES = {}

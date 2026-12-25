@@ -77,12 +77,6 @@ same point.
 URL_UP_TO_QUERY = "CASE WHEN instr(url, '?') > 0 THEN substr(url, 1, instr(url, '?') - 1) ELSE url END"
 
 """
-Escape SQL LIKE wildcard characters so they're matched literally.
-"""
-def escape_like(value):
-  return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
-
-"""
 Check whether the given table exists in the session database.
 """
 def table_exists(conn, table):
@@ -96,12 +90,11 @@ def sha1_hash(text):
   return hashlib.sha1(text.encode('utf-8')).hexdigest()
 
 """
-How a stored row is matched to a URL: the address without its query string, either stored as it is
-or followed by one - so a row kept for '/abc' is not handed back for '/a'.
+How a stored row is matched to a URL: the address without its query string, letter for letter - so a
+row kept for '/abc' is not handed back for '/a', nor one kept for '/App' for '/app'.
 """
 def url_match(url):
-  base_url = split_url(url)
-  return "(url = ? OR url LIKE ? ESCAPE '\\')", (base_url, escape_like(base_url) + "?%")
+  return "(" + URL_UP_TO_QUERY + " = ?)", (split_url(url),)
 
 """
 Restore a value the session stored, unless this run was given one of its own on the command line -
@@ -263,8 +256,15 @@ def flush():
           conn.execute("DROP TABLE IF EXISTS " + table)
         conn.commit()
     except (sqlite3.OperationalError, sqlite3.DatabaseError) as err_msg:
-      err_msg = "Unable to flush the session file. " + str(err_msg)
-      settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
+      # A file that cannot be read as a session holds nothing to keep: removed, a new one is started in its place.
+      try:
+        os.remove(settings.SESSION_FILE)
+        _SECURED_SESSION_FILES.discard(settings.SESSION_FILE)
+        warn_msg = "The session file ('" + settings.SESSION_FILE + "') could not be read (" + str(err_msg) + "), so it was removed and a new one is started."
+        settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+      except OSError:
+        err_msg = "Unable to flush the session file. " + str(err_msg)
+        settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
   else:
     if settings.VERBOSITY_LEVEL != 0:
       warn_msg = "Skipping flushing the stored session, as the session file does not exist."
@@ -344,10 +344,11 @@ def clear(url):
       if conn.execute("SELECT name FROM sqlite_master WHERE name = ? AND type = 'table';", (table,)).fetchone() is None:
         return
 
-      # The same name in the address and in the body are two points, which the address up to its query does not tell apart.
+      # The same name in the address and in the body are two points, which the address up to its query does not tell apart; command and code injection found through one technique are two findings.
       _ensure_place(conn, table)
+      _ensure_columns(conn, table, (("injection_type", "VARCHAR"),))
       query = ("SELECT MAX(id) FROM \"" + table + "\" GROUP BY " + URL_UP_TO_QUERY +
-               ", technique, vuln_parameter, http_header, http_request_method, place;")
+               ", technique, injection_type, vuln_parameter, http_header, http_request_method, place;")
       cursor = conn.execute(query)
 
       # Collect the ids to keep as strings
@@ -698,8 +699,8 @@ def check_stored_injection_points(url, check_parameter, http_request_method, pla
       _ensure_place(conn, table)
       in_place, place_params = place_clause(place)
       base_url = split_url(url)
-      query = "SELECT * FROM \"" + table + "\" WHERE (url = ? OR url LIKE ? ESCAPE '\\')" + in_place + ";"
-      cursor.execute(query, (base_url, escape_like(base_url) + "?%") + place_params)
+      query = "SELECT * FROM \"" + table + "\" WHERE (" + URL_UP_TO_QUERY + " = ?)" + in_place + ";"
+      cursor.execute(query, (base_url,) + place_params)
       sessions = cursor.fetchall()
 
       for session in sessions:
@@ -765,8 +766,8 @@ def stored_eval_language(url, check_parameter, http_request_method, place=None):
         return None
       in_place, place_params = place_clause(place)
       base_url = split_url(url)
-      query = "SELECT technique, injection_type, vuln_parameter, http_header, eval_language FROM \"" + table + "\" WHERE (url = ? OR url LIKE ? ESCAPE '\\') AND http_request_method = ?" + in_place + ";"
-      for technique, injection_type, vuln_parameter, http_header, language in conn.execute(query, (base_url, escape_like(base_url) + "?%", http_request_method) + place_params).fetchall():
+      query = "SELECT technique, injection_type, vuln_parameter, http_header, eval_language FROM \"" + table + "\" WHERE (" + URL_UP_TO_QUERY + " = ?) AND http_request_method = ?" + in_place + ";"
+      for technique, injection_type, vuln_parameter, http_header, language in conn.execute(query, (base_url, http_request_method) + place_params).fetchall():
         if check_parameter not in (vuln_parameter, http_header) or language not in settings.SUPPORTED_EVAL_LANGUAGES:
           continue
         letter, letter_is_eval = technique_selection(technique, injection_type)
@@ -791,8 +792,8 @@ def load_stored_techniques(url, check_parameter, http_request_method, place=None
       _ensure_place(conn, table)
       in_place, place_params = place_clause(place)
       base_url = split_url(url)
-      query = "SELECT * FROM \"" + table + "\" WHERE (url = ? OR url LIKE ? ESCAPE '\\') AND http_request_method = ?" + in_place + ";"
-      cursor.execute(query, (base_url, escape_like(base_url) + "?%", http_request_method) + place_params)
+      query = "SELECT * FROM \"" + table + "\" WHERE (" + URL_UP_TO_QUERY + " = ?) AND http_request_method = ?" + in_place + ";"
+      cursor.execute(query, (base_url, http_request_method) + place_params)
 
       for session in cursor.fetchall():
         row = session[1:]
@@ -905,7 +906,8 @@ def apply_stored_technique(row, current_url=None):
     # explicit '--web-root' naming a different one cannot be honored by replaying that payload
     # verbatim, so the stored technique is dropped instead of either value silently losing to the
     # other; it is found again fresh, against the directory just given.
-    if settings.USER_APPLIED_WEB_ROOT and str(menu.options.web_root) != str(web_root):
+    # Compared as directories, since the root given and the one stored differ in a trailing separator alone.
+    if settings.USER_APPLIED_WEB_ROOT and checks.normalize_target_dir(str(menu.options.web_root)) != checks.normalize_target_dir(str(web_root)):
       warn_msg = ("The stored session was found using the document root '" + web_root + "', which "
                   "differs from the '--web-root' value provided now ('" + str(menu.options.web_root) +
                   "'). Forcing a fresh detection of the file-based technique to use it.")

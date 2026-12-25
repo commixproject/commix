@@ -47,7 +47,7 @@ def capture_original_page(response):
   if response is None or isinstance(response, bool):
     return None
   try:
-    raw_body = response.read()
+    raw_body = response.read(settings.MAX_PAGE_SIZE)
   except Exception:
     return None
   response.read = (lambda _b: lambda *a, **kw: _b)(raw_body)
@@ -92,7 +92,7 @@ def is_url_content_stable(url, response=None, fetch_time=None, http_request_meth
     else:
       first_response = _sample()
       try:
-        raw_body = first_response.read()
+        raw_body = first_response.read(settings.MAX_PAGE_SIZE)
         first_response_content = raw_body.strip()
         settings.ORIGINAL_PAGE = checks.decode_page_body(raw_body, first_response)
       finally:
@@ -107,7 +107,7 @@ def is_url_content_stable(url, response=None, fetch_time=None, http_request_meth
 
     second_response = _sample()
     try:
-      raw_second_body = second_response.read()
+      raw_second_body = second_response.read(settings.MAX_PAGE_SIZE)
       second_response_content = raw_second_body.strip()
       second_page = checks.decode_page_body(raw_second_body, second_response)
     finally:
@@ -165,7 +165,7 @@ def is_url_content_stable(url, response=None, fetch_time=None, http_request_meth
       try:
         third_response = _sample()
         try:
-          third_page = checks.decode_page_body(third_response.read(), third_response)
+          third_page = checks.decode_page_body(third_response.read(settings.MAX_PAGE_SIZE), third_response)
         finally:
           third_response.close()
         third_ratio = checks.page_ratio(settings.ORIGINAL_PAGE_COMPARABLE,
@@ -255,7 +255,7 @@ def page_without_payload(url, http_request_method):
     _attach_injection_point_placeholder(request)
     headers.apply_request_policy()
     response = headers.send_raw(request)
-    return checks.decode_page_body(response.read(), response)
+    return checks.decode_page_body(response.read(settings.MAX_PAGE_SIZE), response)
   except Exception:
     return None
 
@@ -288,7 +288,7 @@ def quick_response_time_sample(url, http_request_method):
         raise
       response = err
     # The whole answer, as a probe's is read: a page that takes long to arrive is part of what a request costs.
-    response.read()
+    response.read(settings.MAX_PAGE_SIZE)
     response.close()
     return time.time() - start
   except Exception:
@@ -318,7 +318,7 @@ def _measure_response_time_with_auth_handling(url, http_request_method):
   try:
     response = headers.send_raw(request, policy=False)
     # The whole answer, as a probe's is read: a page that takes long to arrive is part of what a request costs.
-    response.read()
+    response.read(settings.MAX_PAGE_SIZE)
     response.close()
   except _http_client.InvalidURL as err_msg:
     settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
@@ -885,7 +885,7 @@ def retry_on_undesired_content(request, response):
   attempts = 0
   while True:
     try:
-      body = response.read()
+      body = response.read(settings.MAX_PAGE_SIZE)
     except Exception:
       return response
     """
@@ -1182,7 +1182,7 @@ def encoding_detection(response):
 
   try:
     # Read once
-    content_bytes = response.read()
+    content_bytes = response.read(settings.MAX_PAGE_SIZE)
     try:
       content_text = content_bytes[:1024].decode("utf-8", errors="ignore")
     except (Exception, SystemExit):

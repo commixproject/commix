@@ -1081,6 +1081,26 @@ class ADelayWrittenWithTimeoutEndsAsSleepDid(unittest.TestCase):
   def test_a_scaled_delay_is_negated_too(self):
     self.assertEqual(";! timeout $((5*(6==${#X}))).01 ping localhost;", self._tamper(";sleep $((5*(6==${#X})));"))
 
+  def test_a_scaled_delay_comparing_a_command_substitution_is_rewritten(self):
+    self.assertEqual("&! timeout $((5*(6==$(printf 6)))).01 ping localhost&", self._tamper("&sleep $((5*(6==$(printf 6))))&"))
+
+  def test_no_builder_leaves_a_sleep_behind(self):
+    from src.core.techniques.time_based import tb_payloads as tb
+    from src.core.techniques.tempfile_based import tfb_payloads as tfb
+    builders = (lambda s: tb.decision(s, "QZTAGX", 6, 5, "GET"), lambda s: tb.condition_check(s, "[ 1 -eq 1 ]", 5, "GET"),
+                lambda s: tb.cmd_execution(s, "id", 6, 5, "GET"), lambda s: tb.get_length(s, "id", 6, 5, "GET"),
+                lambda s: tb.get_char(s, "id", 1, 97, 5, "GET"), lambda s: tfb.decision(s, 1, "QZTAGX", "/tmp/o.txt", 5, "GET"),
+                lambda s: tfb.condition_check(s, "[ 1 -eq 1 ]", 5, "GET"), lambda s: tfb.cmd_execution(s, "id", 3, "/tmp/o.txt", 5, "GET"),
+                lambda s: tfb.get_char(s, "/tmp/o.txt", 1, 97, 5, "GET"))
+    left = []
+    for prefix, suffix in (("$(", ")"), (settings.BACKTICK_SUBSTITUTION, settings.BACKTICK_SUBSTITUTION)):
+      settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX = prefix, suffix
+      for number, build in enumerate(builders):
+        for separator in (";", "&", "&&", "|", "||", "\n"):
+          if re.search(r"(?<![.\w])sleep(?!\w)", self._tamper(build(separator))):
+            left.append((prefix, number, separator))
+    self.assertEqual([], left)
+
   def test_the_negation_keeps_a_gap_the_shell_reads_under_ifs(self):
     from src.core.controller import checks
     written = checks.tamper_outside_quoted_text(self._tamper(";sleep 10;"), lambda part: checks.tamper_blanks(part, "${IFS}"))

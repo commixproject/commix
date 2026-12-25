@@ -159,3 +159,86 @@ class ReachingTheTimeLimitEndsTheRunOneWay(unittest.TestCase):
 
   def test_the_moment_it_counts_from_is_kept_for_every_target(self):
     self.assertIn("TIME_LIMIT_START", settings.RUN_WIDE_STATE)
+
+class AFileLeftOnTheTargetIsNamedWhenTheRunEndsEarly(unittest.TestCase):
+  """
+  A file-based or tempfile-based run leaves its output file on the target until it removes it. A run
+  ended by Ctrl-C, by a termination signal or by '--time-limit' skipped that removal and said nothing,
+  so the file stayed on the target unknown to the user.
+  """
+  class _Ended(Exception):
+    pass
+
+  def setUp(self):
+    from src.core.controller import checks
+    from src.utils import common
+    self.checks, self.common = checks, common
+    self._state = (logs.os._exit, logs.write_report, settings.print_data_to_stdout, menu.options.time_limit,
+                   checks.save_cmd_history, checks.assessment_phase, logs.print_logs_notification, common.show_http_error_codes,
+                   checks.exit, settings.UNVERIFIED_PASS, settings.LOAD_SESSION, dict(settings.PENDING_FILE_CLEANUPS), list(settings.LEFTOVER_FILES))
+    self.said, self.removed = [], []
+    settings.print_data_to_stdout = self.said.append
+    logs.write_report = lambda *a: None
+    def _exit(*a):
+      raise self._Ended()
+    logs.os._exit = _exit
+    checks.save_cmd_history = checks.assessment_phase = lambda *a: ""
+    logs.print_logs_notification = common.show_http_error_codes = lambda *a: None
+    checks.exit = lambda *a: self._Ended()
+    settings.UNVERIFIED_PASS, settings.LOAD_SESSION = None, False
+    self._web_root, settings.WEB_ROOT = settings.WEB_ROOT, "/var/www/html/"
+    settings.PENDING_FILE_CLEANUPS.clear()
+    del settings.LEFTOVER_FILES[:]
+    settings.PENDING_FILE_CLEANUPS["ABCDEF.txt"] = lambda: self.removed.append("ABCDEF.txt")
+
+  def tearDown(self):
+    (logs.os._exit, logs.write_report, settings.print_data_to_stdout, menu.options.time_limit,
+     self.checks.save_cmd_history, self.checks.assessment_phase, logs.print_logs_notification, self.common.show_http_error_codes,
+     self.checks.exit, settings.UNVERIFIED_PASS, settings.LOAD_SESSION, pending, left) = self._state
+    settings.PENDING_FILE_CLEANUPS.clear()
+    settings.PENDING_FILE_CLEANUPS.update(pending)
+    settings.LEFTOVER_FILES[:] = left
+    settings.WEB_ROOT = self._web_root
+
+  def _named(self):
+    return "Files left behind on the target: '/var/www/html/ABCDEF.txt'." in settings.strip_ansi_codes("".join(self.said))
+
+  def test_the_time_limit_names_the_file_and_sends_nothing_more(self):
+    menu.options.time_limit = 5
+    with self.assertRaises(self._Ended):
+      logs.time_limit_reached()
+    self.assertTrue(self._named())
+    self.assertEqual([], self.removed)
+    self.assertEqual({}, settings.PENDING_FILE_CLEANUPS)
+
+  def test_a_termination_signal_names_the_file_before_the_process_ends(self):
+    import inspect
+    from src.core import startup
+    source = inspect.getsource(startup)
+    handler = source[source.index("def _terminated("):]
+    handler = handler[:handler.index("os._exit(")]
+    self.assertIn("logs.name_files_left_behind()", handler)
+
+  def test_quitting_with_ctrl_c_removes_the_file(self):
+    with self.assertRaises(self._Ended):
+      self.checks.user_aborted("f", "http://t/")
+    self.assertEqual(["ABCDEF.txt"], self.removed)
+    self.assertFalse(self._named())
+    self.assertEqual({}, settings.PENDING_FILE_CLEANUPS)
+
+  def test_a_removal_cut_short_is_named_and_not_tried_again(self):
+    tries = []
+    def _cut_short():
+      tries.append(1)
+      raise KeyboardInterrupt()
+    settings.PENDING_FILE_CLEANUPS["ABCDEF.txt"] = _cut_short
+    with self.assertRaises(self._Ended):
+      self.checks.user_aborted("f", "http://t/")
+    self.assertEqual([1], tries)
+    self.assertTrue(self._named())
+
+  def test_the_next_target_names_what_the_last_one_left(self):
+    from src.core import main
+    source = __import__("inspect").getsource(main.init_injection)
+    self.assertIn("logs.name_files_left_behind()", source)
+    self.assertNotIn("PENDING_FILE_CLEANUPS = {}", source)

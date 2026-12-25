@@ -52,7 +52,7 @@ from src.thirdparty.six.moves import urllib as _urllib
 from src.thirdparty.six.moves import http_client as _http_client
 from src.thirdparty.six.moves import html_parser as _html_parser
 from src.thirdparty.colorama import Style, Fore
-from src.thirdparty.flatten_json.flatten_json import flatten, unflatten_list
+from src.thirdparty.flatten_json.flatten_json import flatten
 
 try:
   if settings.PLATFORM == "mac":
@@ -217,7 +217,13 @@ def check_waf(url, http_request_method):
     request = _urllib.request.Request(remove_tags(url), remove_tags(settings.USER_DEFINED_POST_DATA).encode(), method=http_request_method)
   else:
     request = _urllib.request.Request(remove_tags(url), method=http_request_method)
-  headers.do_check(request)
+  # Sent with the headers the run was given, a marked one with its marker taken out: the probe is read against the page an ordinary request got, and one that left them out is no longer that request.
+  marked = (settings.USER_AGENT_INJECTION, settings.REFERER_INJECTION, settings.HOST_INJECTION)
+  settings.USER_AGENT_INJECTION = settings.REFERER_INJECTION = settings.HOST_INJECTION = None
+  try:
+    headers.do_check(request)
+  finally:
+    settings.USER_AGENT_INJECTION, settings.REFERER_INJECTION, settings.HOST_INJECTION = marked
   return request, url
 
 """
@@ -324,10 +330,8 @@ def final_false_positive_check(url, http_request_method, check_parameter, timese
   if not output and file_rows:
     output = tfb_handler.oracle_reasked(url, file_rows[0][2], separator, settings.BOOLEAN_RECHECK_PAIRS)
   if not output and time_rows:
-    # A delay of 0 is what settings.TIMESEC sits at until some technique asks for a real one - a
-    # purely blind confirmation found through boolean-based alone never did, so the sleep this litmus
-    # measures needs the same safe minimum any other first ask for a delay would get.
-    timesec = timesec or settings.MIN_SAFE_TIMESEC
+    # Never below the minimum safe delay the technique itself used: a shorter one hides inside a slow target's own time.
+    timesec = max(timesec or 0, min_safe_timesec())
     # The executor hands back elapsed time only while this flag is set - unset it hands back the raw
     # response instead, which is all the litmus this reuses was ever written to read.
     previous = settings.TIME_RELATED_ATTACK
@@ -1029,6 +1033,7 @@ def user_aborted(filename, url):
   if settings.LOAD_SESSION and not settings.LOGS_NOTIFICATION_SHOWN:
     settings.LOGS_NOTIFICATION_SHOWN = True
     logs.logs_notification(filename)
+  run_pending_cleanups()
   logs.print_logs_notification(filename, url)
   common.show_http_error_codes()
   raise exit()
@@ -2043,7 +2048,8 @@ def page_text_percent(page):
 
 def process_page_content(response, action, guard=None):
   try:
-    page = response.read()
+    # No further than a page may reach, as on the way a page is first read: an error page is a page too.
+    page = response.read(settings.MAX_PAGE_SIZE)
   except _http_client.IncompleteRead as err_msg:
     requests.request_failed(err_msg)
     page = err_msg.partial
@@ -3154,6 +3160,28 @@ def note_evaluated_language(*banners):
           settings.IDENTIFIED_EVAL_LANGUAGE = language
           return
 
+"""
+Said where a command the user typed carries a '%' and two hex digits into a carrier the target URL-decodes.
+
+The payload keeps every such sequence as it is, because the payloads write their own: so the user's
+'%02' arrives as the byte it encodes, and 'printf '%02d' 5' runs with that byte where the '%02' was -
+as 'echo %CD%' does on Windows. What is sent is left as it is; the user is told how to write the text itself. A '%25' is
+already that.
+"""
+def warn_decoded_sequences(payload):
+  typed = settings.USER_TYPED_CMD
+  if not typed or settings.in_side_request("second_order"):
+    return
+  sequences = []
+  for sequence in re.findall(r"%[0-9a-fA-F]{2}", typed):
+    if sequence != "%25" and sequence in payload and sequence not in sequences:
+      sequences.append(sequence)
+  if sequences:
+    warn_msg = "The target reads " + ", ".join("'" + sequence + "'" for sequence in sequences) + " in the command '" + typed + "' as "
+    warn_msg += ("encoded bytes" if len(sequences) > 1 else "an encoded byte") + ", not as text. Write "
+    warn_msg += ", ".join("'%25" + sequence[1:] + "'" for sequence in sequences) + " to send the text itself."
+    settings.print_once(warn_msg)
+
 def encode_payload(payload, url=None):
   """
   A payload, encoded for a carrier that is URL-encoded.
@@ -3166,6 +3194,7 @@ def encode_payload(payload, url=None):
   So a '%' with no two hex digits behind it is made '%25' first, whoever wrote it: no tamper script
   writes an escape that is not one, and an escape that is one ('%XX') is left as it is.
   """
+  warn_decoded_sequences(payload)
   # Sent as written, where the target is one that decodes what it is given a second time - or does
   # not decode it at all.
   if menu.options.skip_urlencode:
@@ -6006,15 +6035,74 @@ def format_json(data):
   nested_json_msg(data)
   indent, separators, line_ending = settings.JSON_FORMATTING
   # A newline inside a value is written escaped, so every one left is the layout's.
-  return json.dumps(data, indent=indent, ensure_ascii=False, separators=separators).replace(settings.END_LINE.LF, line_ending)
+  data = json.dumps(data, indent=indent, ensure_ascii=False, separators=separators).replace(settings.END_LINE.LF, line_ending)
+  # A pair is read back as the one character it stands for, so a surrogate left is one alone, which no codec writes: it is put back escaped, as it came.
+  return re.sub(u"[\ud800-\udfff]", lambda match: "\\u" + format(ord(match.group(0)), "04x"), data)
+
+"""
+Put back the self-closing elements of the body as it was supplied. Each was written out as an empty pair to
+be tested, and one nothing was put into is not the one under test, so it goes out as the user wrote it.
+The empty pairs of the data are the empty elements of the body in their order, but for the one under test,
+which now holds the payload: it is the one the tag stood in.
+"""
+def restore_self_closing(data):
+  original = settings.USER_DEFINED_POST_DATA
+  if not original:
+    return data
+  elements = re.compile(settings.XML_SELF_CLOSING_REGEX + r"|<([^\s/>]+)([^>]*)></\3>")
+  pairs = re.compile(r"<([^\s/>]+)[^>]*></\1>")
+  # The text of each empty element of the body as written when it was self-closing, none when it was written as a pair.
+  written = [match.group(0) if match.group(1) else None for match in elements.finditer(original)]
+  if not any(written):
+    return data
+  found = list(pairs.finditer(data))
+  under_test = None
+  if len(written) - len(found) == 1:
+    tagged = menu.options.data or ""
+    if settings.INJECT_TAG not in tagged:
+      return data
+    under_test = len(pairs.findall(tagged[:tagged.index(settings.INJECT_TAG)]))
+  elif len(written) != len(found):
+    return data
+  for index in reversed(range(len(found))):
+    element = written[index + 1 if under_test is not None and index >= under_test else index]
+    if element:
+      data = data[:found[index].start()] + element + data[found[index].end():]
+  return data
+
+"""
+Which recorded boundary sat inside the element under test, where that element was written as an empty pair.
+
+The '><' between '<x>' and '</x>' is a boundary of the body as written, and once the pair holds the
+payload it is gone - one boundary short, the layout was not put back at all. The element is found by
+its place among the empty elements of the body, the way the self-closing ones are.
+"""
+def filled_empty_pair(original):
+  tagged = menu.options.data or ""
+  if not original or settings.INJECT_TAG not in tagged:
+    return None
+  elements = list(re.finditer(settings.XML_SELF_CLOSING_REGEX + r"|<([^\s/>]+)([^>]*)></\3>", original))
+  under_test = len(re.findall(r"<([^\s/>]+)[^>]*></\1>", tagged[:tagged.index(settings.INJECT_TAG)]))
+  if under_test >= len(elements) or elements[under_test].group(3) is None:
+    return None
+  element = elements[under_test]
+  inner = element.start() + len("<" + element.group(3) + element.group(4))
+  return len([boundary for boundary in re.finditer(r">\s*<", original) if boundary.start() < inner])
 
 """
 Put back the whitespace that sat between the XML tags, which the parameter split replaced.
 """
 def restore_xml_layout(data):
-  if not settings.IS_XML or not settings.XML_TAG_SEPARATORS:
+  if not settings.IS_XML:
+    return data
+  data = restore_self_closing(data)
+  if not settings.XML_TAG_SEPARATORS:
     return data
   separators = list(settings.XML_TAG_SEPARATORS)
+  if len(re.findall(r">\s*<", data)) == len(separators) - 1:
+    inner = filled_empty_pair(settings.USER_DEFINED_POST_DATA)
+    if inner is not None:
+      separators.pop(inner)
   # A payload of its own could add a boundary, and then the recorded layout no longer lines up.
   if len(re.findall(r">\s*<", data)) != len(separators):
     return data
@@ -6038,9 +6126,10 @@ A repeated key cannot survive being parsed into an object, so warn rather than d
 def warn_on_duplicate_json_keys(data):
   if settings.DUPLICATE_JSON_KEYS_WARNED:
     return
-  seen, duplicates = set(), set()
-  # Warn once for each parameter that appears more than once in the same request.
+  duplicates = set()
+  # A key is repeated where one object writes it twice: the same name in two objects is two parameters.
   def _hook(pairs):
+    seen = set()
     for name, _ in pairs:
       if name in seen:
         duplicates.add(name)
@@ -6053,25 +6142,15 @@ def warn_on_duplicate_json_keys(data):
   if duplicates:
     settings.DUPLICATE_JSON_KEYS_WARNED = True
     warn_msg = "The provided JSON data repeats the key" + "s"[len(duplicates) == 1:] + " '" + "', '".join(sorted(duplicates))
-    warn_msg += "'. Only the last occurrence of each is kept."
+    warn_msg += "'. Every occurrence is sent as written, and only the last of each is tested."
     settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
 
 """
-Parsing and unflattening JSON data.
+The JSON body of a request.
 """
 def json_data(data):
-  # Kept as it came in: what is handed back where the body cannot be read as it should be is the body, not whatever half of it was parsed.
-  original = data
-  try:
-    parsed = json.loads(data, object_pairs_hook=OrderedDict)
-    # An array is rebuilt object by object, being no more than the objects it holds.
-    if isinstance(parsed, list):
-      parsed = [unflatten_list(item) if isinstance(item, dict) else item for item in parsed]
-    else:
-      parsed = unflatten_list(parsed)
-    return format_json(parsed)
-  except Exception:
-    return original
+  # Handed back as it came in: the body already is the user's own, with the payload put in its place, and writing it out again from what a parse made of it changes what was not under test - an object read as a list, a number spelled another way, a repeated key dropped.
+  return data
 
 """
 No parameter(s) found for testing.
@@ -7378,7 +7457,11 @@ Run the single --os-cmd execution via the given execute_cmd(cmd) -> output callb
 def run_single_os_cmd(execute_cmd, filename):
   cmd = menu.options.os_cmd
   print_enumenation().print_single_os_cmd_msg(cmd)
-  shell = execute_cmd(cmd)
+  settings.USER_TYPED_CMD = cmd
+  try:
+    shell = execute_cmd(cmd)
+  finally:
+    settings.USER_TYPED_CMD = None
   print_single_os_cmd(cmd, shell, filename)
 
 """
@@ -8640,6 +8723,22 @@ def forget_leftover_file(name):
   for left in list(settings.LEFTOVER_FILES):
     if left == name or left.endswith("/" + name) or left.endswith("\\" + name):
       settings.LEFTOVER_FILES.remove(left)
+
+"""
+Remove the files this run put on the target, on a way out that can still send requests. Each is taken
+off the list before its removal is tried, so a second Ctrl-C does not try it again; one that could not
+be removed is named as left behind.
+"""
+def run_pending_cleanups():
+  not_removed = {}
+  while settings.PENDING_FILE_CLEANUPS:
+    written, cleanup_fn = settings.PENDING_FILE_CLEANUPS.popitem()
+    try:
+      cleanup_fn()
+    except (KeyboardInterrupt, Exception):
+      not_removed[written] = cleanup_fn
+  settings.PENDING_FILE_CLEANUPS.update(not_removed)
+  logs.name_files_left_behind()
 
 """
 Finalize injection process

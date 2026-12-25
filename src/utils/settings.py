@@ -511,8 +511,8 @@ The global variables.
 """
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
-VERSION_NUM = "4.2"
-REVISION = "390"
+VERSION_NUM = "4.3"
+REVISION = "1"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -524,7 +524,7 @@ STALE_SESSION_DAYS = 7
 
 # How old the session file was before this run wrote anything to it, or None where there was none.
 SESSION_FILE_AGE_DAYS = None
-STABLE_RELEASE = True
+STABLE_RELEASE = False
 VERSION = "v"
 if STABLE_RELEASE:
   VERSION = VERSION + VERSION_NUM
@@ -592,6 +592,9 @@ READLINE_ERROR = False
 
 # User-applied operating system command
 USER_APPLIED_CMD = ""
+
+# The command the user typed, while it runs: a per-cent sequence in it is the user's, not one the payload wrote.
+USER_TYPED_CMD = None
 
 # Random Tag
 RANDOM_TAG = ""
@@ -912,6 +915,8 @@ OUTPUT_FILE = OUTPUT_FILE_NAME + OUTPUT_FILE_EXT
 
 # Max Length for execution output.
 MAXLEN = 10000
+# A length no command output reaches, for a comparison that must not hold: the largest a 32-bit signed comparison on the target takes.
+UNREACHABLE_OUTPUT_LENGTH = 2147483647
 # How long an output is allowed to be said to be before the answer is disbelieved rather than
 # trusted - a bound on what is plausible, not on what is read. An oracle that answers yes to
 # everything would otherwise double its way up for as long as the arithmetic holds.
@@ -1943,6 +1948,8 @@ IS_XML = False
 
 # Regular expression for XML POST data
 XML_RECOGNITION_REGEX = r'(?s)\A\s*<[^>]+>(.+>)?\s*\Z'
+# A self-closing element, which is tested as an empty pair.
+XML_SELF_CLOSING_REGEX = r'<([^\s/>]+)((?:[^>]*[^/>])?)\s*/>'
 
 # JSON Data
 IS_JSON = False

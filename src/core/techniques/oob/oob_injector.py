@@ -108,6 +108,18 @@ def _dns_output(channel, token):
   # that can say so where no total came with the labels.
   if chunks and sorted(chunks) != list(range(1, len(chunks) + 1)):
     settings.INCOMPLETE_OUTPUT = True
+  # Said, where the output is shorter than what was sent: a piece that never arrived leaves no mark in it.
+  if chunks and settings.INCOMPLETE_OUTPUT:
+    expected, missing = total if total is not None else max(chunks), []
+    for number in range(1, expected + 1):
+      if number not in chunks:
+        missing.append("'" + str(number) + "'")
+        if len(missing) == 10:
+          break
+    if missing:
+      warn_msg = "The output came back incomplete through DNS - the piece" + ("s " if len(missing) > 1 else " ") + ", ".join(missing)
+      warn_msg += " of '" + str(expected) + "' did not arrive."
+      settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
   # The command's trailing newline came through the labels, dropped here as the HTTP branch does.
   return payloads.decode_dns_output(chunks).rstrip("\r\n")
 

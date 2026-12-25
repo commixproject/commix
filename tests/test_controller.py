@@ -364,6 +364,28 @@ class AnOutputOfSpacesAloneIsKept(_ATimeRelatedRead):
     result, _ = self._read([32, 97, 32])
     self.assertEqual(" a ", result[1])
 
+class AnOutputPastTheLimitIsReadUpToIt(_ATimeRelatedRead):
+  """
+  The check that answers can be told apart compared a length that must hold with one taken as out of
+  reach - twice '--maxlen' and a hundred more. An output longer than that reached it, both answered
+  late, and the run said the command printed nothing instead of reading it up to the limit.
+  """
+  def test_an_output_far_past_the_limit_is_read_up_to_it(self):
+    data = [97 + (_ % 26) for _ in range(320)]
+    result, _ = self._read(data)
+    self.assertEqual("".join(chr(_) for _ in data[:100]), result[1])
+
+  def test_an_output_within_the_limit_is_read_whole(self):
+    result, _ = self._read([97, 98, 99])
+    self.assertEqual("abc", result[1])
+
+  def test_below_at_and_past_the_old_bound_alike(self):
+    # The harness reads with a limit of 100, so the old bound was 300.
+    for length in (299, 300, 301):
+      data = [97 + (_ % 26) for _ in range(length)]
+      result, _ = self._read(data)
+      self.assertEqual("".join(chr(_) for _ in data[:100]), result[1], length)
+
 class AValueReadWholeBeforeAQuitIsKeptAsText(_ATimeRelatedRead):
   """
   Quitting once every character was read keeps the answer as text: a UTF-8 target's accented letter

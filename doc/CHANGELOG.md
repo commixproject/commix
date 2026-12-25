@@ -1,4 +1,9 @@
-## Version 4.2 (2026-12-20)
+## Version 4.3 (WIP)
+* Fixed: Files left on the target after interrupted runs, excessive memory use with large responses, and corrupt session files blocking `--flush-session`.
+* Fixed: Requests not sent as supplied by the user (e.g. `JSON` and `XML` layout, `Content-Type`), and runs terminating on non-standard HTTP status codes.
+* Fixed: Time-based detection discarding valid findings on slow targets, and long time-based output reported as unavailable.
+
+##  Version 4.2 (2026-12-20)
 * Fixed: `--time-sec` handling and added automatic target skipping after 15 consecutive unanswered requests.
 * Revised: Tamper script `printf2echo.py` now switches every payload, both detection and exploitation, from `printf` to `echo`, for a target that refuses `printf` by name.
 * Fixed: Command output carrying a backslash (e.g. "C:\temp\new") or starting with "-n", which came back altered because payloads printed it with "echo".
