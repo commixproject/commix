@@ -314,6 +314,46 @@ class ATargetThatFailedIsSaidSo(unittest.TestCase):
     self._failed(settings.NextTargetException())
     self.assertEqual([], self.said)
 
+class ATargetLineWithoutASchemeKeepsItsHost(unittest.TestCase):
+  """
+  A line of a targets list (or of piped output) names the host the payloads go to, so a line
+  without a scheme is taken whole - never from its middle, which would be another host.
+  """
+  def setUp(self):
+    self._scope = menu.options.scope
+    menu.options.scope = None
+
+  def tearDown(self):
+    menu.options.scope = self._scope
+
+  def _target(self, line):
+    from src.core import main
+    return main.parse_target_line(line + "\n")
+
+  def test_a_host_with_a_hyphen_or_a_subdomain_is_kept_whole(self):
+    for line in ("my-host.test/p?a=1", "evil-example.com/x.php?a=1", "www.site.test/page.php?id=1",
+                 "xn--bcher-kva.test/p?a=1", "site.test?a=1"):
+      self.assertEqual(line, self._target(line))
+
+  def test_an_address_or_a_port_is_kept(self):
+    for line in ("127.0.0.1:9/p?a=1", "10.0.0.1/p?a=1", "localhost:9/p?a=1", "site.test:8080/a-b/c.d.php?x=1&y=2"):
+      self.assertEqual(line, self._target(line))
+
+  def test_a_line_naming_no_target_is_dropped(self):
+    for line in ("just some text", "host.test/nopath", "what?yes", "v1.2?x"):
+      self.assertIsNone(self._target(line))
+
+  def test_a_target_is_still_found_among_other_words(self):
+    self.assertEqual("www.site.test/p?a=1", self._target("[200] www.site.test/p?a=1 [title]"))
+    self.assertEqual("http://x.test/?a=1", self._target("GET http://x.test/?a=1 HTTP/1.1"))
+    self.assertEqual("http://q.test/?a=1", self._target("\"http://q.test/?a=1\""))
+    self.assertEqual("http://u.test/p?a=1&next=www.v.test/q?b=2", self._target("http://u.test/p?a=1&next=www.v.test/q?b=2"))
+
+  def test_the_scope_still_applies(self):
+    menu.options.scope = r"allowed\.test"
+    self.assertIsNone(self._target("other.test/p?a=1"))
+    self.assertEqual("allowed.test/p?a=1", self._target("allowed.test/p?a=1"))
+
 class TheRequestFileIsReadAsWritten(unittest.TestCase):
   def _target(self, text):
     from src.core.parse import request as parser

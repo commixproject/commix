@@ -2696,6 +2696,50 @@ class APlainReadingDoesNotMatchTheOutputAgainstFiles(unittest.TestCase):
       execution._answer_text = answer
       settings.print_data_to_stdout = printed
 
+@unittest.skipUnless(os.path.exists("/bin/sh") and shutil.which("od"), "needs /bin/sh and od")
+class ATempfileOutputOfRepeatedLinesIsReadAsItsCodes(unittest.TestCase):
+  """
+  The output is written back as one decimal per byte. 'od' prints a run of identical lines as a
+  single '*', which the shell then matched against its files: 64 zeros came back as 16 codes and a
+  list of file names. Every line is printed, on every separator and substitution.
+  """
+  def setUp(self):
+    self._state = (settings.TARGET_OS, settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX, settings.TAMPER_SCRIPTS.copy())
+    settings.TARGET_OS = settings.OS.UNIX
+    for name in settings.TAMPER_SCRIPTS:
+      settings.TAMPER_SCRIPTS[name] = False
+    self.lab = tempfile.mkdtemp(prefix="commix-od-")
+    for name in ("f1", "f2", "a"):
+      open(os.path.join(self.lab, name), "w").close()
+    self.written = os.path.join(self.lab, "o.txt")
+
+  def tearDown(self):
+    settings.TARGET_OS, settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX = self._state[:3]
+    settings.TAMPER_SCRIPTS.clear()
+    settings.TAMPER_SCRIPTS.update(self._state[3])
+    shutil.rmtree(self.lab, ignore_errors=True)
+
+  def _codes(self, shell, separator, substitution, cmd, length):
+    from src.core.techniques.tempfile_based import tfb_payloads
+    settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX = substitution
+    if os.path.exists(self.written):
+      os.remove(self.written)
+    payload = tfb_payloads.cmd_execution(separator, cmd, length, self.written, 0, "GET")
+    subprocess.run([shell, "-c", "echo 127.0.0.1" + payload], cwd=self.lab, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20)
+    with open(self.written) as written:
+      return written.read().split()
+
+  def test_every_line_of_a_repeated_output_is_read(self):
+    shells = [_ for _ in ("/bin/sh", "/bin/bash", "/bin/dash") if os.path.exists(_)]
+    shapes = ((";", ("$(", ")")), ("\n", ("$(", ")")), ("&", ("$(", ")")), ("&&", ("$(", ")")), ("|", ("$(", ")")),
+              ("&", (settings.BACKTICK_SUBSTITUTION, settings.BACKTICK_SUBSTITUTION)),
+              ("&&", (settings.BACKTICK_SUBSTITUTION, settings.BACKTICK_SUBSTITUTION)))
+    for shell in shells:
+      for separator, substitution in shapes:
+        for cmd, codes in (("printf %064d 0", ["48"] * 64), ("printf %032d 0", ["48"] * 32), ("printf abcdef", ["97", "98", "99", "100", "101", "102"])):
+          with self.subTest(shell=shell, separator=separator, substitution=substitution[0], cmd=cmd):
+            self.assertEqual(codes, self._codes(shell, separator, substitution, cmd, len(codes)))
+
 class AnAlternativeShellPipeDelaysOnKsh(unittest.TestCase):
   """
   Under '--alter-shell' the '|' and '||' payloads compared with a test as the last command of a

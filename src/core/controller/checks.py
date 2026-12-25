@@ -3202,7 +3202,9 @@ def encode_payload(payload, url=None):
   in_path = url is not None and settings.INJECT_TAG in re.split(r"[?#]", url, 1)[0]
   if "%" in payload:
     payload = re.sub(r"%(?![0-9a-fA-F]{2})", "%25", payload)
-  encoded = _urllib.parse.quote(payload, safe=settings.SAFE_PAYLOAD)
+  # The parameter's own value leads the payload, and a '+' the user wrote in it goes out as written, as in every other parameter.
+  value = settings.TESTABLE_VALUE if settings.TESTABLE_VALUE and "+" in settings.TESTABLE_VALUE and not in_path and payload.startswith(settings.TESTABLE_VALUE) else ""
+  encoded = _urllib.parse.quote(value, safe=settings.SAFE_PAYLOAD + "+") + _urllib.parse.quote(payload[len(value):], safe=settings.SAFE_PAYLOAD)
   # A '+' gap is the form encoding of a space, so a literal '+' stays '%2B'; a path does not decode '+' at all.
   if settings.plus_is_whitespace() and not in_path:
     encoded = encoded.replace("%20", "+")

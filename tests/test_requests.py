@@ -122,6 +122,36 @@ class APlusStandsForASpaceOnlyWhereTheCarrierDecodesIt(unittest.TestCase):
     self.assertNotIn("+", wire)
     self.assertEqual(encoded, _urllib.parse.unquote_plus(wire))
 
+class AUsersOwnPlusIsSentAsWritten(unittest.TestCase):
+  """
+  A '+' the user wrote in a query value went out as '%2B' - a plus where a space was meant - in every
+  parameter, tested or not. It is sent as written; a '+' of the payload's own is still escaped.
+  """
+  def setUp(self):
+    from src.core.controller import checks
+    self.checks = checks
+    self._state = (settings.TESTABLE_VALUE, list(settings.WHITESPACES), menu.options.skip_urlencode)
+    settings.WHITESPACES, menu.options.skip_urlencode = [settings.SINGLE_WHITESPACE], False
+
+  def tearDown(self):
+    settings.TESTABLE_VALUE, settings.WHITESPACES, menu.options.skip_urlencode = self._state[0], self._state[1], self._state[2]
+
+  def test_a_plus_in_the_query_is_kept_and_an_escaped_one_stays_escaped(self):
+    self.assertEqual("a=1%2B2%27&b=x+y", headers.encoded_query("a=1%2B2%27&b=x+y"))
+    self.assertEqual("q=a+b%20c", headers.encoded_query("q=a+b c"))
+
+  def test_the_tested_values_own_plus_is_kept_and_the_payloads_escaped(self):
+    settings.TESTABLE_VALUE = "1+2"
+    query = "http://t/a.php?a=1+2" + settings.INJECT_TAG
+    self.assertEqual("1+2%27%3Becho%20%24%28%281%2B2%29%29", self.checks.encode_payload("1+2';echo $((1+2))", query))
+
+  def test_a_path_and_a_payload_that_does_not_lead_with_the_value_are_encoded_as_before(self):
+    settings.TESTABLE_VALUE = "1+2"
+    self.assertEqual("1%2B2%27", self.checks.encode_payload("1+2'", "http://t/api/1+2" + settings.INJECT_TAG))
+    self.assertEqual("%3Becho%201%2B2", self.checks.encode_payload(";echo 1+2", "http://t/a.php?a=1+2" + settings.INJECT_TAG))
+    settings.TESTABLE_VALUE = "12"
+    self.assertEqual("12%2B3", self.checks.encode_payload("12+3", "http://t/a.php?a=12" + settings.INJECT_TAG))
+
 class AHeaderValueIsSentAsUtf8AndWithoutLineBreaks(unittest.TestCase):
   """
   A character latin-1 has no byte for ended the run when it was put in a header; it goes out as its
@@ -854,6 +884,39 @@ class AStatusIsReadOnEveryRequestNotJustTheFirst(unittest.TestCase):
     for _ in range(4):
       requests.request_failed(self._refused(414, "Request-URI Too Long"))
     self.assertEqual(1, len([_ for _ in self.said if "longer than it accepts" in _]))
+
+class A404ToTheProtectionProbeIsTheProbeRefused(unittest.TestCase):
+  """
+  The ordinary request is answered before the protection probe is sent, so a '404' to the probe
+  says the probe was refused - not that the URL is wrong. Read as the latter, a '--batch' run quit
+  on a target that answered it.
+  """
+  def setUp(self):
+    from src.core.controller import checks
+    self.checks = checks
+    self._state = (settings.INIT_TEST, settings.WAF_PROBE_IN_FLIGHT, settings.print_data_to_stdout,
+                   set(settings.WARNED_HTTP_ERROR_CODES), checks.page_not_found)
+    self.asked = []
+    checks.page_not_found = lambda err=None: (self.asked.append(err), "quit")[1]
+    settings.print_data_to_stdout = lambda text: None
+    settings.INIT_TEST = True
+
+  def tearDown(self):
+    (settings.INIT_TEST, settings.WAF_PROBE_IN_FLIGHT, settings.print_data_to_stdout,
+     settings.WARNED_HTTP_ERROR_CODES, self.checks.page_not_found) = self._state
+
+  def _404(self):
+    return requests.request_failed(_urllib.error.HTTPError("http://target/x?ABCD=probe", 404, "Not Found", {}, None))
+
+  def test_the_probe_refused_is_not_a_page_not_found(self):
+    settings.WAF_PROBE_IN_FLIGHT = True
+    self.assertIs(False, self._404())
+    self.assertEqual([], self.asked)
+
+  def test_the_ordinary_request_answered_404_still_is(self):
+    settings.WAF_PROBE_IN_FLIGHT = False
+    self.assertEqual("quit", self._404())
+    self.assertEqual(1, len(self.asked))
 
 class WhatARedirectSaidIsTrueOfItsOwnRequest(unittest.TestCase):
   """

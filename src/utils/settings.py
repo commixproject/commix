@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "3"
+REVISION = "4"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -673,12 +673,14 @@ def whitespace_as_written(whitespace):
   return whitespace
 
 """
-Safe query-string characters; allow '+' only when it is a whitespace substitute in use.
+Safe query-string characters, '+' among them.
+
+A '+' left in the query is one the user wrote (or one standing for a space the payload put there):
+a query reads it as a space, and escaped it reached the target as a plus - in every other parameter
+too. A payload's own '+' is escaped before it is put in the query, so it stays one.
 """
 def query_safe_chars():
-  if plus_is_whitespace():
-    return SAFE_QUERY + "+"
-  return SAFE_QUERY
+  return SAFE_QUERY + "+"
 
 # Default (windows) target host's python interpreter
 WIN_PYTHON_INTERPRETER = "python.exe"
@@ -722,6 +724,8 @@ it away is how little that page resembles what the same target answers an ordina
 WAF_CHECK_RATIO = 0.5
 # What an ordinary request was answered with, kept from the first one of the run for that comparison.
 WAF_CHECK_BASELINE = ""
+# While the protection probe is out: its '404' is the probe refused, the ordinary request having been answered.
+WAF_PROBE_IN_FLIGHT = False
 WAF_ENABLED = False
 # The product name a blocked response was matched to, via 'WAF_SIGNATURES' - None until (if ever) found.
 WAF_IDENTIFIED = None

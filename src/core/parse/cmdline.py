@@ -1400,6 +1400,26 @@ settings.USER_APPLIED_WEB_ROOT = bool(options.web_root)
 settings.USER_APPLIED_RETRIES = "retries" in _from_config or "retries" in _from_mnemonics or any(_ in sys.argv for _ in ("--retries",)) or any(_.startswith("--retries=") for _ in sys.argv)
 settings.USER_APPLIED_TIMEOUT = "timeout" in _from_config or "timeout" in _from_mnemonics or any(_ in sys.argv for _ in ("--timeout",)) or any(_.startswith("--timeout=") for _ in sys.argv)
 
+"""
+A 'Cookie', 'User-Agent', 'Referer' or 'Host' given as an extra header is what the option of that
+name would have sent, so it is sent as that option - the option itself, if given too, wins.
+"""
+def carry_named_headers(options):
+  for extra_header in (options.headers or options.header or "").split(settings.END_LINE.ESCAPED_LF):
+    name, _, value = extra_header.partition(":")
+    dest = {"cookie": "cookie", "user-agent": "agent", "referer": "referer", "host": "host"}.get(name.strip().lower())
+    if not dest or not value.strip():
+      continue
+    if dest == "agent":
+      given = options.agent not in (None, settings.DEFAULT_USER_AGENT) or options.random_agent or options.mobile
+    else:
+      given = getattr(options, dest) is not None
+    if not given:
+      setattr(options, dest, value.strip())
+  return options
+
+carry_named_headers(options)
+
 # Remember whether '--auth-cred'/'--auth-type' were explicitly supplied on the CLI
 settings.USER_APPLIED_COOKIE = options.cookie or ""
 settings.USER_APPLIED_DATA = options.data or ""

@@ -239,6 +239,36 @@ class ACommandLineIsReadAsItWasMeant(_ACommandLine):
   def test_a_bare_value_further_on_is_not_a_url(self):
     self.assertEqual(None, self._parsed("--batch", "http://t/?a=1").url)
 
+class AHeaderThatHasAnOptionIsSentAsThatOption(_ACommandLine):
+  """
+  'Cookie', 'User-Agent', 'Referer' and 'Host' given with '-H' or '--headers' were left out of every
+  request, since the headers are only added when no option of their own sends them - and nothing did.
+  """
+  HEADERS = "Cookie: hc=1\\nUser-Agent: HUA\\nReferer: http://href.test/\\nHost: hhost.test"
+
+  def _carried(self, *argv):
+    return menu.carry_named_headers(self._parsed("-u", "http://t.test/?a=1", *argv))
+
+  def test_each_header_becomes_its_option(self):
+    options = self._carried("--headers=" + self.HEADERS)
+    self.assertEqual(("hc=1", "HUA", "http://href.test/", "hhost.test"), (options.cookie, options.agent, options.referer, options.host))
+
+  def test_a_single_header_and_any_case(self):
+    self.assertEqual("s=1*", self._carried("-H", "cookie:s=1*").cookie)
+    self.assertEqual("x.test", self._carried("--header=HOST:  x.test ").host)
+
+  def test_the_option_given_too_wins(self):
+    options = self._carried("--headers=" + self.HEADERS, "--cookie=oc=1", "--user-agent=OUA", "--referer=http://oref.test/", "--host=ohost.test")
+    self.assertEqual(("oc=1", "OUA", "http://oref.test/", "ohost.test"), (options.cookie, options.agent, options.referer, options.host))
+
+  def test_a_browser_agent_switch_still_picks_the_agent(self):
+    for switch in ("--random-agent", "--mobile"):
+      self.assertEqual(settings.DEFAULT_USER_AGENT, self._carried("-H", "User-Agent: HUA", switch).agent, switch)
+
+  def test_other_headers_and_empty_values_change_nothing(self):
+    options = self._carried("--headers=X-Forwarded-For: 1.2.3.4\\nCookie: \\nAccept: */*")
+    self.assertEqual((None, settings.DEFAULT_USER_AGENT, None, None), (options.cookie, options.agent, options.referer, options.host))
+
 class TheTorHelpSaysWhatTheCodeDoes(unittest.TestCase):
   """
   The help for '--tor-type' and '--tor-port' names the defaults the code uses.

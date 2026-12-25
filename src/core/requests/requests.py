@@ -541,6 +541,9 @@ def _answered_with_status(code, err):
 
   # The first answer being '404' is a wrong URL far more often than a target worth testing.
   if code == settings.NOT_FOUND_ERROR and settings.INIT_TEST is True:
+    # Not when it answers the protection probe: the URL was already answered, so the probe was refused.
+    if settings.WAF_PROBE_IN_FLIGHT:
+      return False
     return checks.page_not_found(err)
 
   # The payload is in the request line and the target will not take one that long. Where it can be

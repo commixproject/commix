@@ -1,4 +1,5 @@
 ## Version 4.3 (WIP)
+* Fixed: "Cookie", "User-Agent", "Referer" and "Host" headers set via `-H` or `--headers`, which were never sent, and targets without a scheme in `-m`.
 * Fixed: Resuming parameters with both command injection and code injection findings, where only the code injection finding was used.
 * Revised: Option `--proxy-file` treats lines starting with "#" as comments and skips malformed entries with a warning.
 * Fixed: Files left on the target after interrupted runs, excessive memory use with large responses, and corrupt session files blocking `--flush-session`.

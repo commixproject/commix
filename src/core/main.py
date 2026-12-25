@@ -328,7 +328,11 @@ def url_response(url, http_request_method):
     conn_request, conn_url = checks.check_waf(url, http_request_method)
 
   _conn_start = time.time()
-  response = examine_request(conn_request, conn_url)
+  settings.WAF_PROBE_IN_FLIGHT = do_waf
+  try:
+    response = examine_request(conn_request, conn_url)
+  finally:
+    settings.WAF_PROBE_IN_FLIGHT = False
   if do_waf:
     # A refusal served as a 200 never reaches the branch below, which is about a status code: it is
     # told apart by how little the page resembles the one an ordinary request was answered with.
@@ -464,7 +468,8 @@ def init_injection(url):
 Validate and normalize a target line, returning the cleaned URL or None.
 """
 def parse_target_line(line):
-  match = re.search(r"\b(https?://[^\s'\"]+|[\w.]+\.\w{2,3}[/\w+]*\?[^\s'\"]+)", line, re.I)
+  # Without a scheme, the whole word is the target: a host name (or address, with an optional port), any path and the query.
+  match = re.search(r"(?<![\w.\-])(https?://[^\s'\"]+|(?:(?:[\w\-]+\.)+[a-z][\w\-]*|\d{1,3}(?:\.\d{1,3}){3}|[\w\-]+(?=:\d))(?::\d+)?(?:/[^\s'\"?]*)?\?[^\s'\"]+)", line, re.I)
   if match:
     target = match.group(0)
     target = target.replace(settings.SINGLE_WHITESPACE, _urllib.parse.quote_plus(settings.SINGLE_WHITESPACE)).strip()
