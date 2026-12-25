@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "1"
+REVISION = "2"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -606,6 +606,9 @@ if RANDOM_TAG == "" :
 # A proxy as it may be written: an optional scheme, optional credentials of its own, an address
 # and a port - so that a SOCKS proxy is not read as an HTTP one, and a password is not dropped.
 PROXY_REGEX = r"(?i)\A((http[s]?|socks[45])://)?(?:([^:@\s/]+:[^@\s/]*)@)?([\w\-.]+):(\d+)\Z"
+# The same, as a '--proxy-file' entry: a whole token between whitespace, ',', ';' or '|', a trailing '/' allowed, its username and password up to 256 characters each.
+PROXY_FILE_ENTRY_REGEX = r"(?i)(?<![^\s,;|])((http[s]?|socks[45])://)?(?:([^:@\s/]{1,256}:[^@\s/]{0,256})@)?([\w\-.]+):(\d+)/?(?![^\s,;|])"
+PROXY_FILE_TOKEN_REGEX = r"[^\s,;|]+"
 # The scheme the proxy itself speaks, which is not the scheme of the target - SCHEME is that one.
 PROXY_SCHEME = ""
 PROXY_SCHEMES = ("http", "https", "socks4", "socks5")

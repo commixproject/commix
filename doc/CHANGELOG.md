@@ -1,4 +1,5 @@
 ## Version 4.3 (WIP)
+* Revised: Option `--proxy-file` treats lines starting with "#" as comments and skips malformed entries with a warning.
 * Fixed: Files left on the target after interrupted runs, excessive memory use with large responses, and corrupt session files blocking `--flush-session`.
 * Fixed: Requests not sent as supplied by the user (e.g. `JSON` and `XML` layout, `Content-Type`), and runs terminating on non-standard HTTP status codes.
 * Fixed: Time-based detection discarding valid findings on slow targets, and long time-based output reported as unavailable.

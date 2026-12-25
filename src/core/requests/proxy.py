@@ -38,9 +38,13 @@ def load_proxy_list():
     raise SystemExit(settings.EXIT_FAILURE)
   with open(menu.options.proxy_file, encoding=settings.DEFAULT_CODEC, errors="replace") as file:
     content = file.read()
-  for match in re.finditer(r"(?i)((http[^:\s]*|socks[^:\s]*)://)?(?:([^:@\s/]+:[^@\s/]*)@)?([\w\-.]+):(\d+)", content):
-    _, scheme, cred, address, port = match.groups()
-    settings.PROXY_LIST.append((scheme or "http", cred, address, port))
+  entries, skipped = parse_proxy_list(content)
+  settings.PROXY_LIST.extend(entries)
+  if skipped:
+    warn_msg = "Skipped " + str(len(skipped)) + " entr" + ("ies" if len(skipped) != 1 else "y") + " of the '" + os.path.split(menu.options.proxy_file)[1] + "' file"
+    warn_msg += " that could not be read as a proxy ('scheme://username:password@address:port', scheme and credentials optional): '"
+    warn_msg += "', '".join(token if len(token) <= 40 else token[:40] + "..." for token in skipped[:3]) + "'" + (" and more" if len(skipped) > 3 else "") + "."
+    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
   if not settings.PROXY_LIST:
     err_msg = "No proxy was found in the '" + menu.options.proxy_file + "' file."
     settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
@@ -51,6 +55,36 @@ def load_proxy_list():
   # Kept before the first entry is put in place, since that is what overwrites it.
   settings.PROXY_LIST_CRED = menu.options.proxy_cred
   apply_proxy_from_list()
+
+"""
+Read the entries of a proxy list, each a whole token, so that nothing is read out of the middle of one -
+which would drop what surrounds it, credentials and scheme included.
+
+A line whose first character other than a blank is '#' is a comment. Gives the entries in the order they
+were written, and the tokens that were not one.
+"""
+def parse_proxy_list(content):
+  entries, skipped = [], []
+  for line in content.lstrip(u"\ufeff").splitlines():
+    if line.lstrip().startswith("#"):
+      continue
+    taken = []
+    for match in re.finditer(settings.PROXY_FILE_ENTRY_REGEX, line):
+      _, scheme, cred, address, port = match.groups()
+      # Checked by its length first, since a digit string of thousands is refused by int() on newer Pythons.
+      if len(port) <= 5 and 0 < int(port) <= 65535:
+        entries.append((scheme or "http", cred, address, port))
+        taken.append(match.span())
+    index = 0
+    for token in re.finditer(settings.PROXY_FILE_TOKEN_REGEX, line):
+      # What follows a '#' is a note, not an entry that failed.
+      if token.group(0).startswith("#"):
+        break
+      while index < len(taken) and taken[index][1] <= token.start():
+        index += 1
+      if index == len(taken) or taken[index][0] >= token.end():
+        skipped.append(token.group(0))
+  return entries, skipped
 
 """
 Put the proxy the list is currently on in place, as though it had been given with '--proxy'.
