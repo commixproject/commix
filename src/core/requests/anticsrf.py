@@ -52,7 +52,7 @@ def _token_patterns(name):
   return (
            r"(?i)<input[^>]+\bname=[\"']?(?P<name>" + name + r")\b[^>]*\bvalue=[\"']?(?P<value>[^>'\"]*)",
            r"(?i)<input[^>]+\bvalue=[\"']?(?P<value>[^>'\"]*)[\"']?[^>]*\bname=[\"']?(?P<name>" + name + r")\b",
-           r"(?P<name>" + name + r")[\"']:[\"'](?P<value>[^\"']+)",
+           r"(?P<name>" + name + r")[\"']\s*:\s*[\"'](?P<value>[^\"']+)",
            r"\b(?P<name>" + name + r")\s*=\s*['\"]?(?P<value>[^;'\"]+)",
            r"<meta\s+name=[\"']?(?P<name>" + name + r")[\"']?[^>]+\b(value|content)=[\"']?(?P<value>[^>\"']+)"
          )
@@ -69,7 +69,7 @@ def _find_token(page, response_headers):
       break
   else:
     # A token handed back in a header of its own, rather than written into the page.
-    match = re.search(r"\b(?P<name>" + name + r")\s*[:=]\s*(?P<value>\w+)", str(response_headers or ""), re.I)
+    match = re.search(r"\b(?P<name>" + name + r")\s*[:=]\s*(?P<value>[^\s;,]+)", str(response_headers or ""), re.I)
   if not match:
     return None, None
   token_name, token_value = match.group("name"), match.group("value")
@@ -115,9 +115,10 @@ Anchored at a parameter boundary, so that a token named 'token' does not rewrite
 on ';' - this is asked to adjust both, so a boundary is either, not '&' alone. Read, rather than
 written, with '[^&;]*': without it, a token that is not a cookie string's last pair has the rest
 of the string read as its own value and dropped, since nothing then stops the match at the next
-pair's own ';'.
+pair's own ';'. With 'encode' the value of a pair is URL-encoded, as a query string or a form body
+holds it; a cookie and a JSON body hold it as it is.
 """
-def adjust_parameter(param_string, name, value):
+def adjust_parameter(param_string, name, value, encode=False):
   if not param_string:
     return param_string
   quoted = _urllib.parse.quote(name)
@@ -125,7 +126,7 @@ def adjust_parameter(param_string, name, value):
     name = quoted
   match = re.search(r"(?i)(?:\A|(?<=[&;]))\s*" + re.escape(name) + r"=[^&;]*", param_string)
   if match:
-    return param_string[:match.start()] + name + "=" + value + param_string[match.end():]
+    return param_string[:match.start()] + name + "=" + (_urllib.parse.quote(value, safe="") if encode else value) + param_string[match.end():]
   match = re.search(r"(?i)[\"']" + re.escape(name) + r"[\"']\s*:\s*[\"'](?P<value>[^\"']*)", param_string)
   if match:
     return param_string[:match.start("value")] + value + param_string[match.end("value"):]
@@ -226,6 +227,7 @@ def _apply_token(request):
     url = _target_url(request)
     method = request.get_method()
     token_name = token_value = None
+    encode = True
     for attempt in range(menu.options.csrf_retries + 1):
       page, response_headers, code = _fetch_token_page(url, method)
       token_name, token_value = _find_token(page, response_headers)
@@ -250,6 +252,8 @@ def _apply_token(request):
         match = re.search(r"(?i)(?:\A|;\s*)(?P<name>[^=;\s]*" + settings.CSRF_TOKEN + r"[^=;\s]*)=(?P<value>[^;]*)", menu.options.cookie)
         if match:
           token_name, token_value = match.group("name"), match.group("value")
+          # A value read out of the cookie is already in the form it is sent in.
+          encode = False
 
     if not token_name:
       err_msg = "The anti-CSRF token '" + str(settings.CSRF_TOKEN_ORIGINAL) + "' cannot be found at '"
@@ -263,12 +267,16 @@ def _apply_token(request):
       debug_msg = "Using '" + token_value + "' as the value of the anti-CSRF token '" + token_name + "'."
       settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
 
+    # So is an escaped one the target answered with as a cookie, and escaping it again would change it.
+    if re.search(r"%[0-9a-f]{2}", token_value, re.I) and \
+       token_name + "=" + token_value in "".join(re.findall(r"(?im)^set-cookie:(.*)$", str(response_headers or ""))):
+      encode = False
     parts = request.full_url.split("?", 1)
     if len(parts) == 2 and parts[1]:
-      request.full_url = parts[0] + "?" + adjust_parameter(parts[1], token_name, token_value)
+      request.full_url = parts[0] + "?" + adjust_parameter(parts[1], token_name, token_value, encode)
     if request.data:
       body = request.data.decode(settings.DEFAULT_CODEC, errors="replace")
-      request.data = adjust_parameter(body, token_name, token_value).encode(settings.DEFAULT_CODEC)
+      request.data = adjust_parameter(body, token_name, token_value, encode).encode(settings.DEFAULT_CODEC)
     if menu.options.cookie:
       # Kept local too, and returned - 'headers.do_check()' reads this back once the lock below
       # has already been released, by which point a concurrent call may have rewritten the global

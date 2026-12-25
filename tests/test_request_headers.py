@@ -197,9 +197,83 @@ class LogfileTarget(_OfflineRequests):
     self.assertEqual("asset.invalid", menu.options.host)
     self.assertEqual("probe-a/1.0", menu.options.agent)
     self.assertEqual("https://ref.invalid/", menu.options.referer)
-    self.assertEqual("https://asset.invalid" + TARGET, menu.options.url)
+    self.assertEqual("http://asset.invalid" + TARGET, menu.options.url)
     self.assertTrue(settings.RAW_HTTP_HEADERS.startswith("Host:"))
     self.assertEqual(targets, settings.MULTI_REQUEST_TARGETS)
+
+class TheSchemeIsTheOneTheRequestWasMadeOver(_OfflineRequests):
+  """
+  What says it is the request line, the port or the log the request came from - never the page that linked to it.
+  """
+  REFERERS = (None, "https://asset.invalid/x", "https://other.invalid/x", "http://asset.invalid/x")
+
+  def fields(self, host, referer):
+    return ["Host: " + host] + (["Referer: " + referer] if referer else [])
+
+  def test_a_referer_says_nothing_about_the_scheme(self):
+    for referer in self.REFERERS:
+      for host, target, expected in (("asset.invalid", TARGET, "http://asset.invalid" + TARGET),
+                                     ("asset.invalid:8443", TARGET, "http://asset.invalid:8443" + TARGET),
+                                     ("asset.invalid:443", TARGET, "https://asset.invalid:443" + TARGET),
+                                     ("asset.invalid", "https://asset.invalid" + TARGET, "https://asset.invalid" + TARGET),
+                                     ("asset.invalid", "http://asset.invalid" + TARGET, "http://asset.invalid" + TARGET)):
+        with self.subTest(referer=referer, host=host, target=target):
+          targets = self.targets(_raw(*self.fields(host, referer), target=target))
+          self.assertEqual(expected, targets[0]["url"])
+          self.assertEqual(referer, targets[0]["referer"])
+
+  def test_a_referer_says_nothing_about_a_request_that_is_replayed_either(self):
+    for referer in self.REFERERS:
+      self.write(_raw(*self.fields("asset.invalid", referer)))
+      self.assertEqual("http://asset.invalid" + TARGET, request.parse_safe_request(self.path)["url"])
+      self.assertEqual("http://asset.invalid" + TARGET, request.parse_single_request(self.path, "second-order")["url"])
+
+  # The same requests, as each of the three logs keeps them: (scheme, port, host as sent, address expected).
+  ENTRIES = (("http", 80, "a.invalid", "http://a.invalid"), ("https", 443, "b.invalid", "https://b.invalid"),
+             ("https", 8443, "c.invalid:8443", "https://c.invalid:8443"), ("http", 8080, "d.invalid:8080", "http://d.invalid:8080"),
+             ("http", 443, "e.invalid:443", "http://e.invalid:443"))
+
+  def logs(self, entries, referer):
+    import base64
+    import json
+    row = "=" * 54
+    raw = [_raw(*self.fields(host, referer)) for _, _, host, _ in entries]
+    names = [host.split(":")[0] for _, _, host, _ in entries]
+    yield "text", "".join(row + "\n10:20:30  " + scheme + "://" + name + ":" + str(port) + "  [192.0.2.1]\n" + row + "\n" + text + row +
+                          "\nHTTP/1.1 200 OK\n\nx\n" + row + "\n\n\n\n" for (scheme, port, _, _), name, text in zip(entries, names, raw))
+    yield "xml", "".join("<port>" + str(port) + "</port>\n<protocol>" + scheme + "</protocol>\n<request base64=\"true\"><![CDATA[" +
+                         base64.b64encode(text.encode()).decode() + "]]></request>\n" for (scheme, port, _, _), text in zip(entries, raw))
+    yield "har", json.dumps({"log": {"entries": [{"request": {"method": "GET", "url": scheme + "://" + host + TARGET, "headers":
+                             [{"name": _.split(": ")[0], "value": _.split(": ")[1]} for _ in self.fields(host, referer)]}} for scheme, _, host, _ in entries]}})
+
+  def test_a_log_entry_is_reached_over_the_scheme_the_log_names(self):
+    for referer in self.REFERERS:
+      for kind, text in self.logs(self.ENTRIES, referer):
+        with self.subTest(kind=kind, referer=referer):
+          targets = self.targets(text)
+          self.assertEqual([address + TARGET for _, _, _, address in self.ENTRIES], [_["url"] for _ in targets])
+          self.assertEqual([host for _, _, host, _ in self.ENTRIES], [_["host"] for _ in targets])
+
+  def test_a_port_only_the_log_names_is_kept(self):
+    for kind, text in self.logs((("https", 8443, "a.invalid", None),), None):
+      if kind != "har":
+        with self.subTest(kind=kind):
+          self.assertEqual("https://a.invalid:8443" + TARGET, self.targets(text)[0]["url"])
+
+  def test_a_log_that_names_no_scheme_is_read_as_before(self):
+    import base64
+    row = "=" * 54
+    text = _raw("Host: a.invalid")
+    self.assertEqual("http://a.invalid" + TARGET, self.targets(row + "\n" + text + row + "\n")[0]["url"])
+    encoded = base64.b64encode(text.encode()).decode()
+    for port, expected in (("80", "http://a.invalid"), ("443", "https://a.invalid:443"), ("8080", "http://a.invalid:8080")):
+      self.assertEqual(expected + TARGET, self.targets("<port>" + port + "</port><request base64=\"true\"><![CDATA[" + encoded + "]]></request>")[0]["url"])
+
+  def test_a_har_entry_that_is_not_a_web_request_does_not_end_the_run(self):
+    import json
+    entries = [{"request": {"method": "GET", "url": url, "headers": []}} for url in ("wss://a.invalid/s?x=1", "https://user:pass@b.invalid/p?x=1")]
+    targets = self.targets(json.dumps({"log": {"entries": entries}}))
+    self.assertEqual("https://b.invalid/p?x=1", targets[-1]["url"])
 
 class AMultipartBodyIsSentAsTheFileHoldsIt(_OfflineRequests):
   """

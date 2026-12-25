@@ -215,12 +215,20 @@ Extract form fields as (name, value) pairs, preserving blank values for the call
 """
 def extract_form_params(form):
   params = []
-  for field in form.findAll(["input", "select", "textarea"]):
+  has_fields = submitted = False
+  for field in form.findAll(["input", "select", "textarea", "button"]):
     name = field.get("name")
-    if not name:
+    field_type = (field.get("type") or ("submit" if field.name == "button" else "text")).lower()
+    # A form is submitted through its first button, and only that one is sent - if it has a name and is not disabled.
+    if field_type in ("submit", "image"):
+      if name and not submitted and field.get("disabled") is None:
+        if field_type == "image":
+          params.extend([(name + ".x", "1"), (name + ".y", "1")])
+        if field_type == "submit" or field.get("value"):
+          params.append((name, field.get("value") or ""))
+      submitted = True
       continue
-    field_type = (field.get("type") or "text").lower()
-    if field_type in ("submit", "button", "image", "reset", "file"):
+    if not name or field.name == "button" or field_type in ("button", "reset", "file"):
       continue
     if field_type in ("checkbox", "radio") and field.get("checked") is None:
       continue
@@ -234,7 +242,9 @@ def extract_form_params(form):
     else:
       value = field.get("value") or ""
     params.append((name, value))
-  return params
+    has_fields = True
+  # A form of buttons alone has no field to test.
+  return params if has_fields else []
 
 """
 Fill blank fields with a random int for id-like names or a random string otherwise.

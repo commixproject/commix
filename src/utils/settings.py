@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "4"
+REVISION = "5"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -2251,7 +2251,12 @@ RAW_HTTP_HEADERS = ""
 # Request blocks of a proxy log export, delimited by rows of '=' and starting on a method token.
 PROXY_LOG_REQUEST_REGEX = r"={10,}\s+([A-Z]{3,} .+?)\s+(={10,}|\Z)"
 # Requests of an XML history export, stored base64-encoded with the port kept apart.
-PROXY_LOG_XML_REQUEST_REGEX = r'<port>(\d+)</port>.*?<request base64="true"><!\[CDATA\[([^]]+)'
+PROXY_LOG_XML_REQUEST_REGEX = r'<port>(\d+)</port>\s*(?:<protocol>\s*(https?)\s*</protocol>)?.*?<request base64="true"><!\[CDATA\[([^]]+)'
+# The row above each request of a proxy log (e.g. "10:20:30  https://host:443  [192.0.2.1]"), and how far back it is looked for.
+PROXY_LOG_ENTRY_REGEX = r"(https?)://[^\s/]+:(\d+)\s+\[[^\]]*\][\s=]*\Z"
+PROXY_LOG_ENTRY_LENGTH = 1024
+# The port each scheme is reached at where none is named.
+DEFAULT_PORTS = {"http": 80, "https": 443}
 # Targets parsed from a file holding more than one request, tested one after the other.
 MULTI_REQUEST_TARGETS = []
 # Targets left out by the '--scope' option, reported once the target list is known.
@@ -2484,12 +2489,16 @@ INCOMPATIBLE_TAMPER_SCRIPTS = [
 # plain word, and the payload loses the branch or the loop it was built around.
 SHELL_KEYWORDS = ("if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac", "in")
 
+# What a slash is said with: the working directory cut at its first name, which leaves the root it always starts at.
+SLASH_EXPANSION = "${PWD%%[[:alnum:]._]*}"
+
 IGNORE_TAMPER_TRANSFORMATION = [
                   "IFS",
 ] + list(SHELL_KEYWORDS) + [
                   "cmd",
                   "%0d",
                   "PATH%%u*",
+                  SLASH_EXPANSION[2:-1],
                   # A quoted name is a command name rather than an assignment, and the locale would go unpinned.
                   "LC_ALL",
                   # A builtin, so there is no file of its own length for a glob to resolve it to.

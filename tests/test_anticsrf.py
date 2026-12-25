@@ -189,6 +189,71 @@ class ATokenIsFoundUnderTheNameItWasGiven(_ATokenNamed):
     anticsrf.apply_token(request)
     self.assertEqual("http://t/a.php?a=1", request.full_url)
 
+class ATokenReachesTheTargetAsItWasHandedOut(_ATokenNamed):
+  """
+  Written as it was read into a query string or a form body, a '+' reached the target as a space and
+  an '&' ended the value, so every request was refused and the target read as not injectable.
+  """
+  TOKENS = ("abc123", "a+b/c==", "a&b=c", "a%2Bb", "a b", "a;b", "x.y-z_~", u"\u03b1\u03b2")
+
+  def _handed_out(self, token):
+    self._checks.set_anticsrf_token("csrf")
+    anticsrf._find_token = lambda page, resp_headers: ("csrf", token)
+
+  def test_a_query_string_and_a_form_body_are_read_back_as_the_token(self):
+    for token in self.TOKENS:
+      with self.subTest(token=token):
+        self._handed_out(token)
+        request = _urllib.request.Request("http://t/a.php?a=1&csrf=OLD&b=2", data=b"c=1&csrf=OLD&d=2")
+        anticsrf.apply_token(request)
+        self.assertEqual({"a": ["1"], "csrf": [token], "b": ["2"]}, _urllib.parse.parse_qs(request.full_url.split("?")[1]))
+        self.assertEqual({"c": ["1"], "csrf": [token], "d": ["2"]}, _urllib.parse.parse_qs(request.data.decode()))
+
+  def test_a_json_body_a_header_and_a_cookie_hold_it_as_it_is(self):
+    self._handed_out("a+b/c==")
+    menu.options.cookie, menu.options.header = "sid=1; csrf=OLD", "csrf: OLD"
+    request = _urllib.request.Request("http://t/j", data=b'{"a":"1","csrf":"OLD"}')
+    anticsrf.apply_token(request)
+    self.assertEqual(b'{"a":"1","csrf":"a+b/c=="}', request.data)
+    self.assertEqual(("sid=1;csrf=a+b/c==", "csrf: a+b/c=="), (menu.options.cookie, menu.options.header))
+
+  def test_a_token_read_out_of_the_cookie_is_not_encoded_again(self):
+    self._checks.set_anticsrf_token("csrf")
+    anticsrf._find_token = lambda page, resp_headers: (None, None)
+    menu.options.cookie = "sid=1; csrf=a%2Bb%3D"
+    request = _urllib.request.Request("http://t/a.php", data=b"a=1&csrf=OLD")
+    anticsrf.apply_token(request)
+    self.assertEqual(b"a=1&csrf=a%2Bb%3D", request.data)
+
+  def test_a_token_set_as_a_cookie_is_not_encoded_again(self):
+    self._checks.set_anticsrf_token("csrf")
+    for value, expected in (("a%2Bb%3D", b"a=1&csrf=a%2Bb%3D"), ("a+b=", b"a=1&csrf=a%2Bb%3D"), ("abc", b"a=1&csrf=abc")):
+      for answered in ("Content-Type: text/html\r\nSet-Cookie: csrf=" + value + "; Path=/\r\n", "Set-Cookie: csrf=" + value + "\r\n"):
+        with self.subTest(answered=answered):
+          anticsrf._fetch_token_page = lambda url, method: ("", _Headers(answered), settings.OK_RESPONSE_CODE)
+          request = _urllib.request.Request("http://t/a.php", data=b"a=1&csrf=OLD")
+          anticsrf.apply_token(request)
+          self.assertEqual(expected, request.data)
+
+# Answered headers, read as the text they came in.
+class _Headers(str):
+  def get(self, name, default=None):
+    return default
+
+class ATokenIsReadWhole(_ATokenNamed):
+  def test_a_header_is_read_to_the_end_of_its_value(self):
+    self._checks.set_anticsrf_token("csrf")
+    for answered, expected in (("csrf: a+b/c==\r\nServer: x\r\n", "a+b/c=="), ("csrf: 12ab-34cd.ef_g\r\n", "12ab-34cd.ef_g"),
+                              ("csrf: abc123\r\n", "abc123"), ('csrf: "a-b"\r\n', "a-b"), ("Set-Cookie: csrf=a-b; Path=/\r\n", "a-b")):
+      with self.subTest(answered=answered):
+        self.assertEqual(("csrf", expected), self._find("", answered))
+
+  def test_a_json_page_is_read_whatever_spacing_it_has(self):
+    self._checks.set_anticsrf_token("csrf")
+    for page in ('{"csrf":"a+b"}', '{"csrf": "a+b"}', '{ "csrf" : "a+b" }', "{'csrf':\n  'a+b'}"):
+      with self.subTest(page=page):
+        self.assertEqual(("csrf", "a+b"), self._find(page, ""))
+
 class ATargetCarryingTheTokenNowhereIsRefused(_ATokenNamed):
   """
   A name the target carries nowhere is one no request is ever given a fresh value for, so every

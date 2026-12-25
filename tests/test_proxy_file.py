@@ -137,7 +137,24 @@ class LoadingAProxyFileSaysWhatWasSkipped(unittest.TestCase):
     warnings = [text for text in self.printed if "Skipped" in text]
     self.assertEqual(1, len(warnings))
     self.assertIn("Skipped 2 entries of the 'proxies.txt' file", warnings[0])
-    self.assertIn("'ftp://h:82', 'u:p/x@h:80'", warnings[0])
+    self.assertIn("'ftp://h:82', '***@h:80'", warnings[0])
+
+  def test_a_skipped_entry_is_shown_without_its_credentials(self):
+    for entry, shown in (("http://alice:S3cret@bad", "http://***@bad"), ("http://bob:S3cret@127.0.0.1:99999", "http://***@127.0.0.1:99999"),
+                         ("bob:S3@cret@h", "***@h"), ("S3cret@h:0", "***@h:0"), ("h:8080:bob:S3cret", "h:8080:***"), ("bob:S3cret", "bob:***"),
+                         ("socks5://bob:S3cret", "socks5://bob:***"), ("bob:123456", "bob:***"), ("[::1]:8080", "[::1]:8080"),
+                         ("ftp://h:82/x", "ftp://h:82/x"), ("h:99999", "h:99999"), ("host", "host"), ("bob:" + "S3cret" * 50 + "@h", "***@h"),
+                         ("h" * 50, "h" * 40 + "...")):
+      with self.subTest(entry=entry):
+        self.printed[:] = []
+        self.load("127.0.0.1:8080\n" + entry + "\n")
+        warning = [text for text in self.printed if "Skipped" in text][0]
+        self.assertIn("optional): '" + shown + "'.", warning)
+        self.assertNotIn("S3", warning)
+
+  def test_a_line_cut_up_by_a_space_does_not_give_the_password_away(self):
+    self.load("127.0.0.1:8080\nhttp://alice:S3 cret@bad host:8080\n")
+    self.assertIn("'http://alice:***', '***@bad'", [text for text in self.printed if "Skipped" in text][0])
 
   def test_a_clean_file_gives_no_warning(self):
     self.load("127.0.0.1:8080\n# 127.0.0.1:8081\n127.0.0.1:8082 # spare\n")

@@ -67,6 +67,9 @@ def _parse_har(content):
     if parsed_url.query:
       path += "?" + parsed_url.query
 
+    # The address is written whole, as it is the only place the entry says which scheme it was made over.
+    if parsed_url.scheme.lower() in settings.DEFAULT_PORTS and parsed_url.netloc:
+      path = parsed_url.scheme + "://" + parsed_url.netloc.rsplit("@", 1)[-1] + path
     lines = [req["method"] + " " + path + " HTTP/1.1"]
     host_present = False
     for header in req.get("headers") or []:
@@ -92,6 +95,18 @@ def _parse_har(content):
   return requests
 
 """
+Write the address a log keeps beside a request into its request line, since the request itself names no scheme.
+"""
+def _with_logged_address(request, scheme, port):
+  match = re.search(r"(?im)^" + settings.HOST + r":[ \t]*([^\s]+)", request)
+  if not match:
+    return request
+  host = match.group(1)
+  if not re.search(r":\d+\Z", host) and str(port) != str(settings.DEFAULT_PORTS[scheme]):
+    host += ":" + str(port)
+  return re.sub(r"\A(\W*\w+ +)(?=/)", lambda line: line.group(1) + scheme + "://" + host, request, count=1)
+
+"""
 Split the content of a request / proxy log file into the single requests it holds.
 """
 def _split_requests(content):
@@ -103,13 +118,19 @@ def _split_requests(content):
 
   # A proxy log export delimits its entries with rows of '=', responses among them.
   if re.search(settings.PROXY_LOG_REQUEST_REGEX, content, re.I | re.S):
+    requests = []
     # Only blocks opening on a method token are requests, which leaves the responses out.
-    return [match.group(1) for match in re.finditer(settings.PROXY_LOG_REQUEST_REGEX, content, re.I | re.S)]
+    for match in re.finditer(settings.PROXY_LOG_REQUEST_REGEX, content, re.I | re.S):
+      # The row above a request names the address it was made to; only the text right before it is read.
+      entry = re.search(settings.PROXY_LOG_ENTRY_REGEX, content[max(0, match.start() - settings.PROXY_LOG_ENTRY_LENGTH):match.start()], re.I)
+      requests.append(_with_logged_address(match.group(1), entry.group(1).lower(), entry.group(2)) if entry else match.group(1))
+    return requests
 
   # An XML history export keeps every request base64-encoded, with its port stored apart.
   if re.search(settings.PROXY_LOG_XML_REQUEST_REGEX, content, re.I | re.S):
     requests = []
-    for port, encoded in re.findall(settings.PROXY_LOG_XML_REQUEST_REGEX, content, re.I | re.S):
+    for port, scheme, encoded in re.findall(settings.PROXY_LOG_XML_REQUEST_REGEX, content, re.I | re.S):
+      scheme = scheme.lower()
       try:
         request = base64.b64decode(encoded).decode(settings.DEFAULT_CODEC)
       except (binascii.Error, TypeError, UnicodeDecodeError):
@@ -118,9 +139,9 @@ def _split_requests(content):
       match = re.search(r"(?im)^" + settings.HOST + r":.+", request)
       if match:
         host = match.group(0).strip()
-        if not re.search(r":\d+\Z", host) and str(port) != "80":
+        if not re.search(r":\d+\Z", host) and str(port) != str(settings.DEFAULT_PORTS[scheme or "http"]):
           request = request.replace(host, host + ":" + str(port))
-      requests.append(request)
+      requests.append(_with_logged_address(request, scheme, port) if scheme else request)
     return requests
 
   return [content]
@@ -233,8 +254,6 @@ def _parse_request(request, request_file):
     referer_value = _extract_header_value(settings.REFERER, line)
     if referer_value is not None:
       target["referer"] = referer_value
-      if "https://" in referer_value:
-        scheme = "https://"
     # Read through the same helper as the fields above, rather than against a pattern of its own:
     # unanchored and unescaped, as it was, the name matched anywhere in the line, so 'X-Authorization'
     # was taken for this field - its credentials adopted as the ones to authenticate with, and the

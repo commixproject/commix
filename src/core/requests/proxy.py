@@ -26,6 +26,20 @@ from src.thirdparty.six.moves import http_client as _http_client
 from src.thirdparty.socks import socks
 
 """
+An entry as it is shown on screen: its scheme, address and port, with '***' for what may be a username or a password.
+"""
+def shown_entry(entry):
+  scheme, rest = re.match(r"(?s)(\w+://)?(.*)", entry).groups()
+  if "@" in rest:
+    rest = "***@" + rest.rsplit("@", 1)[1]
+  else:
+    # Without an '@' only a port may follow the address, so anything else after a ':' is held back.
+    address = re.match(r"(?:\[[^\]]*\]|[^:]*)(?::\d{1,5}(?!\d))?", rest).group(0)
+    rest = address + (":***" if rest[len(address):].startswith(":") else rest[len(address):])
+  entry = (scheme or "") + rest
+  return entry if len(entry) <= 40 else entry[:40] + "..."
+
+"""
 Read the proxies of '--proxy-file', one per line, in the order they were written.
 
 An entry carries what '--proxy' would: a scheme, credentials of its own, an address and a port -
@@ -43,7 +57,7 @@ def load_proxy_list():
   if skipped:
     warn_msg = "Skipped " + str(len(skipped)) + " entr" + ("ies" if len(skipped) != 1 else "y") + " of the '" + os.path.split(menu.options.proxy_file)[1] + "' file"
     warn_msg += " that could not be read as a proxy ('scheme://username:password@address:port', scheme and credentials optional): '"
-    warn_msg += "', '".join(token if len(token) <= 40 else token[:40] + "..." for token in skipped[:3]) + "'" + (" and more" if len(skipped) > 3 else "") + "."
+    warn_msg += "', '".join(shown_entry(token) for token in skipped[:3]) + "'" + (" and more" if len(skipped) > 3 else "") + "."
     settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
   if not settings.PROXY_LIST:
     err_msg = "No proxy was found in the '" + menu.options.proxy_file + "' file."

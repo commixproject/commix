@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import inspect
 import importlib
 import unittest
@@ -915,6 +916,61 @@ class TheDashlessScriptReadsBeforeWhatRewritesWhatItReads(unittest.TestCase):
         if "-" in payload:
           left.append(other + " on " + repr(separator))
     self.assertEqual([], left, "a '-' left in the payload beside: " + ", ".join(left))
+
+class ASlashIsSaidWhateverThePathHolds(unittest.TestCase):
+  """
+  Read out of 'PATH', the slash was one only where the first 'u' of it followed the root: with '/bin' or '/opt'
+  ahead of '/usr' the expansion was a longer path, and the command named a file that does not exist.
+  """
+  def _shells(self):
+    return [shell for shell in ("sh", "bash", "dash", "ksh", "busybox") if shutil.which(shell)]
+
+  def _rewritten(self, payload):
+    stage(";")
+    return tamper_modules()["slash2env"].tamper(payload)
+
+  def test_the_command_reads_the_file_it_names(self):
+    folder = os.path.realpath(tempfile.mkdtemp())
+    try:
+      with open(os.path.join(folder, "marker"), "w") as handle:
+        handle.write("FOUND")
+      payload = self._rewritten("cat " + folder + "/marker")
+      self.assertNotIn("/", payload)
+      for shell in self._shells():
+        for path in ("/usr/bin:/bin", "/bin:/usr/bin", "/opt/x:/usr/bin:/bin", "/sbin:/bin:/usr/bin"):
+          for directory in ("/", "/usr", "/usr/bin", folder):
+            with self.subTest(shell=shell, path=path, directory=directory):
+              command = [shutil.which(shell)] + (["sh"] if shell == "busybox" else []) + ["-c", payload]
+              self.assertEqual(b"FOUND", subprocess.run(command, env={"PATH": path}, cwd=directory, stdout=subprocess.PIPE,
+                                                       stderr=subprocess.PIPE, timeout=20).stdout)
+    finally:
+      shutil.rmtree(folder)
+
+  def test_a_slash_the_shell_would_not_expand_is_left_as_it_is(self):
+    self.assertEqual("echo '/a' " + settings.SLASH_EXPANSION + "b", self._rewritten("echo '/a' /b"))
+
+  def test_the_characters_it_is_written_with(self):
+    """
+    What a filter has to let through for this script to be of use, so that a change of them is a decision.
+    """
+    self.assertEqual(set("${}%*[]:._"), set(re.sub(r"\w", "", settings.SLASH_EXPANSION)) | set("_"))
+
+  def test_a_payload_already_written_that_way_is_recognised(self):
+    from src.core.controller import checks
+    from unittest import mock
+    for text in ("${PATH%%u*}", settings.SLASH_EXPANSION):
+      with self.subTest(text=text), mock.patch.object(checks, "_enable_tamper_script") as enable:
+        settings.TARGET_OS = settings.OS.UNIX
+        checks.other_symbols("cat " + text + "etc" + text + "passwd")
+        enable.assert_called_once_with("slash2env")
+
+  def test_a_letter_script_leaves_it_as_it_was_written(self):
+    for name in ("uninitializedvariable", "doublequotes", "backslashes", "dollaratsigns", "dollarstars", "singlequotes"):
+      with self.subTest(name=name):
+        stage(";")
+        module = tamper_modules()[name]
+        self.assertEqual(module.tamper("cat ${PATH%%u*}etc").count("PATH%%u*"),
+                         module.tamper("cat " + settings.SLASH_EXPANSION + "etc").count(settings.SLASH_EXPANSION[2:-1]))
 
 class AScriptDoesNotReachBackPastTheOnesBeforeIt(unittest.TestCase):
   """

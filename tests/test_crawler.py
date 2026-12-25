@@ -265,6 +265,47 @@ class TheSitemapGivenIsTheOneRead(_ASitemap):
     self.assertEqual(["http://h/s.php?id=1"], self._crawl("http://h/map.php", depth=0))
     self.assertNotIn("http://h/sitemap.xml", self.requested)
 
+class AFormIsSentWithTheButtonItIsSubmittedThrough(_ASite):
+  """
+  A handler that asks for its button (e.g. "isset($_POST['Submit'])") runs nothing for a form sent without it.
+  """
+  FIELD = '<input name="a" value="1">'
+  CASES = (('<input type="submit" name="Submit" value="Go">', "a=1&Submit=Go"),
+           ('<button name="go" value="1">Go</button>', "a=1&go=1"),
+           ('<button type="submit" name="go">Go</button>', "a=1&go="),
+           ('<input type="submit" name="s" value="Go &amp; see+">', "a=1&s=Go%20%26%20see%2B"),
+           ('<input type="image" name="i" src="x">', "a=1&i.x=1&i.y=1"),
+           ('<input type="image" name="i" value="v">', "a=1&i.x=1&i.y=1&i=v"),
+           # Only the first one is what the form is submitted through.
+           ('<input type="submit" name="save" value="1"><input type="submit" name="delete" value="1">', "a=1&save=1"),
+           ('<input type="submit" value="Go"><input type="submit" name="delete" value="1">', "a=1"),
+           ('<input type="submit" name="save" value="1" disabled><input type="submit" name="delete" value="1">', "a=1"),
+           # Neither of these submits anything.
+           ('<button type="button" name="x" value="1">x</button>', "a=1"),
+           ('<input type="button" name="x" value="1"><input type="reset" name="r" value="1">', "a=1"))
+
+  def _form(self, controls, method="post"):
+    self.pages = {"http://h/index.html": '<html><form action="/p" method="' + method + '">' + controls + "</form></html>"}
+    found = self._crawl()
+    return crawler.crawled_forms, found
+
+  def test_a_posted_form_carries_it(self):
+    for controls, expected in self.CASES:
+      with self.subTest(controls=controls):
+        self.assertEqual([("http://h/p", expected)], self._form(self.FIELD + controls)[0])
+
+  def test_a_form_sent_in_the_query_carries_it(self):
+    for controls, expected in self.CASES:
+      with self.subTest(controls=controls):
+        self.assertIn("http://h/p?" + expected, self._form(self.FIELD + controls, "get")[1])
+
+  def test_the_order_of_the_form_is_kept(self):
+    self.assertEqual([("http://h/p", "s=1&a=1")], self._form('<input type="submit" name="s" value="1">' + self.FIELD)[0])
+
+  def test_a_form_of_buttons_alone_is_not_a_target(self):
+    form = crawler.BeautifulSoup('<form><input type="submit" name="logout" value="1"></form>')("form")[0]
+    self.assertEqual([], crawler.extract_form_params(form))
+
 class MinedNamesAreJoinedByTheRunsDelimiter(unittest.TestCase):
   """
   Names tried as parameters follow the query with the delimiter the run was given.

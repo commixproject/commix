@@ -5559,7 +5559,7 @@ def other_symbols(payload):
     _enable_tamper_script('uninitializedvariable')
 
   # Check for environment variable value variable
-  if payload.count("${PATH%%u*}") >= 2 and settings.TARGET_OS != settings.OS.WINDOWS:
+  if payload.count("${PATH%%u*}") + payload.count(settings.SLASH_EXPANSION) >= 2 and settings.TARGET_OS != settings.OS.WINDOWS:
     _enable_tamper_script('slash2env')
 
 """

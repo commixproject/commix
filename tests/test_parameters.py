@@ -882,7 +882,7 @@ class AStrayPerCentSignIsEscapedWhateverTheTampers(unittest.TestCase):
     query = "http://t/api?a=1" + settings.INJECT_TAG
     for tamper in ("slash2env", "space2ifs", "dashlesstest,space2htab"):
       menu.options.tamper = tamper
-      encoded = checks.encode_payload("${PATH%%u*} %d", query)
+      encoded = checks.encode_payload(settings.SLASH_EXPANSION + " %d", query)
       self.assertEqual([], re.findall(r"%(?![0-9a-fA-F]{2})", encoded), tamper)
       self.assertEqual(3, encoded.count("%25"), tamper)
 

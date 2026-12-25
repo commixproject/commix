@@ -17,7 +17,7 @@ from src.utils import settings
 from src.core.controller import checks
 
 """
-About: Replaces slashes (/) with environment variable value '${PATH%%u*}'.
+About: Replaces slashes (/) with environment variable value '${PWD%%[[:alnum:]._]*}'.
 Notes: This tamper script works against target(s) with a POSIX shell.
 Reference: https://www.secjuice.com/bypass-strict-input-validation-with-remove-suffix-and-prefix-pattern/
 """
@@ -36,8 +36,8 @@ if not settings.TAMPER_SCRIPTS[__tamper__]:
 def tamper(payload):
   if settings.TARGET_OS == settings.OS.WINDOWS:
     return payload
-  # Outside single quotes only: the shell leaves a quoted "${PATH%%u*}" as those literal
+  # Outside single quotes only: the shell leaves a quoted "${PWD%%...}" as those literal
   # characters rather than expanding it, so a slash replaced in there stops being a slash.
-  return checks.tamper_outside_single_quotes(payload, lambda part: part.replace("/", "${PATH%%u*}"))
+  return checks.tamper_outside_single_quotes(payload, lambda part: part.replace("/", settings.SLASH_EXPANSION))
 
 # eof
