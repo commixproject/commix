@@ -1230,6 +1230,36 @@ class ACodeSinkIsResumedInTheLanguageItWasFoundIn(SessionFixture):
     self.controller.reset_parameter_state()
     self.assertIsNone(menu.options.eval_sink)
 
+  def both(self, command_technique=None):
+    # One parameter reaching a shell and an evaluated language: a command and a code finding kept side by side.
+    self.store(command_technique or settings.INJECTION_TECHNIQUE.TIME_BASED, settings.INJECTION_TYPE.BLIND)
+    self.store(settings.INJECTION_TECHNIQUE.TIME_BASED, settings.INJECTION_TYPE.BLIND_CE)
+
+  def resumed_type(self):
+    row = settings.STORED_TECHNIQUES.get(settings.INJECTION_TECHNIQUE.TIME_BASED)
+    return row[2] if row else None
+
+  def test_a_run_without_eval_resumes_the_command_finding_kept_beside_a_code_one(self):
+    self.both()
+    self.assertEqual("python", session_handler.stored_eval_language(self.URL, "addr", "GET", settings.HTTPMETHOD.GET))
+    self.assertIsNone(session_handler.stored_eval_language(self.URL, "addr", "GET", settings.HTTPMETHOD.GET, unless_command=True))
+    self.controller.check_for_stored_sessions(self.URL + settings.INJECT_TAG, "addr", "GET", settings.HTTPMETHOD.GET)
+    self.assertIsNone(settings.EVAL_SINK_RESUMED)
+    self.assertFalse(menu.options.eval_sink)
+    self.assertEqual(settings.INJECTION_TYPE.BLIND, self.resumed_type())
+
+  def test_a_run_given_eval_resumes_the_code_finding_kept_beside_a_command_one(self):
+    self.both()
+    self.assertEqual(0, self._given("python", "n").call_count)
+    self.assertEqual(settings.INJECTION_TYPE.BLIND_CE, self.resumed_type())
+
+  def test_a_command_finding_for_a_technique_this_run_skips_leaves_the_code_one(self):
+    self.both(settings.INJECTION_TECHNIQUE.RESULTS_BASED)
+    menu.options.tech = "t"
+    self.controller.check_for_stored_sessions(self.URL + settings.INJECT_TAG, "addr", "GET", settings.HTTPMETHOD.GET)
+    self.assertEqual("python", settings.EVAL_SINK_RESUMED)
+    self.assertEqual(settings.INJECTION_TYPE.BLIND_CE, self.resumed_type())
+
   def test_a_finding_stored_without_a_language_is_tested_again_as_before(self):
     self.store(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED, settings.INJECTION_TYPE.BLIND_CE)
     with sqlite3.connect(settings.SESSION_FILE) as conn:

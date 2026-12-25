@@ -754,7 +754,8 @@ def check_stored_injection_points(url, check_parameter, http_request_method, pla
 """
 The language a stored code sink of this parameter was found in, where one of its findings is a technique this run tests.
 """
-def stored_eval_language(url, check_parameter, http_request_method, place=None):
+def stored_eval_language(url, check_parameter, http_request_method, place=None, unless_command=False):
+  language, command = None, False
   try:
     with _session_connection() as conn:
       table = table_name(url) + "_ip"
@@ -767,15 +768,18 @@ def stored_eval_language(url, check_parameter, http_request_method, place=None):
       in_place, place_params = place_clause(place)
       base_url = split_url(url)
       query = "SELECT technique, injection_type, vuln_parameter, http_header, eval_language FROM \"" + table + "\" WHERE (" + URL_UP_TO_QUERY + " = ?) AND http_request_method = ?" + in_place + ";"
-      for technique, injection_type, vuln_parameter, http_header, language in conn.execute(query, (base_url, http_request_method) + place_params).fetchall():
-        if check_parameter not in (vuln_parameter, http_header) or language not in settings.SUPPORTED_EVAL_LANGUAGES:
+      for technique, injection_type, vuln_parameter, http_header, stored in conn.execute(query, (base_url, http_request_method) + place_params).fetchall():
+        if check_parameter not in (vuln_parameter, http_header):
           continue
         letter, letter_is_eval = technique_selection(technique, injection_type)
-        if letter_is_eval and (len(menu.options.tech) == 0 or letter in menu.options.tech):
-          return language
+        if letter_is_eval and (len(menu.options.tech) == 0 or letter in menu.options.tech) and stored in settings.SUPPORTED_EVAL_LANGUAGES:
+          language = language or stored
+        elif not letter_is_eval and letter and (bool(menu.options.oob) if letter == settings.OOB_TECHNIQUE_LETTER else len(menu.options.tech) == 0 or letter in menu.options.tech):
+          command = True
   except Exception:
     pass
-  return None
+  # Where a command injection finding is kept for the parameter too, a run not naming '--eval' resumes that one.
+  return None if unless_command and command else language
 
 """
 Fetch all stored injection points in one query, keyed by technique.

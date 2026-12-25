@@ -1,4 +1,5 @@
 ## Version 4.3 (WIP)
+* Fixed: Resuming parameters with both command injection and code injection findings, where only the code injection finding was used.
 * Revised: Option `--proxy-file` treats lines starting with "#" as comments and skips malformed entries with a warning.
 * Fixed: Files left on the target after interrupted runs, excessive memory use with large responses, and corrupt session files blocking `--flush-session`.
 * Fixed: Requests not sent as supplied by the user (e.g. `JSON` and `XML` layout, `Content-Type`), and runs terminating on non-standard HTTP status codes.

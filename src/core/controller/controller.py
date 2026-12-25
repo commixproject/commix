@@ -226,7 +226,7 @@ def check_for_stored_sessions(url, check_parameter, http_request_method, place):
       # A code sink found on an earlier run is resumed in the language it was found in where '--eval' names none, as the findings stored with it are.
       forced = False
       if not given_eval_sink():
-        settings.EVAL_SINK_RESUMED = session_handler.stored_eval_language(url, check_parameter, http_request_method, place)
+        settings.EVAL_SINK_RESUMED = session_handler.stored_eval_language(url, check_parameter, http_request_method, place, unless_command=True)
       elif given_eval_sink() not in (settings.EVAL_ALL_LANGUAGES, None):
         stored = session_handler.stored_eval_language(url, check_parameter, http_request_method, place)
         if stored and stored != given_eval_sink():
