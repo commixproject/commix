@@ -99,6 +99,8 @@ def validate():
     match = re.search(settings.PROXY_REGEX, menu.options.proxy.strip())
     if not match:
       err_msg = "Proxy value must be in format '(" + "|".join(settings.PROXY_SCHEMES) + ")://address:port'."
+      if proxy.slash_in_credentials(menu.options.proxy.strip()):
+        err_msg += " A '/' in its username or password is written as '%2F'."
       settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
       raise SystemExit(settings.EXIT_FAILURE)
     _, proxy_scheme, proxy_cred, proxy_address, proxy_port = match.groups()
@@ -106,7 +108,7 @@ def validate():
     menu.options.proxy = proxy_address + ":" + proxy_port
     # Credentials written into the proxy value itself are the ones that proxy asks for.
     if proxy_cred:
-      menu.options.proxy_cred = proxy_cred
+      menu.options.proxy_cred = proxy.decoded_credentials(proxy_cred)
     proxy.configure()
 
   if menu.options.proxy and menu.options.proxy_file:

@@ -24,9 +24,9 @@ Wrap a value for a shell, so a payload full of quotes and dollar signs survives 
 """
 def _quote(value):
   value = str(value)
-  # A byte that is no text cannot be shown, so the shell is given it by its number.
-  if re.search(settings.RAW_BYTE_REGEX, value):
-    value = value.replace("\\", "\\\\").replace("'", "\\'")
+  # A byte that is no text cannot be shown, so the shell is given it by its number; a line's end is named, for the command to stay on one line.
+  if re.search(settings.RAW_BYTE_REGEX + r"|[\r\n]", value):
+    value = value.replace("\\", "\\\\").replace("'", "\\'").replace(settings.END_LINE.CR, "\\r").replace(settings.END_LINE.LF, "\\n")
     return "$'" + re.sub(settings.RAW_BYTE_REGEX, lambda match: "\\" + format(ord(match.group(0)) - 0xdc00, "03o"), value) + "'"
   return "'" + str(value).replace("'", "'\\''") + "'"
 
@@ -47,6 +47,36 @@ def _parameter_arguments(data, vuln_parameter, payload):
     else:
       arguments += ["--data-urlencode", _quote(_urllib.parse.unquote(pair))]
   return arguments, replaced
+
+"""
+The address with the payload in the parameter it was found on, for a request that carries a body beside it.
+"""
+def _url_with_payload(parts, vuln_parameter, payload):
+  pairs = parts.query.split(settings.URL_PARAM_DELIMITER)
+  for index, pair in enumerate(pairs):
+    if pair.split("=")[0] == vuln_parameter:
+      pairs[index] = vuln_parameter + "=" + _urllib.parse.quote(payload, safe="")
+      break
+  return _urllib.parse.urlunsplit(parts._replace(query=settings.URL_PARAM_DELIMITER.join(pairs)))
+
+"""
+Whether the parameter is one of the address rather than of the body sent beside it.
+"""
+def _found_in_query(parts, http_request_method, vuln_parameter):
+  names = [_.split("=")[0] for _ in parts.query.split(settings.URL_PARAM_DELIMITER)]
+  return vuln_parameter in names and (http_request_method == settings.HTTPMETHOD.GET or vuln_parameter not in settings.USER_DEFINED_POST_DATA)
+
+"""
+The 'Content-Type' a structured body is sent with, where the user gave none.
+"""
+def _body_content_type():
+  if settings.IS_MULTIPART:
+    value = settings.HTTP_CONTENT_TYPE_MULTIPART_HEADER_VALUE + "; boundary=" + checks.multipart_boundary(settings.USER_DEFINED_POST_DATA)
+  elif settings.IS_GRAPHQL:
+    value = settings.HTTP_CONTENT_TYPE_GRAPHQL_HEADER_VALUE
+  else:
+    value = "application/json" if settings.IS_JSON else "application/xml"
+  return settings.CONTENT_TYPE + ": " + value
 
 """
 The header a payload was injected into, when it did not go into a parameter.
@@ -80,6 +110,9 @@ def curl_command(url, http_request_method, vuln_parameter, payload):
     parameters = []
     query_in_url = True
     headers = []
+    # The one the user gave is written with the other headers below.
+    given = (menu.options.headers or menu.options.header or "").split(settings.END_LINE.ESCAPED_LF)
+    content_type_given = any(_.split(":", 1)[0].strip().lower() == settings.CONTENT_TYPE.lower() for _ in given)
 
     if header_name:
       """
@@ -94,14 +127,22 @@ def curl_command(url, http_request_method, vuln_parameter, payload):
         headers.append(header_name + ": " + checks.process_injectable_value(payload, menu.options.cookie))
       else:
         headers.append(header_name + ": " + payload)
-    elif settings.USER_DEFINED_POST_DATA and (settings.IS_JSON or settings.IS_XML or settings.IS_MULTIPART):
-      # A structured body is not a list of pairs: it goes over whole, with the payload written in.
-      body = checks.process_injectable_value(payload, settings.USER_DEFINED_POST_DATA)
-      parameters = ["--data-raw", _quote(body)]
+    elif settings.USER_DEFINED_POST_DATA and _found_in_query(parts, http_request_method, vuln_parameter):
+      # The payload goes in the address, and the body beside it as it was given.
+      url = _url_with_payload(parts, vuln_parameter, payload)
+      parameters = ["--data-raw", _quote(checks.remove_tags(settings.USER_DEFINED_POST_DATA))]
+      if not content_type_given and (settings.IS_JSON or settings.IS_XML or settings.IS_GRAPHQL or settings.IS_MULTIPART):
+        headers.append(_body_content_type())
+    elif settings.USER_DEFINED_POST_DATA and (settings.IS_JSON or settings.IS_XML or settings.IS_GRAPHQL or settings.IS_MULTIPART):
+      # A structured body is not a list of pairs: it goes over whole, with the payload where the run put it.
+      body = menu.options.data if settings.INJECT_TAG in (menu.options.data or "") else settings.USER_DEFINED_POST_DATA
       if settings.IS_MULTIPART:
-        headers.append("Content-Type: " + settings.HTTP_CONTENT_TYPE_MULTIPART_HEADER_VALUE + "; boundary=" + checks.multipart_boundary(settings.USER_DEFINED_POST_DATA))
+        body = checks.process_injectable_value(payload, body, pollute=True)
       else:
-        headers.append("Content-Type: " + ("application/json" if settings.IS_JSON else "application/xml"))
+        body = checks.structured_body(payload, body)
+      parameters = ["--data-raw", _quote(body)]
+      if not content_type_given:
+        headers.append(_body_content_type())
     elif settings.USER_DEFINED_POST_DATA:
       parameters, _ = _parameter_arguments(settings.USER_DEFINED_POST_DATA, vuln_parameter, payload)
     else:
@@ -123,18 +164,20 @@ def curl_command(url, http_request_method, vuln_parameter, payload):
       named = [_.split(":", 1)[0].lower() for _ in headers]
       sent_above = [_.lower() for _ in (settings.COOKIE, settings.USER_AGENT, settings.REFERER, settings.HOST) if _.lower() in named]
       for header in menu.options.headers.split(settings.END_LINE.ESCAPED_LF):
-        if header.split(":", 1)[0].strip().lower() in sent_above:
+        # Nor the length of the body that was captured, which is not the one written here.
+        if header.split(":", 1)[0].strip().lower() in sent_above + [settings.CONTENT_LENGTH.lower()]:
           continue
         if header.strip() and header.strip() not in headers:
           headers.append(header.strip().replace(":", ": ", 1).replace(":  ", ": "))
-    elif menu.options.header and menu.options.header.strip():
+    elif menu.options.header and menu.options.header.strip() and menu.options.header.split(":", 1)[0].strip().lower() != settings.CONTENT_LENGTH.lower():
       headers.append(menu.options.header.strip())
 
     command = ["curl", "-i", "-s"]
     if parameters and query_in_url is False:
       # Without this the pairs would be sent as a body, turning the request into a POST.
       command.append("--get")
-    if http_request_method and http_request_method != settings.HTTPMETHOD.GET:
+    # Named for a GET as well where it carries a body, which curl would otherwise post.
+    if http_request_method and (http_request_method != settings.HTTPMETHOD.GET or (parameters and query_in_url)):
       command += ["-X", http_request_method]
     for header in headers:
       command += ["-H", _quote(header)]

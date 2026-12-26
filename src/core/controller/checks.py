@@ -611,6 +611,25 @@ def process_injectable_value(payload, data, pollute=False):
   return polluted_parameter(spliced, payload) if pollute else spliced
 
 """
+A JSON, GraphQL or XML body with the payload in it, escaped for the string it is going into.
+"""
+def structured_body(payload, data):
+  if settings.IS_JSON:
+    # Escaped for the string it is going into, not decoded: a payload is not URL-encoded by the
+    # time it gets here, so unquoting it only ever damaged one that held a per-cent sign.
+    data = process_injectable_value(escape_json_value(payload), data)
+    try:
+      data = json_data(data)
+    except ValueError:
+      pass
+    return data
+  elif settings.IS_GRAPHQL:
+    # A document is not URL-encoded either, and escapes for its own string syntax alone.
+    return process_injectable_value(graphql_escape_payload(payload), data)
+  # Likewise here: nothing to decode, and the characters XML cannot carry at all are dropped.
+  return restore_xml_layout(process_injectable_value(xml_encode_payload(strip_xml_forbidden(payload)), data))
+
+"""
 Change a body everywhere but inside the files a multipart one uploads, which hold no marker of the user's.
 """
 def outside_uploaded_files(data, change):
@@ -832,6 +851,12 @@ def finish_target():
     info_msg += ("were" if settings.IGNORED_TIMEOUTS != 1 else "was") + " skipped ('--ignore-timeouts')."
     settings.print_data_to_stdout(settings.print_info_msg(info_msg))
     settings.IGNORED_TIMEOUTS = 0
+  if settings.UNDELIVERED_REQUESTS:
+    info_msg = str(settings.UNDELIVERED_REQUESTS) + " request"
+    info_msg += "s"[settings.UNDELIVERED_REQUESTS == 1:] + " could not be delivered to the target and "
+    info_msg += ("were" if settings.UNDELIVERED_REQUESTS != 1 else "was") + " skipped."
+    settings.print_data_to_stdout(settings.print_info_msg(info_msg))
+    settings.UNDELIVERED_REQUESTS = 0
 
 """
 Technique letters written out. Used to name what a run did not look at.
@@ -1178,7 +1203,8 @@ def connection_exceptions(err_msg):
   requests.request_failed(err_msg)
   # Said, and waited for, only where the request is actually put again - and said once, not where the line above already did.
   if settings.MAX_RETRIES > 1 and stability.retries_left() and not stability.request_given_up():
-    delay = stability.retry_delay_seconds()
+    # A target that takes no connection is given its moment even while a delay is the measurement: one retried is measured again.
+    delay = settings.DELAY_RETRY if stability.could_not_connect(err_msg) else stability.retry_delay_seconds()
     if delay:
       time.sleep(delay)
     if not any((settings.MULTI_TARGETS, settings.CRAWLING,settings.REVERSE_TCP,settings.BIND_TCP)) and settings.VISIBLE_CONNECTION_ERRORS == shown:

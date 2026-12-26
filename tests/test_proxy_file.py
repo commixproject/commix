@@ -61,10 +61,40 @@ class AProxyListIsReadAWholeEntryAtATime(unittest.TestCase):
         self.assertEqual([], proxy.parse_proxy_list(content)[1])
 
   def test_a_token_that_is_more_than_an_entry_is_skipped_not_cut(self):
-    for token in ("ftp://h:82", "httpfoo://h:80", "socksX://h:81", "u:p/x@h:80", "u:p@x@h:80", "user@h:80",
-                  "user@example.com:pw@h:80", "1.2.3.4:8080:user:pass", "host:80:extra", "h:80abc", "http://h:80/path"):
+    for token in ("ftp://h:82", "httpfoo://h:80", "socksX://h:81", "u:p/x@h:80", "user@h:80", "u:p@x@h:80/y",
+                  "1.2.3.4:8080:user:pass", "host:80:extra", "h:80abc", "http://h:80/path"):
       with self.subTest(token=token):
         self.assertEqual(([], [token]), proxy.parse_proxy_list(token + "\n"))
+
+  def test_the_last_at_sign_ends_the_credentials(self):
+    for token, cred in (("u:p@x@h:80", "u:p@x"), ("me@x.org:pw@h:80", "me@x.org:pw"), ("socks5://me@x.org:p@w@h:80", "me@x.org:p@w")):
+      with self.subTest(token=token):
+        entries, skipped = proxy.parse_proxy_list(token + "\n")
+        self.assertEqual(([(cred, "h", "80")], []), ([entry[1:] for entry in entries], skipped))
+
+  def test_credentials_are_percent_decoded(self):
+    for written, cred in (("u:p%2Fw", "u:p/w"), ("u:p%40w", "u:p@w"), ("u:p%25w", "u:p%w"), ("u:p%2Cw", "u:p,w"), ("u:100%", "u:100%"), ("u:%zz", "u:%zz"), ("u:p+w", "u:p+w")):
+      with self.subTest(written=written):
+        self.assertEqual(cred, self.entries(written + "@h:80")[0][1])
+
+  def test_an_address_before_credentials_on_one_line_is_its_own_entry(self):
+    for separator in (",", ";", "|", " "):
+      for address in ("127.0.0.1", "localhost"):
+        with self.subTest(separator=separator, address=address):
+          entries, skipped = proxy.parse_proxy_list(separator.join((address + ":1", "user:pw@127.0.0.1:2", "socks5://127.0.0.1:3", "a:b@h:4")))
+          self.assertEqual([("http", None, address, "1"), ("http", "user:pw", "127.0.0.1", "2"), ("socks5", None, "127.0.0.1", "3"), ("http", "a:b", "h", "4")], entries)
+          self.assertEqual([], skipped)
+
+  def test_a_separator_in_a_password_is_kept_and_one_that_may_be_an_entry_is_named(self):
+    for token, cred, named in (("user:p,w@h:1", "user:p,w", []), ("user:p;w|x@h:1", "user:p;w|x", []), ("px.example:1,u:p@h:2", "px.example:1,u:p", ["h:2"])):
+      with self.subTest(token=token):
+        unsure = []
+        entries, skipped = proxy.parse_proxy_list(token, unsure)
+        self.assertEqual(([cred], [], named), ([entry[1] for entry in entries], skipped, unsure))
+
+  def test_an_at_sign_beside_a_separator_does_not_join_two_entries(self):
+    self.assertEqual(([("http", "u2:p2", "h", "80")], ["u:p@x"]), proxy.parse_proxy_list("u:p@x,u2:p2@h:80"))
+    self.assertEqual(([("http", "u:p", "g", "81")], ["user@h:80"]), proxy.parse_proxy_list("user@h:80,u:p@g:81"))
 
   def test_a_port_outside_its_range_is_skipped(self):
     entries, skipped = proxy.parse_proxy_list("h:1 h:65535 h:0 h:65536 h:99999 h:" + "9" * 5000)
@@ -98,12 +128,12 @@ class AProxyListIsReadAWholeEntryAtATime(unittest.TestCase):
     self.assertEqual(([], ["nothing", "here", "host"]), proxy.parse_proxy_list("nothing here\nhost\n"))
 
   def test_a_long_unbroken_run_is_read_quickly(self):
-    for shape in ("a:0", "a:", "a", "1", "a.", "http", "socks", "https:", "a:a", "127.0.0.1:9,", "a,", "a:,", "a:0,"):
+    for shape in ("a:0", "a:", "a", "1", "a.", "http", "socks", "https:", "a:a", "127.0.0.1:9,", "a,", "a:,", "a:0,", "a:a@", "@", "a:@,", "127.0.0.1:9@", "a@a:", "a:1,a:a@"):
       with self.subTest(shape=shape):
         content = (shape * (256 * 1024 // len(shape) + 1))[:256 * 1024]
-        start = time.time()
+        start = time.perf_counter()
         proxy.parse_proxy_list(content)
-        self.assertLess(time.time() - start, 2.0)
+        self.assertLess(time.perf_counter() - start, 2.0)
 
 
 class LoadingAProxyFileSaysWhatWasSkipped(unittest.TestCase):
@@ -155,6 +185,20 @@ class LoadingAProxyFileSaysWhatWasSkipped(unittest.TestCase):
   def test_a_line_cut_up_by_a_space_does_not_give_the_password_away(self):
     self.load("127.0.0.1:8080\nhttp://alice:S3 cret@bad host:8080\n")
     self.assertIn("'http://alice:***', '***@bad'", [text for text in self.printed if "Skipped" in text][0])
+
+  def test_a_slash_in_a_password_is_said_how_to_write(self):
+    self.load("127.0.0.1:8080\nu:p/x@h:80\n")
+    self.assertIn("is written as '%2F'", [text for text in self.printed if "Skipped" in text][0])
+    self.printed[:] = []
+    self.load("127.0.0.1:8080\nhttp://h:80/path\n")
+    self.assertNotIn("%2F", [text for text in self.printed if "Skipped" in text][0])
+
+  def test_credentials_that_may_be_an_entry_are_warned_about_without_being_shown(self):
+    self.load("px.example:8080,user:S3cret@h:80\n")
+    warnings = [text for text in self.printed if "one proxy per line" in text]
+    self.assertEqual(1, len(warnings))
+    self.assertIn("'h:80'", warnings[0])
+    self.assertNotIn("S3cret", " ".join(self.printed))
 
   def test_a_clean_file_gives_no_warning(self):
     self.load("127.0.0.1:8080\n# 127.0.0.1:8081\n127.0.0.1:8082 # spare\n")

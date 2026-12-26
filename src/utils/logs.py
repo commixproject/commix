@@ -317,7 +317,9 @@ def add_finding(filename, injection_type, technique, http_request_method, vuln_p
     settings.LAST_LOGGED_PARAMETER = parameter
   else:
     add_line(filename, "", group="findings")
-  payload = str(checks.url_decode(payload)).replace(settings.END_LINE.LF, settings.END_LINE.ESCAPED_LF)
+  # Decoded line by line, since the one shown has its line ends written out.
+  sent = settings.END_LINE.LF.join(checks.url_decode(_) for _ in str(payload).split(settings.END_LINE.LF))
+  payload = sent.replace(settings.END_LINE.LF, settings.END_LINE.ESCAPED_LF)
   # The same line the summary prints, so a finding read out of a file and one read off the screen
   # cannot say different things about what was sent. The command below is built from the payload as
   # it went out instead, since a stand-in the sink ignores is still what reproduces the finding.
@@ -325,7 +327,7 @@ def add_finding(filename, injection_type, technique, http_request_method, vuln_p
   for line in checks.finding_summary_lines(technique, injection_type, reported, title):
     add_line(filename, settings.strip_ansi_codes(line), group="findings")
   # Built here rather than when the report is written, since the cookies and headers move during a run.
-  command = reproduce.curl_command(menu.options.url, http_request_method, vuln_parameter, payload)
+  command = reproduce.curl_command(menu.options.url, http_request_method, vuln_parameter, sent)
   caveats = reproduce.curl_command_caveats() if command else []
   if command and reported != payload:
     caveats.append("the sink did not need the parameter's own value, so this command carries the '" + settings.TESTABLE_VALUE + "' that was sent in its place")

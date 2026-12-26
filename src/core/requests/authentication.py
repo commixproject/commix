@@ -166,7 +166,7 @@ def _try_credentials_once(url, realm, http_request_method, authentication_type, 
     # Only a refusal of the credentials says they were wrong - a 404 or a 500 behind the login is an answer given to them.
     return str(err.code) not in ("401", "403", "407")
   except (Exception, SystemExit) as err:
-    _unreached.reason = str(err)
+    _unreached.reason = err
     return None
 
 """

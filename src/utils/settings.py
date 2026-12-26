@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "7"
+REVISION = "8"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -605,9 +605,15 @@ if RANDOM_TAG == "" :
 # Proxy
 # A proxy as it may be written: an optional scheme, optional credentials of its own, an address
 # and a port - so that a SOCKS proxy is not read as an HTTP one, and a password is not dropped.
-PROXY_REGEX = r"(?i)\A((http[s]?|socks[45])://)?(?:([^:@\s/]+:[^@\s/]*)@)?([\w\-.]+):(\d+)\Z"
+# The credentials end at the last '@'; a '/' in them is written as '%2F'.
+PROXY_REGEX = r"(?i)\A((http[s]?|socks[45])://)?(?:([^:\s/]+:[^\s/]*)@)?([\w\-.]+):(\d+)\Z"
+# An address that is an entry on its own, where one is followed by another on the same line.
+PROXY_FILE_ADDRESS_REGEX = r"(?:\d{1,3}(?:\.\d{1,3}){3}|localhost):\d+/?[,;|]"
 # The same, as a '--proxy-file' entry: a whole token between whitespace, ',', ';' or '|', a trailing '/' allowed, its username and password up to 256 characters each.
-PROXY_FILE_ENTRY_REGEX = r"(?i)(?<![^\s,;|])((http[s]?|socks[45])://)?(?:([^:@\s/]{1,256}:[^@\s/]{0,256})@)?([\w\-.]+):(\d+)/?(?![^\s,;|])"
+# Credentials may hold an '@' or a separator, not both: what follows a separator would otherwise be read into them.
+PROXY_FILE_ENTRY_REGEX = r"(?i)(?<![^\s,;|])((http[s]?|socks[45])://)?(?:(?!" + PROXY_FILE_ADDRESS_REGEX + r")(?:([^:@\s/]{1,256}:[^@\s/]{0,256})|([^:\s/,;|]{1,256}:[^\s/,;|]{0,256}))@)?([\w\-.]+):(\d+)/?(?![^\s,;|])"
+# Credentials that begin as an address with a port does, so the entry may as well be two.
+PROXY_FILE_AMBIGUOUS_REGEX = r"\A[\w\-.]+:\d+/?[,;|]"
 PROXY_FILE_TOKEN_REGEX = r"[^\s,;|]+"
 # The scheme the proxy itself speaks, which is not the scheme of the target - SCHEME is that one.
 PROXY_SCHEME = ""
@@ -2853,6 +2859,8 @@ EXIT_NOTHING_FOUND = 2
 
 # Requests dropped on a timeout because '--ignore-timeouts' was given, counted for the run's summary.
 IGNORED_TIMEOUTS = 0
+# Requests given up on because no connection to the target could be made for them.
+UNDELIVERED_REQUESTS = 0
 # Requests in a row given up on for lateness, and the answer to asking whether to go on after MAX_CONSECUTIVE_TIMEOUTS of them.
 CONSECUTIVE_TIMEOUTS = 0
 CONTINUE_AFTER_TIMEOUTS = None

@@ -588,22 +588,22 @@ def named_status_codes(err_msg, text, codes=None):
   return [_ for _ in codes if re.search(r"(?<![\w=])" + re.escape(_) + r"(?!\w)", str(text))]
 
 # The run ends for this target, or goes on with the next where there is one: a crawled target is tested inside the same guard as one of many.
-def _skip_unresponsive_target():
+def _skip_unresponsive_target(late=True):
   # Said once: the threads still waiting on the target when it is reached end the same way.
   with settings.REQUESTS_LOCK:
     said = settings.UNRESPONSIVE_TARGET_SAID
     settings.UNRESPONSIVE_TARGET_SAID = True
   if not said:
-    err = "The target has not answered in time for " + str(settings.MAX_CONSECUTIVE_TIMEOUTS) + " requests in a row."
+    err = "The target " + ("has not answered in time" if late else "could not be reached") + " for " + str(settings.MAX_CONSECUTIVE_TIMEOUTS) + " requests in a row."
     if settings.MULTI_TARGETS or settings.CRAWLING:
       err = err + " Skipping to the next target."
     settings.print_data_to_stdout(settings.print_critical_msg(err))
   raise SystemExit(settings.EXIT_FAILURE)
 
 # Whether a target that has not answered in time for this many requests in a row is given up on: asked once, and a batch run answers 'N'.
-def _too_many_timeouts_in_a_row():
+def _too_many_timeouts_in_a_row(late=True):
   # Not where lateness is expected: a delay being measured, an out-of-band payload or a shell the target holds open, a link the crawl could not fetch.
-  if settings.TIME_RELATED_ATTACK or settings.CRAWLING_PHASE or stability.answer_not_needed() or any((settings.BIND_TCP, settings.REVERSE_TCP)):
+  if (late and (settings.TIME_RELATED_ATTACK or stability.answer_not_needed())) or settings.CRAWLING_PHASE or any((settings.BIND_TCP, settings.REVERSE_TCP)):
     return False
   with settings.REQUESTS_LOCK:
     settings.CONSECUTIVE_TIMEOUTS += 1
@@ -614,11 +614,38 @@ def _too_many_timeouts_in_a_row():
     if settings.CONTINUE_AFTER_TIMEOUTS is None:
       if settings.CONSECUTIVE_TIMEOUTS < settings.MAX_CONSECUTIVE_TIMEOUTS:
         return False
-      message = "The target has not answered in time for " + str(settings.MAX_CONSECUTIVE_TIMEOUTS) + " requests in a row. "
+      message = "The target " + ("has not answered in time" if late else "could not be reached") + " for " + str(settings.MAX_CONSECUTIVE_TIMEOUTS) + " requests in a row. "
       message += "Are you sure that you want to continue? [y/N] "
       answer = common.read_input(message, default="N", check_batch=True)
       settings.CONTINUE_AFTER_TIMEOUTS = answer in settings.CHOICE_YES
   return not settings.CONTINUE_AFTER_TIMEOUTS
+
+"""
+Give up on a request that could not be delivered, and say so - the run goes on without it, as it does without one answered too late.
+"""
+def _skip_undelivered_request(reason):
+  with settings.REQUESTS_LOCK:
+    settings.UNDELIVERED_REQUESTS += 1
+    # What was being read when it was lost is read again.
+    settings.VISIBLE_CONNECTION_ERRORS += 1
+    undelivered = settings.UNDELIVERED_REQUESTS
+  if undelivered == 1 or settings.VERBOSITY_LEVEL != 0:
+    warn_msg = "The target could not be reached (" + reason + ") in " + str(stability.attempts_made()) + " attempt"
+    warn_msg += "s"[stability.attempts_made() == 1:] + ", so the request is skipped"
+    warn_msg += " - " + str(undelivered) + " so far." if undelivered > 1 else "."
+    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+  stability.note_gave_up_on_timeout()
+  stability.give_up_request()
+  if _too_many_timeouts_in_a_row(late=False):
+    _skip_unresponsive_target(late=False)
+
+"""
+Whether the target has been answering on its own, so that one connection it does not take is not the end
+of the run: not on the first one, nor for a target among many, which gives way to the next.
+"""
+def _target_was_answering():
+  return settings.INIT_TEST is not True and not menu.options.tor and \
+         not any((settings.MULTI_TARGETS, settings.CRAWLING, settings.BIND_TCP, settings.REVERSE_TCP))
 
 def request_failed(err_msg):
 
@@ -669,7 +696,15 @@ def request_failed(err_msg):
     except IndexError:
       error_msg = str(err_msg)
 
-  if any(x in str(error_msg).lower() for x in ["wrong version number", "ssl", "certificate", "sent to https"]):
+  tls_failed = any(x in str(error_msg).lower() for x in ["wrong version number", "ssl", "certificate", "sent to https"])
+
+  # Put again while it has an attempt left, and then given up on alone.
+  if (tls_failed or stability.could_not_connect(err_msg)) and _target_was_answering():
+    if not stability.retries_left():
+      _skip_undelivered_request(str(error_msg))
+    return False
+
+  elif tls_failed:
     stability.disable_retries()
     error_msg = "Cannot establish SSL connection. "
     if settings.MULTI_TARGETS or settings.CRAWLING:
@@ -1026,20 +1061,8 @@ def init_injection(payload, http_request_method, url):
     # wire it never reaches - the '+' this escaped was in a value being read for its name.
     parameter = ''.join(str(e) for e in parameter)
     vuln_parameter = parameters.vuln_POST_param(parameter, url)
-    if settings.IS_JSON:
-      # Escaped for the string it is going into, not decoded: a payload is not URL-encoded by the
-      # time it gets here, so unquoting it only ever damaged one that held a per-cent sign.
-      data = checks.process_injectable_value(checks.escape_json_value(payload), menu.options.data)
-      try:
-        data = checks.json_data(data)
-      except ValueError:
-        pass
-    elif settings.IS_GRAPHQL:
-      # A document is not URL-encoded either, and escapes for its own string syntax alone.
-      data = checks.process_injectable_value(checks.graphql_escape_payload(payload), menu.options.data)
-    elif settings.IS_XML:
-      # Likewise here: nothing to decode, and the characters XML cannot carry at all are dropped.
-      data = checks.restore_xml_layout(checks.process_injectable_value(checks.xml_encode_payload(checks.strip_xml_forbidden(payload)), menu.options.data))
+    if settings.IS_JSON or settings.IS_GRAPHQL or settings.IS_XML:
+      data = checks.structured_body(payload, menu.options.data)
     else:
       # URL-encoded only where the request goes out as a form: a multipart or plain-text body is not decoded by the target.
       value = encoded_for_url(payload) if headers.form_encoded_request(url, http_request_method) else payload

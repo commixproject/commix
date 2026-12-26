@@ -13,7 +13,10 @@ the Free Software Foundation, either version 3 of the License, or
 For more see the file 'readme/COPYING' for copying permission.
 """
 
+import re
 import time
+import errno
+import socket
 import calendar
 import email.utils
 import threading
@@ -24,6 +27,21 @@ from src.utils import settings
 Connection-level resilience: retry transient failures instead of aborting,
 and detect retries that inflate timing measurements.
 """
+
+"""
+Whether a failure is one to reach the other end at all - refused, no route to it, a name that does not
+resolve. Told by the type of the error, since its text differs by system and by the proxy it is wrapped in.
+"""
+def could_not_connect(err):
+  inner = err
+  while isinstance(inner, BaseException):
+    if isinstance(inner, (ConnectionRefusedError, socket.gaierror)):
+      return True
+    if isinstance(inner, OSError) and inner.errno in (errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH):
+      return True
+    # What the error itself was given: an HTTP status is an answer, and asking one without a body raises on older Pythons.
+    inner = vars(inner).get("socket_err") or vars(inner).get("reason")
+  return bool(re.search(r"(connection\s*refused|no\s*route|unreachable|tunnel)", str(err), re.IGNORECASE))
 
 """
 Reset the connection-error budget after a clean success.
@@ -230,10 +248,14 @@ def note_attempt():
 def attempts_made():
   return getattr(_thread_state, "attempts", 0)
 
+# Whether each request is sent once only: a target among many, in a run not given its own '--retries'.
+def single_attempt_target():
+  return bool(settings.MULTI_TARGETS and not settings.USER_APPLIED_RETRIES)
+
 # How many times a request is sent again: none for a target among many that was not given its own '--retries'.
 def request_retries():
   from src.core.parse import cmdline as menu
-  if settings.MULTI_TARGETS and not settings.USER_APPLIED_RETRIES:
+  if single_attempt_target():
     return 0
   return max(int(menu.options.retries or 0), 0)
 

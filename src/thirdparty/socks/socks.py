@@ -538,9 +538,14 @@ class socksocket(_BaseSocket):
                                           "Server requested username/password"
                                           " authentication")
 
-                writer.write(b"\x01" + chr(len(username)).encode()
+                # Each length is sent as a single byte.
+                if len(username) > 255 or len(password) > 255:
+                    raise SOCKS5AuthError("SOCKS5 usernames and passwords"
+                                          " are limited to 255 bytes")
+
+                writer.write(b"\x01" + struct.pack("B", len(username))
                              + username
-                             + chr(len(password)).encode()
+                             + struct.pack("B", len(password))
                              + password)
                 writer.flush()
                 auth_status = self._readall(reader, 2)
@@ -617,7 +622,11 @@ class socksocket(_BaseSocket):
         if rdns:
             # Resolve remotely
             host_bytes = host.encode("idna")
-            file.write(b"\x03" + chr(len(host_bytes)).encode() + host_bytes)
+            if len(host_bytes) > 255:
+                raise GeneralProxyError("SOCKS5 host names are limited to"
+                                        " 255 bytes")
+            file.write(b"\x03" + struct.pack("B", len(host_bytes))
+                       + host_bytes)
         else:
             # Resolve locally
             addresses = socket.getaddrinfo(host, port, socket.AF_UNSPEC,

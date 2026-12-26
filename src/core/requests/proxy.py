@@ -40,6 +40,18 @@ def shown_entry(entry):
   return entry if len(entry) <= 40 else entry[:40] + "..."
 
 """
+The credentials written into a proxy's own address, percent-decoded: the way a '/' is carried in them.
+"""
+def decoded_credentials(cred):
+  return _urllib.parse.unquote(cred)
+
+"""
+Whether what could not be read as a proxy holds a '/' in its credentials, which is where an address would end.
+"""
+def slash_in_credentials(entry):
+  return bool(re.search(r"(?i)\A(?:\w+://)?[^/\s]*:[^\s]*/[^\s]*@", entry))
+
+"""
 Read the proxies of '--proxy-file', one per line, in the order they were written.
 
 An entry carries what '--proxy' would: a scheme, credentials of its own, an address and a port -
@@ -52,12 +64,19 @@ def load_proxy_list():
     raise SystemExit(settings.EXIT_FAILURE)
   with open(menu.options.proxy_file, encoding=settings.DEFAULT_CODEC, errors="replace") as file:
     content = file.read()
-  entries, skipped = parse_proxy_list(content)
+  unsure = []
+  entries, skipped = parse_proxy_list(content, unsure)
   settings.PROXY_LIST.extend(entries)
+  if unsure:
+    warn_msg = "The credentials read for the proxy '" + unsure[0] + "'" + (" (and " + str(len(unsure) - 1) + " more)" if len(unsure) > 1 else "")
+    warn_msg += " may be another proxy on the same line. Write one proxy per line to have them told apart."
+    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
   if skipped:
     warn_msg = "Skipped " + str(len(skipped)) + " entr" + ("ies" if len(skipped) != 1 else "y") + " of the '" + os.path.split(menu.options.proxy_file)[1] + "' file"
     warn_msg += " that could not be read as a proxy ('scheme://username:password@address:port', scheme and credentials optional): '"
     warn_msg += "', '".join(shown_entry(token) for token in skipped[:3]) + "'" + (" and more" if len(skipped) > 3 else "") + "."
+    if any(slash_in_credentials(token) for token in skipped):
+      warn_msg += " A '/' in a username or password is written as '%2F'."
     settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
   if not settings.PROXY_LIST:
     err_msg = "No proxy was found in the '" + menu.options.proxy_file + "' file."
@@ -75,20 +94,23 @@ Read the entries of a proxy list, each a whole token, so that nothing is read ou
 which would drop what surrounds it, credentials and scheme included.
 
 A line whose first character other than a blank is '#' is a comment. Gives the entries in the order they
-were written, and the tokens that were not one.
+were written, and the tokens that were not one; an entry that may as well be two is named in 'unsure'.
 """
-def parse_proxy_list(content):
+def parse_proxy_list(content, unsure=None):
   entries, skipped = [], []
   for line in content.lstrip(u"\ufeff").splitlines():
     if line.lstrip().startswith("#"):
       continue
     taken = []
     for match in re.finditer(settings.PROXY_FILE_ENTRY_REGEX, line):
-      _, scheme, cred, address, port = match.groups()
+      _, scheme, cred, cred_with_at, address, port = match.groups()
+      cred = cred or cred_with_at
       # Checked by its length first, since a digit string of thousands is refused by int() on newer Pythons.
       if len(port) <= 5 and 0 < int(port) <= 65535:
-        entries.append((scheme or "http", cred, address, port))
+        entries.append((scheme or "http", decoded_credentials(cred) if cred else None, address, port))
         taken.append(match.span())
+        if unsure is not None and cred and re.search(settings.PROXY_FILE_AMBIGUOUS_REGEX, cred):
+          unsure.append(address + ":" + port)
     index = 0
     for token in re.finditer(settings.PROXY_FILE_TOKEN_REGEX, line):
       # What follows a '#' is a note, not an entry that failed.
@@ -129,12 +151,15 @@ def rotate_proxy():
 """
 Move a request the proxy in use could not reach on to the next proxy of the list, while one is left
 untried and the request has an attempt left - not after a timeout, which may have reached the target.
+
+A target among many has no attempts of its own, but a dead proxy is not that target failing: each proxy
+of the list is tried once for it.
 """
 def failover(request, err_msg):
-  if len(settings.PROXY_LIST) < 2 or not re.search(r"(connection\s*refused|no\s*route|unreachable|tunnel)", str(err_msg), re.IGNORECASE):
+  if len(settings.PROXY_LIST) < 2 or not stability.could_not_connect(err_msg):
     return False
   tried = getattr(request, "proxies_tried", 1)
-  if tried >= len(settings.PROXY_LIST) or not stability.retries_left():
+  if tried >= len(settings.PROXY_LIST) or not (stability.retries_left() or stability.single_attempt_target()):
     return False
   request.proxies_tried = tried + 1
   rotate_proxy()
@@ -159,7 +184,7 @@ def failover(request, err_msg):
 Move on to the next proxy of the list after a request the caller sends itself could not reach the one it used - once, however many requests met the same dead proxy.
 """
 def advance(used, err_msg):
-  if len(settings.PROXY_LIST) < 2 or not re.search(r"(connection\s*refused|no\s*route|unreachable|tunnel)", str(err_msg), re.IGNORECASE):
+  if len(settings.PROXY_LIST) < 2 or not stability.could_not_connect(err_msg):
     return False
   with settings.REQUESTS_LOCK:
     if menu.options.proxy != used:
