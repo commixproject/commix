@@ -17,6 +17,7 @@ import os
 import sys
 import glob
 from src.utils import settings
+from optparse import Option
 from optparse import OptionGroup
 from optparse import OptionValueError
 from optparse import OptionParser
@@ -355,10 +356,18 @@ request.add_option("--http1.0",
                 default=False,
                 help="Force requests to use the HTTP/1.0 protocol.")
 
-request.add_option("-H","--header",
+"""
+An extra header given more than once keeps every value, one line of the list for each.
+"""
+class RepeatedHeader(Option):
+  def take_action(self, action, dest, opt, value, values, parser):
+    given = getattr(values, dest, None)
+    return Option.take_action(self, action, dest, opt, given + settings.END_LINE.ESCAPED_LF + value if given else value, values, parser)
+
+request.add_option(RepeatedHeader("-H","--header",
                 action="store",
                 dest="header",
-                help="Extra header (e.g. 'X-Forwarded-For: 127.0.0.1').")
+                help="Extra header (e.g. 'X-Forwarded-For: 127.0.0.1')."))
 
 request.add_option("--headers",
                 action="store",
@@ -1401,6 +1410,21 @@ settings.USER_APPLIED_RETRIES = "retries" in _from_config or "retries" in _from_
 settings.USER_APPLIED_TIMEOUT = "timeout" in _from_config or "timeout" in _from_mnemonics or any(_ in sys.argv for _ in ("--timeout",)) or any(_.startswith("--timeout=") for _ in sys.argv)
 
 """
+Several headers are one list, whichever of '-H' and '--headers' gave them. A name given twice is sent
+with the last value, so what a profile adds goes before what the command line says.
+"""
+def merge_extra_headers(options, from_config=()):
+  if options.header and (options.headers or settings.END_LINE.ESCAPED_LF in options.header):
+    given = [options.headers, options.header]
+    if "header" in from_config and "headers" not in from_config:
+      given.reverse()
+    options.headers = settings.END_LINE.ESCAPED_LF.join(_ for _ in given if _)
+    options.header = None
+  return options
+
+merge_extra_headers(options, _from_config | _from_mnemonics)
+
+"""
 A 'Cookie', 'User-Agent', 'Referer' or 'Host' given as an extra header is what the option of that
 name would have sent, so it is sent as that option - the option itself, if given too, wins.
 """
@@ -1411,6 +1435,9 @@ def carry_named_headers(options):
     if not dest or not value.strip():
       continue
     if dest == "agent":
+      # Beside a captured request it replaces the one captured, and no switch draws another over it.
+      if options.requestfile or options.logfile:
+        options.random_agent = options.mobile = False
       given = options.agent not in (None, settings.DEFAULT_USER_AGENT) or options.random_agent or options.mobile
     else:
       given = getattr(options, dest) is not None
@@ -1423,6 +1450,7 @@ carry_named_headers(options)
 # Remember whether '--auth-cred'/'--auth-type' were explicitly supplied on the CLI
 settings.USER_APPLIED_COOKIE = options.cookie or ""
 settings.USER_APPLIED_DATA = options.data or ""
+settings.USER_APPLIED_AGENT = options.agent not in (None, settings.DEFAULT_USER_AGENT)
 settings.USER_APPLIED_AUTH_CRED = bool(options.auth_cred)
 settings.USER_APPLIED_AUTH_TYPE = bool(options.auth_type)
 

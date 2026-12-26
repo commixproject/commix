@@ -130,7 +130,7 @@ def create_log_file(url, output_dir):
     # Opened only where there is something to write: '--no-logging' asks for the file to be left
     # alone, and opening it to write nothing is what empties the one an earlier run filled.
     if not menu.options.no_logging:
-      with open(filename, 'w' if menu.options.flush_session else 'a', encoding=settings.DEFAULT_CODEC) as output_file:
+      with open(filename, 'w' if menu.options.flush_session else 'a', encoding=settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) as output_file:
         output_file.write("Target: " + url + " (" + http_request_method + ")" + settings.END_LINE.LF)
         output_file.write("Command: " + command + settings.END_LINE.LF)
         output_file.write("Started: " + started + settings.END_LINE.LF)
@@ -185,7 +185,7 @@ def add_line(filename, text, group=""):
   if menu.options.no_logging:
     return
   try:
-    with open(filename, 'a', encoding=settings.DEFAULT_CODEC) as output_file:
+    with open(filename, 'a', encoding=settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) as output_file:
       if group != settings.LAST_LOG_GROUP:
         output_file.write(settings.END_LINE.LF)
         settings.LAST_LOG_GROUP = group
@@ -243,7 +243,7 @@ def _write_report_file():
   directory = os.path.dirname(os.path.abspath(menu.options.report_json)) or "."
   handle, path = tempfile.mkstemp(dir=directory, prefix=".report-", suffix=".json")
   try:
-    with os.fdopen(handle, 'w', encoding=settings.DEFAULT_CODEC) as output_file:
+    with os.fdopen(handle, 'w', encoding=settings.DEFAULT_CODEC, errors=settings.JSON_RAW_BYTE_HANDLER) as output_file:
       json.dump(_report_document(), output_file, indent=2, ensure_ascii=False)
     os.replace(path, menu.options.report_json)
   except (IOError, OSError):
@@ -403,7 +403,7 @@ def write_results_rows():
   settings.RESULTS_FILE_ROWS = {}
   try:
     exists = os.path.isfile(menu.options.results_file) and os.path.getsize(menu.options.results_file) > 0
-    with open(menu.options.results_file, "a", encoding=settings.DEFAULT_CODEC) as output_file:
+    with open(menu.options.results_file, "a", encoding=settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) as output_file:
       if not exists:
         output_file.write("Target URL,Place,Parameter,Technique(s),Note(s)" + settings.END_LINE.LF)
       for (url, place, parameter), row in rows.items():
@@ -445,7 +445,7 @@ Log all HTTP traffic into a textual file.
 """
 def log_traffic(header):
   try:
-    with open(menu.options.traffic_file, "a", encoding=settings.DEFAULT_CODEC) as output_file:
+    with open(menu.options.traffic_file, "a", encoding=settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) as output_file:
       output_file.write(header)
   except OSError as err_msg:
     write_failure(menu.options.traffic_file, err_msg)

@@ -507,6 +507,9 @@ whole document with that one value carrying the tag, every other byte of it as t
 None where the body is not one JSON document, which is then read as before.
 """
 def json_candidates(body):
+  # A value quoted only to carry the payload is told apart, and written as it stood while another one is tested.
+  unquoted = "\ue000"
+  body = checks.quote_marked_json_values(body, unquoted)
   try:
     document = json.loads(body, object_pairs_hook=OrderedDict)
   except ValueError:
@@ -529,7 +532,7 @@ def json_candidates(body):
   walk(document, [])
   candidates = []
   for path, value in leaves:
-    text = value if isinstance(value, str) else json.dumps(value)
+    text = value.replace(unquoted, "") if isinstance(value, str) else json.dumps(value)
     # Set aside by its own name, the last key above it - an array element by the name of its array.
     names = [_ for _ in path if not isinstance(_, int)]
     pair = (names[-1] if names else "") + "=" + text
@@ -546,7 +549,7 @@ def json_candidates(body):
       argument = re.search(settings.GRAPHQL_ARGUMENT_REGEX, text) if isinstance(value, str) and checks.is_GraphQL_check(text) else None
       tagged = text[:argument.end(2)] + settings.INJECT_TAG + text[argument.end(2):] if argument else text + settings.INJECT_TAG
     start, end = spans[tuple(path)]
-    raw = body[start:end]
+    raw = body[start:end].replace(unquoted, "")
     # The value is written as it stood: a string keeps its own escapes, a number its own spelling.
     if marked:
       replacement = raw.replace(settings.ASTERISK_MARKER, settings.INJECT_TAG)
@@ -555,6 +558,7 @@ def json_candidates(body):
     else:
       replacement = "\"" + raw + settings.INJECT_TAG + "\""
     written = (body[:start] + replacement + body[end:]).replace(settings.ASTERISK_MARKER, "")
+    written = re.sub("\"" + unquoted + "([^\"]*)\"", lambda match: match.group(1), written)
     if written not in candidates:
       if not candidates:
         checks.nested_json_msg(document)

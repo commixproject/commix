@@ -70,7 +70,7 @@ def is_url_content_stable(url, response=None, fetch_time=None, http_request_meth
   def _build_request():
     method = http_request_method or settings.HTTPMETHOD.GET
     if settings.USER_DEFINED_POST_DATA:
-      request = _urllib.request.Request(url, settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC), method=method)
+      request = _urllib.request.Request(url, settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER), method=method)
     else:
       request = _urllib.request.Request(url, method=method)
     headers.do_check(request)
@@ -198,7 +198,7 @@ def crawler_request(url, http_request_method):
   try:
     # Check if defined POST data
     if settings.USER_DEFINED_POST_DATA:
-      data = settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC)
+      data = settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
     else:
       data = None
     request = _urllib.request.Request(url, data, method=http_request_method)
@@ -248,7 +248,7 @@ Best-effort: a target that will not answer this leaves the caller with what it a
 def page_without_payload(url, http_request_method):
   try:
     if menu.options.data:
-      request = _urllib.request.Request(checks.remove_tags(url), checks.remove_tags(menu.options.data).encode(settings.DEFAULT_CODEC), method=http_request_method)
+      request = _urllib.request.Request(checks.remove_tags(url), checks.remove_tags(menu.options.data).encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER), method=http_request_method)
     else:
       request = _urllib.request.Request(checks.remove_tags(url), method=http_request_method)
     headers.do_check(request)
@@ -265,7 +265,7 @@ A single, best-effort clean response-time sample; returns None on failure instea
 def quick_response_time_sample(url, http_request_method):
   try:
     if menu.options.data:
-      request = _urllib.request.Request(checks.remove_tags(url), checks.remove_tags(menu.options.data).encode(settings.DEFAULT_CODEC), method=http_request_method)
+      request = _urllib.request.Request(checks.remove_tags(url), checks.remove_tags(menu.options.data).encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER), method=http_request_method)
     else:
       request = _urllib.request.Request(checks.remove_tags(url), method=http_request_method)
     headers.do_check(request)
@@ -306,7 +306,7 @@ def _measure_response_time_with_auth_handling(url, http_request_method):
 
   # Check if defined POST data
   if menu.options.data:
-    request = _urllib.request.Request(checks.remove_tags(url), checks.remove_tags(menu.options.data).encode(settings.DEFAULT_CODEC), method=http_request_method)
+    request = _urllib.request.Request(checks.remove_tags(url), checks.remove_tags(menu.options.data).encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER), method=http_request_method)
   else:
     request = _urllib.request.Request(checks.remove_tags(url), method=http_request_method)
 
@@ -974,7 +974,7 @@ def second_order_response(payload=None):
     else:
       stored = settings.SECOND_ORDER_REQUEST
       data = _with_payload(stored["data"])
-      request = _urllib.request.Request(_with_payload(stored["url"]), data.encode(settings.DEFAULT_CODEC) if data else None, method=stored["method"] or settings.HTTPMETHOD.GET)
+      request = _urllib.request.Request(_with_payload(stored["url"]), data.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) if data else None, method=stored["method"] or settings.HTTPMETHOD.GET)
       for header_name, header_value in stored["headers"]:
         request.add_header(header_name, _with_payload(header_value))
     if settings.VERBOSITY_LEVEL >= 2:
@@ -1016,7 +1016,7 @@ def init_injection(payload, http_request_method, url):
     target = checks.process_injectable_value(checks.encode_payload(payload, url), url, pollute=True)
     # A body that carries no mark of its own is not the one under test, but it is still part of the request - the fields the target requires travel with it.
     if settings.USER_DEFINED_POST_DATA and (not settings.IGNORE_USER_DEFINED_POST_DATA or settings.INJECT_TAG not in settings.USER_DEFINED_POST_DATA):
-      request = _urllib.request.Request(target, settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC), method=http_request_method)
+      request = _urllib.request.Request(target, settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER), method=http_request_method)
     else:
       request = _urllib.request.Request(target, method=http_request_method)
   else:
@@ -1044,7 +1044,7 @@ def init_injection(payload, http_request_method, url):
       # URL-encoded only where the request goes out as a form: a multipart or plain-text body is not decoded by the target.
       value = encoded_for_url(payload) if headers.form_encoded_request(url, http_request_method) else payload
       data = checks.process_injectable_value(value, menu.options.data, pollute=True)
-    request = _urllib.request.Request(url, data.encode(settings.DEFAULT_CODEC), method=http_request_method)
+    request = _urllib.request.Request(url, data.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER), method=http_request_method)
 
   headers.do_check(request)
   response = get_request_response(request)
@@ -1084,7 +1084,7 @@ def header_injection(url, payload, http_request_method, set_header):
   def inject_header(url, payload, http_request_method):
     # Check if defined POST data
     if settings.USER_DEFINED_POST_DATA:
-      data = settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC)
+      data = settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
     else:
       data = None
     request = _urllib.request.Request(url, data, method=http_request_method)
@@ -1092,6 +1092,9 @@ def header_injection(url, payload, http_request_method, set_header):
     set_header(request, payload)
     # A value latin-1 cannot carry goes out as its UTF-8 bytes, which http.client writes byte for byte.
     for name, value in list(request.headers.items()):
+      # One read from a captured request is written as its own bytes when it is sent.
+      if menu.options.requestfile or menu.options.logfile:
+        break
       try:
         value.encode("latin-1")
       except UnicodeEncodeError:

@@ -91,7 +91,7 @@ def _fetch_token_page(url, http_request_method):
   method = menu.options.csrf_method or (http_request_method if menu.options.csrf_url == url else None)
   if not method:
     method = settings.HTTPMETHOD.POST if data else settings.HTTPMETHOD.GET
-  request = _urllib.request.Request(token_url, data.encode(settings.DEFAULT_CODEC) if data else None, method=method.upper())
+  request = _urllib.request.Request(token_url, data.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) if data else None, method=method.upper())
   headers.do_check(request)
   response = headers.check_http_traffic(request)
   if response is None:
@@ -275,8 +275,8 @@ def _apply_token(request):
     if len(parts) == 2 and parts[1]:
       request.full_url = parts[0] + "?" + adjust_parameter(parts[1], token_name, token_value, encode)
     if request.data:
-      body = request.data.decode(settings.DEFAULT_CODEC, errors="replace")
-      request.data = adjust_parameter(body, token_name, token_value, encode).encode(settings.DEFAULT_CODEC)
+      body = request.data.decode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
+      request.data = adjust_parameter(body, token_name, token_value, encode).encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
     if menu.options.cookie:
       # Kept local too, and returned - 'headers.do_check()' reads this back once the lock below
       # has already been released, by which point a concurrent call may have rewritten the global

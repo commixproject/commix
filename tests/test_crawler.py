@@ -166,6 +166,82 @@ class ALinkIsKeptAsItWasWritten(_ASite):
     settings.SITEMAP_CHECK = True
     self.assertEqual(["http://h/s.php?q=a%26b&x=%2Fetc"], self._crawl("http://h/sitemap.xml", depth=0))
 
+class AFrameIsFollowedBesideAnAnchor(_ASite):
+  """
+  Frames and the rest of what a page names were read only where it had no anchor at all.
+  """
+  PAGE = ("<html><a href='a.php?id=1'>a</a><a href='a.php?id=1'>again</a><iframe src='frame.php?id=2'></iframe><frame src=\"f2.php?x=1&amp;y=2\">"
+          "<img src='i.png?id=3'><script src='s.js?id=4'></script><link href='c.css?id=5'><script src='v?v=12'></script>"
+          "<iframe src='http://evil.example/e.php?id=6'></iframe><iframe src='http://[bad/'></iframe><script>window.open('pop.php?id=7')</script>%s</html>")
+  pages = {
+    "http://h/index.html": PAGE % "",
+    "http://h/noanchor.html": PAGE.replace("<a href='a.php?id=1'>a</a><a href='a.php?id=1'>again</a>", "") % "",
+  }
+  FOUND = ["http://h/frame.php?id=2", "http://h/f2.php?x=1&y=2", "http://h/pop.php?id=7"]
+
+  def test_each_link_is_found_once_and_what_was_left_out_still_is(self):
+    self.assertEqual(["http://h/a.php?id=1"] + self.FOUND, self._crawl())
+
+  def test_a_frame_written_without_quotes(self):
+    self.pages = {"http://h/index.html": "<html><a href=a.php?id=1>a</a><IFRAME SRC=frame.php?id=2></IFRAME><!-- <iframe src=old.php?id=3> --></html>"}
+    self.assertEqual(["http://h/a.php?id=1", "http://h/frame.php?id=2"], self._crawl())
+
+  def test_what_neither_is_an_anchor_nor_a_frame(self):
+    self.pages = {"http://h/index.html": "<html><a href='a.php?id=1'>a</a><embed src='e.php?id=2'></html>"}
+    self.assertEqual(["http://h/a.php?id=1", "http://h/e.php?id=2"], self._crawl())
+
+  def test_the_same_without_an_anchor(self):
+    self.assertEqual(self.FOUND, self._crawl("http://h/noanchor.html"))
+
+  def test_what_is_excluded_or_out_of_scope_is_left_out(self):
+    menu.options.crawl_exclude = "frame"
+    self.assertNotIn("http://h/frame.php?id=2", self._crawl())
+    menu.options.crawl_exclude, menu.options.scope = None, "frame"
+    self.assertEqual(["http://h/frame.php?id=2"], self._crawl())
+
+class ARelativeLinkIsResolvedAgainstTheBaseAPageNames(_ASite):
+  """
+  A page naming a '<base>' had its links and forms looked for beside the page instead.
+  """
+  BODY = "<a href='rel.php?id=1'>a</a><a href='/abs.php?id=2'>b</a><form action='f.php' method='post'><input name='x' value='1'></form><form method='post'><input name='y' value='1'></form></html>"
+  pages = {
+    "http://h/dir/base.html": "<html><head><base href='/app/'></head>" + BODY,
+    "http://h/dir/full.html": "<html><head><base target='_top'><base href='http://h/app/x.html'></head>" + BODY,
+    "http://h/dir/other.html": "<html><head><base href='http://evil.example/app/'></head>" + BODY,
+    "http://h/dir/bad.html": "<html><head><base href='http://[bad/'></head>" + BODY,
+    "http://h/dir/none.html": "<html>" + BODY,
+    "http://h/dir/deep.html": "<html><a href='../up/x.php'>c</a>" + BODY,
+    "http://h/dir/comment.html": "<html><!-- <base href='/app/'> -->" + BODY,
+  }
+
+  def _found(self, name):
+    del crawler.crawled_forms[:]
+    links = self._crawl("http://h/dir/" + name)
+    return links, [action for action, _ in crawler.crawled_forms]
+
+  def test_links_and_forms_follow_it(self):
+    for name in ("base.html", "full.html"):
+      self.assertEqual((["http://h/app/rel.php?id=1", "http://h/abs.php?id=2"], ["http://h/app/f.php", "http://h/dir/" + name]), self._found(name))
+
+  def test_one_that_is_missing_unusable_or_on_another_host_does_not_count(self):
+    for name in ("other.html", "bad.html", "none.html", "comment.html"):
+      self.assertEqual((["http://h/dir/rel.php?id=1", "http://h/abs.php?id=2"], ["http://h/dir/f.php", "http://h/dir/" + name]), self._found(name))
+
+  def test_an_anchor_is_not_taken_for_a_base(self):
+    self.assertEqual((["http://h/up/x.php", "http://h/dir/rel.php?id=1", "http://h/abs.php?id=2"], ["http://h/dir/f.php", "http://h/dir/deep.html"]), self._found("deep.html"))
+
+  def test_scripts_are_looked_for_there_and_never_on_another_host(self):
+    asked = []
+    mining.mine_endpoints = lambda url, content, http_request_method: asked.append(url) or []
+    menu.options.mine_endpoints = True
+    self._crawl("http://h/dir/base.html")
+    self.assertEqual("http://h/app/", asked[0])
+    del asked[:]
+    menu.options.scope = "evil|//h/"
+    self._crawl("http://h/dir/other.html")
+    self.assertEqual("http://h/dir/other.html", asked[0])
+    self.assertFalse([_ for _ in asked if "evil" in _])
+
 class CrawlExcludeAppliesToEveryLinkFound(_ASite):
   """
   '--crawl-exclude' was only read for links, so a form's action and an endpoint mined from a script

@@ -97,11 +97,11 @@ def _parse_har(content):
 """
 Write the address a log keeps beside a request into its request line, since the request itself names no scheme.
 """
-def _with_logged_address(request, scheme, port):
+def _with_logged_address(request, scheme, port, given_host=None):
   match = re.search(r"(?im)^" + settings.HOST + r":[ \t]*([^\s]+)", request)
   if not match:
     return request
-  host = match.group(1)
+  host = given_host or match.group(1)
   if not re.search(r":\d+\Z", host) and str(port) != str(settings.DEFAULT_PORTS[scheme]):
     host += ":" + str(port)
   return re.sub(r"\A(\W*\w+ +)(?=/)", lambda line: line.group(1) + scheme + "://" + host, request, count=1)
@@ -109,7 +109,7 @@ def _with_logged_address(request, scheme, port):
 """
 Split the content of a request / proxy log file into the single requests it holds.
 """
-def _split_requests(content):
+def _split_requests(content, given_host=None):
   # A HAR export is JSON through and through, so it is told apart from the rest before any of the
   # text-based formats below get a chance to misread it.
   har_requests = _parse_har(content)
@@ -123,7 +123,7 @@ def _split_requests(content):
     for match in re.finditer(settings.PROXY_LOG_REQUEST_REGEX, content, re.I | re.S):
       # The row above a request names the address it was made to; only the text right before it is read.
       entry = re.search(settings.PROXY_LOG_ENTRY_REGEX, content[max(0, match.start() - settings.PROXY_LOG_ENTRY_LENGTH):match.start()], re.I)
-      requests.append(_with_logged_address(match.group(1), entry.group(1).lower(), entry.group(2)) if entry else match.group(1))
+      requests.append(_with_logged_address(match.group(1), entry.group(1).lower(), entry.group(2), given_host) if entry else match.group(1))
     return requests
 
   # An XML history export keeps every request base64-encoded, with its port stored apart.
@@ -132,7 +132,7 @@ def _split_requests(content):
     for port, scheme, encoded in re.findall(settings.PROXY_LOG_XML_REQUEST_REGEX, content, re.I | re.S):
       scheme = scheme.lower()
       try:
-        request = base64.b64decode(encoded).decode(settings.DEFAULT_CODEC)
+        request = base64.b64decode(encoded).decode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
       except (binascii.Error, TypeError, UnicodeDecodeError):
         continue
       # The host line carries no port, so put back the one the log kept beside it.
@@ -141,16 +141,16 @@ def _split_requests(content):
         host = match.group(0).strip()
         if not re.search(r":\d+\Z", host) and str(port) != str(settings.DEFAULT_PORTS[scheme or "http"]):
           request = request.replace(host, host + ":" + str(port))
-      requests.append(_with_logged_address(request, scheme, port) if scheme else request)
+      requests.append(_with_logged_address(request, scheme, port, given_host) if scheme else request)
     return requests
 
   return [content]
 
 """
-Skip a request asking for a static file, which has nothing to inject into.
+Skip a request asking for a static file, which has nothing to inject into unless it names a query or carries the marker.
 """
 def _is_static_request(http_method, request_url):
-  if http_method != settings.HTTPMETHOD.GET or settings.INJECT_TAG in request_url:
+  if http_method != settings.HTTPMETHOD.GET or any(_ in request_url for _ in (settings.INJECT_TAG, settings.CUSTOM_INJECTION_MARKER_CHAR, "?")):
     return False
   path = _urllib.parse.urlparse(request_url).path
   extension = os.path.splitext(path)[1].lstrip(".").lower()
@@ -170,9 +170,18 @@ def _target_signature(target):
   return (target["method"], parsed.netloc, parsed.path, query_params, data_params)
 
 """
-Parse a single raw HTTP request into the target it describes.
+The extra headers of the command line that carry this name, in the order they were given.
 """
-def _parse_request(request, request_file):
+def _given_headers(name):
+  given = (menu.options.headers or menu.options.header or "").split(settings.END_LINE.ESCAPED_LF)
+  return [_ for _ in given if ":" in _ and _.partition(":")[0].strip().lower() == name.strip().lower()]
+
+"""
+Parse a single raw HTTP request into the target it describes.
+
+'overridable' marks one that is tested: what the command line gives takes the place of what was captured.
+"""
+def _parse_request(request, request_file, overridable=False):
   request = re.sub(r"\A[^\w]+", "", request)
   # Line endings are normalised in the request line and the headers; the body keeps its own, line by line.
   match = re.search(r"\r?\n\r?\n", request)
@@ -199,18 +208,21 @@ def _parse_request(request, request_file):
            }
 
   c = 1
-  request_headers = []
-  if menu.options.header:
-    request_headers.append(menu.options.header)
-  elif menu.options.headers:
-    request_headers.extend(menu.options.headers.split(settings.END_LINE.ESCAPED_LF))
+  captured_cookies = []
+  request_headers = [_ for _ in (menu.options.headers or menu.options.header or "").split(settings.END_LINE.ESCAPED_LF) if _]
   request_lines = request.split(settings.END_LINE.LF)
   while c < len(request_lines) and len(request_lines[c]) > 0 and ':' in request_lines[c]:
     x = request_lines[c].find(':')
     # Keep the name as it was sent: a header the target matches case-sensitively would break.
     header_name = request_lines[c][:x]
     header_value = request_lines[c][x + 1:]
-    request_headers.append(header_name + ":" + header_value)
+    # One given with '-H' or '--headers' replaces the one captured; of two with the same name, the first does.
+    given = _given_headers(header_name) if overridable else []
+    if given:
+      request_headers = [_ for _ in request_headers if _ not in given] + [given[0]]
+    else:
+      request_headers.append(header_name + ":" + header_value)
+      captured_cookies.append(_extract_header_value(settings.COOKIE, request_headers[-1]))
     c += 1
   if c < len(request_lines) and len(request_lines[c]) == 0:
     c += 1
@@ -233,7 +245,8 @@ def _parse_request(request, request_file):
   if not request_url:
     return None
 
-  request_url = "".join([str(i) for i in request_url])
+  # A byte that is no text is written the way an address carries it.
+  request_url = re.sub(settings.RAW_BYTE_REGEX, lambda match: _urllib.parse.quote(match.group(0), errors=settings.RAW_BYTE_HANDLER), request_url)
   # Check for other headers
   extra_headers = ""
   scheme = "http://"
@@ -291,6 +304,11 @@ def _parse_request(request, request_file):
          settings.CONNECTION, settings.PROXY_CONNECTION, settings.IF_MODIFIED_SINCE, settings.IF_NONE_MATCH)]:
         extra_headers += match.group(1) + ":" + match.group(2) + settings.END_LINE.ESCAPED_LF
 
+  # A cookie may be captured over several headers (e.g. HTTP/2), and is sent in one.
+  captured_cookies = [_ for _ in captured_cookies if _]
+  if captured_cookies:
+    target["cookie"] = "; ".join(captured_cookies)
+
   # Extra headers
   target["headers"] = extra_headers
 
@@ -308,17 +326,34 @@ def _parse_request(request, request_file):
   if _is_static_request(target["method"], target["url"]):
     return None
 
+  if overridable:
+    _override_with_options(target)
   return target
+
+"""
+What '--cookie' and '--data' put in place of a request file's own. A proxy log keeps what each request carried.
+"""
+def _override_with_options(target):
+  if not menu.options.requestfile:
+    return
+  if _command_line_options.get("cookie"):
+    target["cookie"] = _command_line_options["cookie"]
+  if _command_line_options.get("data") not in (None, False):
+    target["data"] = _command_line_options["data"]
+    # A request that carried no body is sent as one that does.
+    if target["method"] == settings.HTTPMETHOD.GET:
+      target["method"] = settings.HTTPMETHOD.POST
 
 """
 Remember what was given on the command line, before any parsed request overwrites it.
 """
 _command_line_options = {}
+FALLBACK_OPTIONS = ("host", "agent", "cookie", "referer", "auth_type", "auth_cred")
 
 # Keep the options the command line gave, so a request that does not carry one falls back to them and not to the previous target's.
 def _keep_command_line_options():
   if not _command_line_options:
-    for option in ("host", "agent", "cookie", "referer", "auth_type", "auth_cred"):
+    for option in FALLBACK_OPTIONS + ("data",):
       _command_line_options[option] = getattr(menu.options, option, None)
 
 """
@@ -335,7 +370,7 @@ def apply_target(target):
   settings.USER_DEFINED_POST_DATA = target["data"]
   settings.IGNORE_USER_DEFINED_POST_DATA = False
   # What a request does not carry falls back to the command line, never to the previous target.
-  for option in ("host", "agent", "cookie", "referer", "auth_type", "auth_cred"):
+  for option in FALLBACK_OPTIONS:
     value = target[option] if target[option] is not None else _command_line_options.get(option)
     setattr(menu.options, option, value)
 
@@ -352,7 +387,7 @@ def parse_requests(request_file):
     if os.stat(request_file).st_size == 0:
       _invalid_data(request_file)
     # Read as written: a body's line endings are part of what is sent.
-    with open(request_file, encoding=settings.DEFAULT_CODEC, newline="") as file:
+    with open(request_file, encoding=settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER, newline="") as file:
       content = file.read()
   except IOError as err_msg:
     error_msg = "The '" + request_file + "' "
@@ -362,8 +397,10 @@ def parse_requests(request_file):
 
   targets = []
   seen = set()
-  for request in _split_requests(content):
-    target = _parse_request(request, request_file)
+  _keep_command_line_options()
+  given_host = [_.partition(":")[2].strip() for _ in _given_headers(settings.HOST)]
+  for request in _split_requests(content, given_host[0] if given_host else None):
+    target = _parse_request(request, request_file, overridable=True)
     if target is None:
       continue
     if not checks.in_scope(target["url"]):
@@ -403,7 +440,7 @@ def parse_single_request(request_file, label):
     raise SystemExit(settings.EXIT_FAILURE)
   try:
     # Read as written: a body's line endings are part of what is sent.
-    with open(request_file, encoding=settings.DEFAULT_CODEC, newline="") as file:
+    with open(request_file, encoding=settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER, newline="") as file:
       content = file.read()
   except IOError as err_msg:
     error_msg = "The '" + request_file + "' " + str(err_msg.args[1]).lower() + "."

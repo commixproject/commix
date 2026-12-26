@@ -201,6 +201,185 @@ class LogfileTarget(_OfflineRequests):
     self.assertTrue(settings.RAW_HTTP_HEADERS.startswith("Host:"))
     self.assertEqual(targets, settings.MULTI_REQUEST_TARGETS)
 
+class _GivenBesideAFile(_OfflineRequests):
+  """
+  A captured request read with options of the command line beside it.
+  """
+  RAW = "POST /p HTTP/1.1\nHost: file.test\nUser-Agent: fileUA\nReferer: http://file.ref/\nCookie: c=file\nX-A: file\n\na=file"
+  ROW = "=" * 54
+
+  def _sent(self, option, raw=None, **given):
+    raw = raw or self.RAW
+    if option == "logfile":
+      raw = self.ROW + "\n10:20:30  http://file.test:80  [192.0.2.1]\n" + self.ROW + "\n" + raw + "\n" + self.ROW + "\nHTTP/1.1 200 OK\n\nx\n" + self.ROW + "\n"
+    for name in ("cookie", "agent", "referer", "host", "header", "headers", "requestfile", "logfile", "auth_type", "auth_cred", "random_agent", "mobile"):
+      setattr(menu.options, name, None)
+    menu.options.data = False
+    menu.options.batch = True
+    for name, value in given.items():
+      setattr(menu.options, name, value)
+    setattr(menu.options, option, self.write(raw))
+    target = request.logfile_parser()[0]
+    headers = [_.split(":", 1) for _ in settings.RAW_HTTP_HEADERS.split(settings.END_LINE.ESCAPED_LF)]
+    self.headers = dict((name.strip(), value.strip()) for name, value in headers)
+    self.assertEqual(len(headers), len(self.headers), "a header is carried twice")
+    return target
+
+class AnOptionGivenBesideARequestFile(_GivenBesideAFile):
+  """
+  With '-r' the cookie, the body and the extra headers of the command line are the ones sent.
+  """
+  def test_the_cookie_and_the_body(self):
+    self._sent("requestfile", cookie="c=opt", data="a=opt")
+    self.assertEqual(("c=opt", "a=opt", "a=opt", "POST"), (menu.options.cookie, menu.options.data, settings.USER_DEFINED_POST_DATA, settings.HTTP_METHOD))
+
+  def test_an_empty_body_is_one_given(self):
+    self._sent("requestfile", data="")
+    self.assertEqual("", menu.options.data)
+
+  def test_a_body_beside_a_request_that_had_none(self):
+    raw = "%s /p?a=1 HTTP/1.1\nHost: file.test\n\n"
+    for method, sent in (("GET", "POST"), ("PUT", "PUT"), ("DELETE", "DELETE")):
+      self._sent("requestfile", raw % method, data="a=opt")
+      self.assertEqual((sent, "a=opt"), (settings.HTTP_METHOD, menu.options.data))
+
+  def test_the_other_named_options_leave_the_file_its_own(self):
+    self._sent("requestfile", agent="optUA", referer="http://opt.ref/", host="opt.test")
+    self.assertEqual(("fileUA", "http://file.ref/", "file.test"), (menu.options.agent, menu.options.referer, menu.options.host))
+
+  def test_the_cookie_option_beats_the_cookie_header(self):
+    self._sent("requestfile", cookie="c=opt", header="Cookie: c=hdr")
+    self.assertEqual("c=opt", menu.options.cookie)
+
+  def test_every_request_of_the_file_is_sent_so(self):
+    row = "\n" + self.ROW + "\n"
+    self._sent("requestfile", row + self.RAW + row + row + self.RAW.replace("/p ", "/q ") + row, cookie="c=opt", data="a=opt")
+    self.assertEqual([("c=opt", "a=opt")] * 2, [(_["cookie"], _["data"]) for _ in settings.MULTI_REQUEST_TARGETS])
+
+class AnOptionGivenBesideAProxyLog(_GivenBesideAFile):
+  """
+  With '-l' each request keeps its own cookie and body, and only the extra headers take the place of its own.
+  """
+  def test_the_cookie_and_the_body_stay_as_logged(self):
+    self._sent("logfile", cookie="c=opt", data="a=opt")
+    self.assertEqual(("c=file", "a=file"), (menu.options.cookie, menu.options.data))
+
+  def test_a_cookie_stands_in_where_the_log_has_none(self):
+    self._sent("logfile", self.RAW.replace("Cookie: c=file\n", ""), cookie="c=opt")
+    self.assertEqual("c=opt", menu.options.cookie)
+
+  def test_the_cookie_header_beats_the_cookie_option(self):
+    self._sent("logfile", cookie="c=opt", header="Cookie: c=hdr")
+    self.assertEqual("c=hdr", menu.options.cookie)
+
+class AnExtraHeaderTakesThePlaceOfTheCapturedOne(_GivenBesideAFile):
+  """
+  '-H' and '--headers' were read first and then overwritten by the captured request, for '-r' and '-l' alike.
+  """
+  FILES = ("requestfile", "logfile")
+
+  def test_a_header_of_its_own(self):
+    for option in self.FILES:
+      self._sent(option, headers="x-a: opt\\nX-B: new")
+      self.assertEqual(("opt", "new", "fileUA"), (self.headers["x-a"], self.headers["X-B"], self.headers["User-Agent"]))
+      self.assertNotIn("X-A", self.headers)
+
+  def test_the_headers_that_have_an_option(self):
+    for option in self.FILES:
+      self._sent(option, headers="Cookie: c=hdr\\nUser-Agent: optUA\\nReferer: http://opt.ref/\\nHost: opt.test")
+      self.assertEqual(("c=hdr", "optUA", "http://opt.ref/", "opt.test"), (menu.options.cookie, menu.options.agent, menu.options.referer, menu.options.host))
+      self.assertEqual("http://opt.test/p", menu.options.url)
+
+  def test_the_first_of_two_with_the_same_name(self):
+    for option in self.FILES:
+      self._sent(option, headers="X-A: one\\nX-A: two")
+      self.assertEqual("one", self.headers["X-A"])
+
+  def test_a_name_that_only_ends_alike_is_its_own(self):
+    self._sent("requestfile", self.RAW.replace("X-A:", "X-Forwarded-Host:"), header="Host: opt.test")
+    self.assertEqual("file", self.headers["X-Forwarded-Host"])
+
+  def test_a_request_that_is_replayed_keeps_its_own(self):
+    self._sent("requestfile", header="X-A: opt", cookie="c=opt", data="a=opt")
+    menu.options.header, menu.options.headers = "X-A: opt", None
+    replayed = request.parse_single_request(self.path, "second-order")
+    self.assertEqual("a=file", replayed["data"])
+    self.assertEqual("file", dict(replayed["headers"])["X-A"])
+
+class TheCommandThatRepeatsAFindingNamesAHeaderOnce(_GivenBesideAFile):
+  """
+  What a captured request carried in a header that has an option was written twice, and curl sent both.
+  """
+  def test_a_header_that_has_an_option(self):
+    from src.core.requests import reproduce
+    self._sent("requestfile", self.RAW.replace("POST", "GET").replace("a=file", ""), cookie="c=opt")
+    menu.options.headers = settings.RAW_HTTP_HEADERS
+    command = reproduce.curl_command("http://file.test/p?a=1", "GET", "a", "1;id")
+    self.assertEqual([1] * 5, [command.lower().count("-h '" + name + ":") for name in ("cookie", "user-agent", "referer", "host", "x-a")], command)
+    self.assertIn("Cookie: c=opt", command)
+
+class ACookieCapturedOverSeveralHeaders(_GivenBesideAFile):
+  """
+  HTTP/2 lets a cookie be split over headers of the same name, and only the last of them was sent.
+  """
+  SPLIT = "GET /p?a=1 HTTP/1.1\nHost: file.test\nCookie: c1=1\nX-A: 1\ncookie: c2=2; c3=3\nCookie:\n\n"
+
+  def test_every_part_is_sent_in_the_order_captured(self):
+    self.assertEqual("c1=1; c2=2; c3=3", request.parse_requests(self.write(self.SPLIT))[0]["cookie"])
+
+  def test_one_given_beside_it_takes_the_place_of_them_all(self):
+    menu.options.header, menu.options.headers = "Cookie: k=v", None
+    self.assertEqual("k=v", request.parse_requests(self.write(self.SPLIT))[0]["cookie"])
+
+  def test_one_header_alone_and_none_at_all(self):
+    self.assertEqual("c=file", request.parse_requests(self.write(self.RAW))[0]["cookie"])
+    self.assertEqual(None, request.parse_requests(self.write(self.RAW.replace("Cookie: c=file\n", "")))[0]["cookie"])
+
+class AStaticFileWithAQueryIsTested(_OfflineRequests):
+  """
+  An address ending in the name of a static file was passed over, a query after it notwithstanding.
+  """
+  def _found(self, method, address):
+    return request._is_static_request(method, "http://t.test" + address) is False
+
+  def test_what_has_something_to_test(self):
+    for address in ("/img.png?id=1", "/a.b/s.css?v=1&x=2", "/img.png?id=1*", "/a*/img.png", "/p.php", "/"):
+      self.assertTrue(self._found("GET", address), address)
+    self.assertTrue(self._found("POST", "/img.png"))
+
+  def test_what_has_nothing(self):
+    for address in ("/img.png", "/a/b.JPG", "/x.y/z.woff"):
+      self.assertFalse(self._found("GET", address), address)
+
+class ABrowserAgentBesideACapturedOne(_GivenBesideAFile):
+  """
+  The agent a log entry carries was taken for '--user-agent', so either switch ended the run.
+  """
+  def setUp(self):
+    _OfflineRequests.setUp(self)
+    self.saved_agent = (settings.USER_APPLIED_AGENT, settings.BROWSER_LIKE_HEADERS, settings.USER_AGENT_SETTLED, settings.MULTI_TARGETS, settings.STDIN_PARSING)
+    settings.USER_APPLIED_AGENT = settings.USER_AGENT_SETTLED = settings.MULTI_TARGETS = settings.STDIN_PARSING = False
+
+  def tearDown(self):
+    settings.USER_APPLIED_AGENT, settings.BROWSER_LIKE_HEADERS, settings.USER_AGENT_SETTLED, settings.MULTI_TARGETS, settings.STDIN_PARSING = self.saved_agent
+    _OfflineRequests.tearDown(self)
+
+  def test_either_switch_picks_the_agent(self):
+    from src.core.requests import headers
+    for option in ("requestfile", "logfile"):
+      for switch in ("random_agent", "mobile"):
+        self._sent(option, **{switch: True})
+        headers.user_agent()
+        self.assertTrue(menu.options.agent.startswith(("Mozilla", "Opera")), (option, switch, menu.options.agent))
+
+  def test_one_asked_for_on_the_command_line_is_still_refused(self):
+    from src.core.requests import headers
+    settings.USER_APPLIED_AGENT = True
+    for switch in ("random_agent", "mobile"):
+      self._sent("logfile", agent="optUA", **{switch: True})
+      with self.assertRaises(SystemExit):
+        headers.user_agent()
+
 class TheSchemeIsTheOneTheRequestWasMadeOver(_OfflineRequests):
   """
   What says it is the request line, the port or the log the request came from - never the page that linked to it.

@@ -27,6 +27,24 @@ from src.core.controller import checks
 from src.thirdparty.six.moves import urllib as _urllib
 
 """
+A value of a captured request holding bytes that are no text is stored as those bytes, and read back as it was.
+"""
+class _SessionCursor(sqlite3.Cursor):
+  def execute(self, query, params=()):
+    params = [_.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) if isinstance(_, str) and re.search(settings.RAW_BYTE_REGEX, _) else _ for _ in params]
+    return sqlite3.Cursor.execute(self, query, params)
+
+class _SessionDatabase(sqlite3.Connection):
+  def cursor(self, factory=_SessionCursor):
+    return sqlite3.Connection.cursor(self, factory)
+
+  def execute(self, query, params=()):
+    return self.cursor().execute(query, params)
+
+def _session_row(cursor, row):
+  return tuple(_.decode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) if isinstance(_, bytes) else _ for _ in row)
+
+"""
 Open the session DB and always close it; retry after recreating a deleted directory.
 """
 _SECURED_SESSION_FILES = set()
@@ -42,7 +60,8 @@ def _session_connection(session_file=None):
       session_dir = os.path.dirname(session_file)
       if session_dir and not os.path.isdir(session_dir):
         os.makedirs(session_dir, exist_ok=True)
-      conn = sqlite3.connect(session_file, timeout=10)
+      conn = sqlite3.connect(session_file, timeout=10, factory=_SessionDatabase)
+      conn.row_factory = _session_row
       # The session holds cookies and credentials, so it is the owner's alone - set once per file.
       if session_file not in _SECURED_SESSION_FILES:
         _SECURED_SESSION_FILES.add(session_file)

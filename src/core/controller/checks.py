@@ -214,7 +214,7 @@ def check_waf(url, http_request_method):
     payload = settings.POST_DATA_PARAM_DELIMITER + payload
   url = url + payload
   if settings.USER_DEFINED_POST_DATA:
-    request = _urllib.request.Request(remove_tags(url), remove_tags(settings.USER_DEFINED_POST_DATA).encode(), method=http_request_method)
+    request = _urllib.request.Request(remove_tags(url), remove_tags(settings.USER_DEFINED_POST_DATA).encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER), method=http_request_method)
   else:
     request = _urllib.request.Request(remove_tags(url), method=http_request_method)
   # Sent with the headers the run was given, a marked one with its marker taken out: the probe is read against the page an ordinary request got, and one that left them out is no longer that request.
@@ -469,7 +469,7 @@ Payload fixation
 def payload_fixation(payload):
 
   payload = _urllib.parse.unquote(payload)
-  payload = _urllib.parse.quote(payload)
+  payload = _urllib.parse.quote(payload, errors=settings.RAW_BYTE_HANDLER)
   return payload
 
 """
@@ -3204,7 +3204,7 @@ def encode_payload(payload, url=None):
     payload = re.sub(r"%(?![0-9a-fA-F]{2})", "%25", payload)
   # The parameter's own value leads the payload, and a '+' the user wrote in it goes out as written, as in every other parameter.
   value = settings.TESTABLE_VALUE if settings.TESTABLE_VALUE and "+" in settings.TESTABLE_VALUE and not in_path and payload.startswith(settings.TESTABLE_VALUE) else ""
-  encoded = _urllib.parse.quote(value, safe=settings.SAFE_PAYLOAD + "+") + _urllib.parse.quote(payload[len(value):], safe=settings.SAFE_PAYLOAD)
+  encoded = _urllib.parse.quote(value, safe=settings.SAFE_PAYLOAD + "+", errors=settings.RAW_BYTE_HANDLER) + _urllib.parse.quote(payload[len(value):], safe=settings.SAFE_PAYLOAD, errors=settings.RAW_BYTE_HANDLER)
   # A '+' gap is the form encoding of a space, so a literal '+' stays '%2B'; a path does not decode '+' at all.
   if settings.plus_is_whitespace() and not in_path:
     encoded = encoded.replace("%20", "+")
@@ -5768,11 +5768,11 @@ def apply_encoding(value, description):
   if description.get("codec") == "jwt-kid":
     return jwt_audit.rewrite_kid(description.get("token") or "", value)
   if description.get("codec") == "hex":
-    body = value.encode(settings.DEFAULT_CODEC).hex()
+    body = value.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER).hex()
     if description.get("upper"):
       body = body.upper()
     return ("0x" + body) if description.get("prefixed") else body
-  raw = value.encode(settings.DEFAULT_CODEC)
+  raw = value.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
   encoded = base64.urlsafe_b64encode(raw) if description.get("urlsafe") else base64.b64encode(raw)
   encoded = encoded.decode(settings.DEFAULT_CODEC)
   return encoded if description.get("padded") else encoded.rstrip("=")
@@ -6734,11 +6734,25 @@ def check_quotes_json_data(data):
     data = data.replace(settings.INJECT_TAG, json.dumps(settings.INJECT_TAG))
   return data
 
+"""
+A number, 'true', 'false' or 'null' the marker was written after (e.g. '{"id":1*}'), as the string it is tested as.
+"""
+def quote_marked_json_values(data, prefix=""):
+  if settings.ASTERISK_MARKER not in data or not data.lstrip().startswith(("{", "[")):
+    return data
+  def _quoted(match):
+    value = match.group(0)
+    if settings.ASTERISK_MARKER in value and re.search(settings.JSON_SCALAR_REGEX, value.replace(settings.ASTERISK_MARKER, "")):
+      return "\"" + prefix + value + "\""
+    return value
+  # A string is matched first, so that nothing inside one is taken for a value.
+  return re.sub(r'"(?:[^"\\]|\\.)*"|[^\s,:\[\]{}"]+', _quoted, data)
+
 # Check if valid JSON
 def is_JSON_check(parameter):
   try:
     # Attempt to load the JSON string
-    json.loads(parameter.replace(settings.INJECT_TAG,""))
+    json.loads(quote_marked_json_values(parameter).replace(settings.INJECT_TAG,""))
     settings.IS_VALID_JSON = True
     return settings.IS_VALID_JSON
   except json.JSONDecodeError as err_msg:

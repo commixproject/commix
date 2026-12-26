@@ -23,6 +23,11 @@ from src.thirdparty.six.moves import urllib as _urllib
 Wrap a value for a shell, so a payload full of quotes and dollar signs survives being pasted.
 """
 def _quote(value):
+  value = str(value)
+  # A byte that is no text cannot be shown, so the shell is given it by its number.
+  if re.search(settings.RAW_BYTE_REGEX, value):
+    value = value.replace("\\", "\\\\").replace("'", "\\'")
+    return "$'" + re.sub(settings.RAW_BYTE_REGEX, lambda match: "\\" + format(ord(match.group(0)) - 0xdc00, "03o"), value) + "'"
   return "'" + str(value).replace("'", "'\\''") + "'"
 
 """
@@ -114,7 +119,12 @@ def curl_command(url, http_request_method, vuln_parameter, payload):
         headers.append(name + ": " + value)
 
     if menu.options.headers:
+      # The four above are sent as their options say, whatever a captured request carried for them.
+      named = [_.split(":", 1)[0].lower() for _ in headers]
+      sent_above = [_.lower() for _ in (settings.COOKIE, settings.USER_AGENT, settings.REFERER, settings.HOST) if _.lower() in named]
       for header in menu.options.headers.split(settings.END_LINE.ESCAPED_LF):
+        if header.split(":", 1)[0].strip().lower() in sent_above:
+          continue
         if header.strip() and header.strip() not in headers:
           headers.append(header.strip().replace(":", ": ", 1).replace(":  ", ": "))
     elif menu.options.header and menu.options.header.strip():

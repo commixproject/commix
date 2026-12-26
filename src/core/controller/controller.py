@@ -271,9 +271,9 @@ def heuristic_request(url, http_request_method, check_parameter, payload, whites
     payload = checks.payload_fixation(payload)
     # Percent-encode cookie values to safely handle delimiters and special characters, where the target decodes them.
     encoded_payload = checks.encode_cookie_payload(payload)
-    cookie = checks.process_injectable_value(encoded_payload, menu.options.cookie).encode(settings.DEFAULT_CODEC)
+    cookie = checks.process_injectable_value(encoded_payload, menu.options.cookie).encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
   else:
-    cookie = checks.remove_tags(menu.options.cookie).encode(settings.DEFAULT_CODEC)
+    cookie = checks.remove_tags(menu.options.cookie).encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
 
   if not settings.IGNORE_USER_DEFINED_POST_DATA and menu.options.data and settings.INJECT_TAG in menu.options.data:
     # A structured body escapes for itself; a form-encoded one needs the payload encoded for it.
@@ -289,11 +289,11 @@ def heuristic_request(url, http_request_method, check_parameter, payload, whites
       body_payload = payload
     else:
       body_payload = checks.encode_payload(payload)
-    data = checks.restore_xml_layout(checks.process_injectable_value(body_payload, menu.options.data, pollute=True)).encode(settings.DEFAULT_CODEC)
+    data = checks.restore_xml_layout(checks.process_injectable_value(body_payload, menu.options.data, pollute=True)).encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
   else:
     if settings.USER_DEFINED_POST_DATA:
       settings.USER_DEFINED_POST_DATA = checks.remove_tags(settings.USER_DEFINED_POST_DATA)
-      data = settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC)
+      data = settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
   if settings.INJECT_TAG in url:
     # Encode query string, preserving delimiters and configured parameter delimiter
     encoded_payload = checks.encode_payload(payload, url)
@@ -314,9 +314,9 @@ def heuristic_request(url, http_request_method, check_parameter, payload, whites
       # The payload goes where the marker is, so whatever static text the header carries stays with
       # it - searched for the value as it stood, the marker having just been taken out of it, the
       # replacement matched nothing and the header went out carrying no payload at all.
-      request.add_header(settings.CUSTOM_HEADER_NAME, settings.CUSTOM_HEADER_VALUE.replace(settings.INJECT_TAG, payload).encode(settings.DEFAULT_CODEC))
+      request.add_header(settings.CUSTOM_HEADER_NAME, settings.CUSTOM_HEADER_VALUE.replace(settings.INJECT_TAG, payload).encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER))
     else:
-      request.add_header(settings.CUSTOM_HEADER_NAME, payload.encode(settings.DEFAULT_CODEC))
+      request.add_header(settings.CUSTOM_HEADER_NAME, payload.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER))
   headers.do_check(request)
   response = requests.get_request_response(request)
   return response, url
@@ -932,7 +932,7 @@ def check_parameter_dynamism(url, http_request_method, check_parameter):
   # Build the request, with the value carried wherever the parameter lives.
   def build(header_name, option_value, value):
     if settings.USER_DEFINED_POST_DATA:
-      data = settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC)
+      data = settings.USER_DEFINED_POST_DATA.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
     else:
       data = None
     request = _urllib.request.Request(url, data, method=http_request_method)
@@ -961,7 +961,7 @@ def check_parameter_dynamism(url, http_request_method, check_parameter):
     def fetch(v):
       if in_data:
         data = menu.options.data.replace(marker, v)
-        request = _urllib.request.Request(url, data.encode(settings.DEFAULT_CODEC), method=http_request_method)
+        request = _urllib.request.Request(url, data.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER), method=http_request_method)
       else:
         request = _urllib.request.Request(url.replace(marker, v), method=http_request_method)
       headers.do_check(request)

@@ -666,6 +666,35 @@ class AJsonDocumentIsReadForEveryValue(unittest.TestCase):
     self.assertEqual(["a[1]"], names)
     self.assertNotIn(settings.ASTERISK_MARKER, sent["a[1]"])
 
+  def test_a_marker_after_a_value_without_quotes(self):
+    for value in ("1", "-1.5", "1e5", "0", "true", "false", "null"):
+      names, sent = self._tested('{"a":' + value + '*, "b": 2,"c":"x"}', marked=True)
+      self.assertEqual({"a": '{"a":"PAYLOAD", "b": 2,"c":"x"}'}, sent, value)
+      self.assertEqual(["a"], names, value)
+    self.assertEqual(["a[1]"], self._tested('{"a":[1,2*],"b":"z"}', marked=True)[0])
+    self.assertEqual(["a.b[0].c"], self._tested('{"a":{"b":[{"c":1*}]},"d":4}', marked=True)[0])
+    self.assertEqual(["a"], self._tested("{'a':1*,'b':2}", marked=True)[0])
+
+  def test_a_marked_value_keeps_its_spelling_while_another_is_tested(self):
+    body = '{"a":1*,"b":[2,3*],"c":"s*","d":"4*, 5*"}'
+    names, sent = self._tested(body, marked=True)
+    self.assertEqual(["a", "b[1]", "c", "d"], names)
+    self.assertEqual('{"a":"PAYLOAD","b":[2,3],"c":"s","d":"4, 5"}', sent["a"])
+    self.assertEqual('{"a":1,"b":[2,3],"c":"PAYLOAD","d":"4, 5"}', sent["c"])
+
+  def test_the_pass_after_the_marked_ones_reads_every_value(self):
+    names, sent = self._tested('{"a":1*,"b":2}')
+    self.assertEqual(["a", "b"], names)
+    self.assertEqual('{"a":1,"b":"PAYLOAD"}', sent["b"])
+
+  def test_what_only_looks_like_a_marked_value_is_left_as_it_was(self):
+    from src.core.controller import checks
+    for body in ('{"a":"1*"}', '{"a":"x, 1*, y"}', '{"a":"\\"1*"}', '{a*:1}', "[abc*]", '{user(id:5*){name}}', "a=1*&b=2", "1*", '{"a":1}'):
+      body = body.replace("*", settings.ASTERISK_MARKER)
+      self.assertEqual(body, checks.quote_marked_json_values(body))
+    for body in ("a=1*&b=2", "[abc*]", '{user(id:5*){name}}'):
+      self.assertFalse(checks.is_JSON_check(body.replace("*", settings.ASTERISK_MARKER)), body)
+
   def test_an_empty_value_is_tested_unless_asked_not_to(self):
     self.assertEqual(["x", "y"], self._tested('{"x":"","y":"1"}')[0])
     menu.options.skip_empty = True

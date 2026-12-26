@@ -41,7 +41,7 @@ Encode string to hex
 """
 def hexencode(value):
   if isinstance(value, six.text_type):
-    value = value.encode(settings.DEFAULT_CODEC)
+    value = value.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
   try:
     value = codecs.encode(value, "hex")
   except LookupError:

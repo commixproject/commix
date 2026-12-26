@@ -664,7 +664,7 @@ class Handler(BaseHTTPRequestHandler):
   def _answer(self, code, answer):
     if isinstance(answer, _Download):
       return self._answer_file(answer.path)
-    body = json.dumps(answer, indent=2, ensure_ascii=False).encode(settings.DEFAULT_CODEC)
+    body = json.dumps(answer, indent=2, ensure_ascii=False).encode(settings.DEFAULT_CODEC, errors=settings.JSON_RAW_BYTE_HANDLER)
     self.send_response(code)
     self.send_header("Content-Type", "application/json")
     self.send_header("Content-Length", str(len(body)))

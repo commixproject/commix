@@ -166,7 +166,7 @@ def write():
   # Written aside and then moved into place, so the file is never left half written.
   partial = menu.options.har + ".partial"
   try:
-    with open(partial, "w", encoding=settings.DEFAULT_CODEC) as output_file:
+    with open(partial, "w", encoding=settings.DEFAULT_CODEC, errors=settings.JSON_RAW_BYTE_HANDLER) as output_file:
       json.dump(log, output_file, indent=2, ensure_ascii=False)
     os.replace(partial, menu.options.har)
   except (OSError, IOError) as err_msg:

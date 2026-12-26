@@ -77,7 +77,7 @@ def _page(url, http_request_method, data=None):
   try:
     # The body goes with it, or a target read through what it is posted is asked about an empty form.
     data = data or settings.USER_DEFINED_POST_DATA
-    data = data.encode(settings.DEFAULT_CODEC) if data else None
+    data = data.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) if data else None
     request = _urllib.request.Request(url, data, method=http_request_method)
     headers.do_check(request)
     response = requests.get_request_response(request)

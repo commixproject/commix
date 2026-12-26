@@ -176,7 +176,7 @@ def build_request(url, http_request_method, unmarked=False):
     url = checks.remove_tags(url)
   if settings.USER_DEFINED_POST_DATA:
     data = checks.remove_tags(settings.USER_DEFINED_POST_DATA) if unmarked else settings.USER_DEFINED_POST_DATA
-    request = _urllib.request.Request(url, data.encode(), method=http_request_method)
+    request = _urllib.request.Request(url, data.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER), method=http_request_method)
   else:
     request = _urllib.request.Request(url, method=http_request_method)
   headers.do_check(request)

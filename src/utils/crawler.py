@@ -299,6 +299,20 @@ def skipped(href):
   return False
 
 """
+The address a page's relative links and form actions are resolved against: its own, or the one its '<base>' names.
+"""
+def link_base(url, soup):
+  named = [tag.get("href") for tag in soup("base") if tag.get("href")]
+  if named:
+    try:
+      base = _urllib.parse.urljoin(url, named[0])
+      if re.search(menu.options.scope, base, re.I) if menu.options.scope else same_host(url, base):
+        return base
+    except ValueError:
+      pass
+  return url
+
+"""
 Do a request to target URL.
 """
 def request(url, http_request_method):
@@ -360,17 +374,21 @@ def do_process(url, http_request_method, response=None):
     if match:
       content = "<html>" + match.group(1) + "</html>"
     soup = BeautifulSoup(content)
-    tags = soup('a')
-    if not tags:
-      tags = []
-      tags += re.finditer(r'(?i)\s(href|src)=["\'](?P<href>[^>"\']+)', content)
-      tags += re.finditer(r'(?i)window\.open\(["\'](?P<href>[^)"\']+)["\']', content)
+    base = link_base(url, soup)
+    # Links and frames first, then whatever else the page names, whether or not it has any of them.
+    tags = list(soup(["a", "area", "frame", "iframe"]))
+    # The address a '<base>' names is not a link of the page.
+    tags += re.finditer(r'(?i)\s(href|src)=["\'](?P<href>[^>"\']+)', re.sub(r"(?i)<base\b[^>]*>", "", content))
+    tags += re.finditer(r'(?i)window\.open\(["\'](?P<href>[^)"\']+)["\']', content)
     for tag in tags:
       # Entities read the way the parser reads them on an <a>; per-cent escapes are left as written.
-      href = tag.get("href") if hasattr(tag, "get") else html.unescape(tag.group("href"))
+      href = (tag.get("href") or tag.get("src")) if hasattr(tag, "get") else html.unescape(tag.group("href"))
       if href:
         # Kept as it was written: decoded, an escaped '&' or '/' becomes a separator of its own.
-        href = _urllib.parse.urljoin(url, href)
+        try:
+          href = _urllib.parse.urljoin(base, href)
+        except ValueError:
+          continue
         if same_host(url, href):
           if (common.extract_regex_result(r"\A[^?]+\.(?P<result>\w+)(\?|\Z)", href) or "") not in settings.CRAWL_EXCLUDE_EXTENSIONS:
             if not re.search(r"\?(v=)?\d+\Z", href) and not re.search(r"(?i)\.(js|css)(\?|\Z)", href):
@@ -379,13 +397,13 @@ def do_process(url, http_request_method, response=None):
     # Named in the scripts a page loads, which nothing on the page links to.
     if menu.options.mine_endpoints:
       from src.core.requests import mining
-      for href in mining.mine_endpoints(url, content, http_request_method):
+      for href in mining.mine_endpoints(base if same_host(url, base) else url, content, http_request_method):
         if not skipped(href):
           identified_hrefs = store_hrefs(href, identified_hrefs, redirection=False)
 
     if menu.options.forms:
       for form in soup('form'):
-        action_url = _urllib.parse.urljoin(url, form.get("action") or url)
+        action_url = _urllib.parse.urljoin(base, form.get("action") or url)
         if not same_host(url, action_url) or skipped(action_url):
           continue
         params = extract_form_params(form)

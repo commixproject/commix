@@ -14,6 +14,8 @@ For more see the file 'readme/COPYING' for copying permission.
 """
 
 import sys
+import os
+import subprocess
 import unittest
 
 from src.utils import settings
@@ -268,6 +270,65 @@ class AHeaderThatHasAnOptionIsSentAsThatOption(_ACommandLine):
   def test_other_headers_and_empty_values_change_nothing(self):
     options = self._carried("--headers=X-Forwarded-For: 1.2.3.4\\nCookie: \\nAccept: */*")
     self.assertEqual((None, settings.DEFAULT_USER_AGENT, None, None), (options.cookie, options.agent, options.referer, options.host))
+
+class EveryExtraHeaderGivenIsKept(_ACommandLine):
+  """
+  Of several '-H' only the last was sent, and none of them beside a '--headers'.
+  """
+  def _merged(self, *argv, **kwargs):
+    options = menu.merge_extra_headers(self._parsed("-u", "http://t.test/?a=1", *argv), **kwargs)
+    return (options.header, options.headers)
+
+  def test_one_header_is_left_as_it_was_given(self):
+    self.assertEqual(("X-A: 1", None), self._merged("-H", "X-A: 1"))
+    self.assertEqual((None, "X-A: 1\\nX-B: 2"), self._merged("--headers=X-A: 1\\nX-B: 2"))
+
+  def test_every_spelling_of_the_option_adds_to_the_list(self):
+    self.assertEqual((None, "X-A: 1\\nX-B: 2\\nX-C: a=b\\nX-D: 4"), self._merged("-H", "X-A: 1", "--header=X-B: 2", "-HX-C: a=b", "--header", "X-D: 4"))
+
+  def test_both_options_are_sent(self):
+    for argv in (("-H", "X-A: 1", "--headers=X-B: 2"), ("--headers=X-B: 2", "-H", "X-A: 1")):
+      self.assertEqual((None, "X-B: 2\\nX-A: 1"), self._merged(*argv))
+
+  def test_the_command_line_comes_last_so_that_it_wins(self):
+    argv = ("-H", "X-A: 1", "--headers=X-A: 2")
+    self.assertEqual("X-A: 1\\nX-A: 2", self._merged(*argv, from_config={"header"})[1])
+    self.assertEqual("X-A: 2\\nX-A: 1", self._merged(*argv, from_config={"headers"})[1])
+
+  def test_one_command_line_says_nothing_about_the_next(self):
+    self._merged("-H", "X-A: 1", "-H", "X-B: 2")
+    self.assertEqual(("X-C: 3", None), self._merged("-H", "X-C: 3"))
+
+  def test_a_header_that_has_an_option_is_found_among_them(self):
+    options = menu.carry_named_headers(menu.merge_extra_headers(self._parsed("-H", "Cookie: k=v", "-H", "X-A: 1")))
+    self.assertEqual("k=v", options.cookie)
+
+  def test_a_run_started_with_both_reads_both(self):
+    script = "import sys; sys.argv = ['commix.py', '-u', 'http://t.test/?a=1', '-H', 'X-A: 1', '-H', 'X-B: 2', '--headers=X-C: 3']; from src.core.parse import cmdline; print(repr((cmdline.options.header, cmdline.options.headers)))"
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    said = subprocess.run([sys.executable, "-c", script], cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60).stdout.decode("utf-8", "replace")
+    self.assertIn(repr((None, "X-C: 3\\nX-A: 1\\nX-B: 2")), said)
+
+class AnAgentGivenBesideACapturedRequestIsTheOneSent(_ACommandLine):
+  """
+  A header given with '-H' replaces the captured one, and a switch does not draw another over it.
+  """
+  def test_the_switches_stand_aside(self):
+    for file_option in ("-r", "-l"):
+      for switch in ("--random-agent", "--mobile"):
+        options = menu.carry_named_headers(self._parsed(file_option, "x.txt", "-H", "User-Agent: HUA", switch))
+        self.assertEqual(("HUA", False, False), (options.agent, options.random_agent, options.mobile), (file_option, switch))
+
+  def test_another_header_leaves_them_alone(self):
+    self.assertTrue(menu.carry_named_headers(self._parsed("-r", "x.txt", "-H", "X-A: 1", "--random-agent")).random_agent)
+
+  def test_whether_one_was_given_is_known_for_the_whole_run(self):
+    self.assertIn("USER_APPLIED_AGENT", settings.RUN_WIDE_STATE)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for argv, given in ((["-l", "x.txt"], False), (["-l", "x.txt", "--user-agent=UA"], True)):
+      script = "import sys; sys.argv = " + repr(["commix.py"] + argv) + "; from src.core.parse import cmdline; from src.utils import settings; print('given: ' + str(settings.USER_APPLIED_AGENT))"
+      said = subprocess.run([sys.executable, "-c", script], cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60).stdout.decode("utf-8", "replace")
+      self.assertIn("given: " + str(given), said)
 
 class TheTorHelpSaysWhatTheCodeDoes(unittest.TestCase):
   """

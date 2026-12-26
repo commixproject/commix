@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "5"
+REVISION = "6"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -817,6 +817,8 @@ PATH_INJECTION_POINTS = {}
 # The same for a value that carries more than one marker, by the candidate it is tagged in.
 VALUE_INJECTION_POINTS = {}
 ASTERISK_MARKER = "__ASTERISK__"
+# A JSON value that is written without quotes.
+JSON_SCALAR_REGEX = r"\A(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\Z"
 CUSTOM_INJECTION_MARKER_PARAMETERS_LIST = []
 PRE_CUSTOM_INJECTION_MARKER_CHAR = ""
 POST_CUSTOM_INJECTION_MARKER_CHAR = ""
@@ -1353,6 +1355,8 @@ USER_APPLIED_TMP_PATH = False
 # Whether '--auth-cred'/'--auth-type' were explicitly supplied on the CLI
 USER_APPLIED_COOKIE = ""
 USER_APPLIED_DATA = ""
+# Whether a User-Agent was given on the command line, which one a proxy log carries is not.
+USER_APPLIED_AGENT = False
 USER_APPLIED_AUTH_CRED = False
 USER_APPLIED_AUTH_TYPE = False
 
@@ -1856,6 +1860,11 @@ POST_DATA_PARAM_DELIMITER = "&"
 URL_PARAM_DELIMITER = "&"
 
 DEFAULT_CODEC = "utf8"
+# How a byte of a captured request that is no text is carried through and sent again as itself.
+RAW_BYTE_HANDLER = "surrogateescape"
+RAW_BYTE_REGEX = u"[\udc80-\udcff]"
+# The same in a JSON file, which is text throughout.
+JSON_RAW_BYTE_HANDLER = "backslashreplace"
 
 # Reference: http://en.wikipedia.org/wiki/ISO/IEC_8859-1
 DEFAULT_PAGE_ENCODING = "iso-8859-1"
@@ -3443,7 +3452,7 @@ RUN_WIDE_STATE = frozenset((
   "URL_RELOAD", "USER_DEFINED_PHP_DIR", "USER_DEFINED_PYTHON_DIR", "USER_DEFINED_PYTHON_INTERPRETER",
   "VERBOSITY_LEVEL", "WIN_PHP_DIR", "WIN_PYTHON_INTERPRETER",
   "USER_APPLIED_AUTH_CRED", "USER_APPLIED_AUTH_TYPE", "USER_APPLIED_CMD", "USER_APPLIED_COOKIE",
-  "USER_APPLIED_DATA", "USER_APPLIED_LEVEL", "USER_APPLIED_MODULE", "USER_APPLIED_RETRIES",
+  "USER_APPLIED_AGENT", "USER_APPLIED_DATA", "USER_APPLIED_LEVEL", "USER_APPLIED_MODULE", "USER_APPLIED_RETRIES",
   "USER_APPLIED_TAMPER",
   "USER_APPLIED_TECHNIQUE", "USER_APPLIED_WEB_ROOT", "USER_APPLIED_INTERPRETER",
   "USER_APPLIED_TIMESEC", "USER_APPLIED_TMP_PATH",

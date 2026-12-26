@@ -51,11 +51,11 @@ def encoded_query(query):
   # as itself is still encoded - a space, a control character, anything outside ASCII - since that
   # is about the request being valid rather than about the payload being recognisable.
   if menu.options.skip_urlencode:
-    return _urllib.parse.quote(query, safe=settings.SKIP_URLENCODE_SAFE_CHARS)
+    return _urllib.parse.quote(query, errors=settings.RAW_BYTE_HANDLER, safe=settings.SKIP_URLENCODE_SAFE_CHARS)
   safe = settings.query_safe_chars() + settings.URL_PARAM_DELIMITER
   given_back = 0
   while True:
-    encoded = _urllib.parse.quote(query, safe=safe)
+    encoded = _urllib.parse.quote(query, errors=settings.RAW_BYTE_HANDLER, safe=safe)
     if len(encoded) <= settings.URLENCODE_CHAR_LIMIT or given_back >= len(settings.URLENCODE_FAILSAFE_CHARS):
       return encoded
     # One at a time, and only ones the query actually contains - handing back a character it does
@@ -73,7 +73,7 @@ def encode_non_ascii_url(request):
   url = request.get_full_url()
   parts = _urllib.parse.urlsplit(url)
   # The path as it was typed: only what a request cannot carry as itself is encoded, the payload having been encoded on its own.
-  path = _urllib.parse.quote(parts.path, safe=settings.SKIP_URLENCODE_SAFE_CHARS)
+  path = _urllib.parse.quote(parts.path, errors=settings.RAW_BYTE_HANDLER, safe=settings.SKIP_URLENCODE_SAFE_CHARS)
   # Encode query string, preserving delimiters and the parameter delimiter
   query = encoded_query(parts.query)
   # Reconstruct the full URL with encoded path and query
@@ -243,14 +243,14 @@ def randomize_parameters(request):
   path = "/".join(_rewrite(segment) for segment in parts[0].split("/"))
   request.full_url = path + ("?" + _rewrite(parts[1]) if len(parts) == 2 and parts[1] else "")
   if request.data:
-    body = _rewrite(request.data.decode(settings.DEFAULT_CODEC, errors="replace"))
+    body = _rewrite(request.data.decode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER))
     # A JSON, XML or multipart body writes no 'name=value': its value is the word after the name.
     for name in settings.RANDOMIZE_PARAMETERS_LIST:
       if not re.search(r"(?:\A|[&;?])\s*" + re.escape(name) + "=", body):
         match = re.search(r"(\A|\b)(" + re.escape(name) + r"\b[^\w]+)(?P<value>\w+)", body)
         if match:
           body = body.replace(match.group(0), match.group(1) + match.group(2) + randomized_value(match.group("value"), name), 1)
-    request.data = body.encode(settings.DEFAULT_CODEC)
+    request.data = body.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
   # The cookie is added further down from the option it was given in, so it is randomized there.
   if menu.options.cookie:
     menu.options.cookie = _rewrite(menu.options.cookie)
@@ -289,12 +289,12 @@ def send_safe_request():
   try:
     if settings.SAFE_REQUEST:
       safe = settings.SAFE_REQUEST
-      data = safe["data"].encode(settings.DEFAULT_CODEC) if safe["data"] else None
+      data = safe["data"].encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) if safe["data"] else None
       request = _urllib.request.Request(safe["url"], data, method=safe["method"] or settings.HTTPMETHOD.GET)
       for header_name, header_value in safe["headers"]:
         request.add_header(header_name, header_value)
     else:
-      data = menu.options.safe_post.encode(settings.DEFAULT_CODEC) if menu.options.safe_post else None
+      data = menu.options.safe_post.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) if menu.options.safe_post else None
       method = settings.HTTPMETHOD.POST if menu.options.safe_post else settings.HTTPMETHOD.GET
       request = _urllib.request.Request(menu.options.safe_url, data, method=method)
       do_check(request, safe=True)
@@ -403,7 +403,7 @@ def raw_opener(request):
   from src.core.requests import authentication
   if authentication.cookie_jar is not None:
     handlers.append(_urllib.request.HTTPCookieProcessor(authentication.cookie_jar))
-  return _urllib.request.build_opener(*handlers)
+  return _urllib.request.build_opener(captured_headers(), *handlers)
 
 """
 Send a request the caller reads or times itself, rather than through the opener the rest of the run
@@ -451,7 +451,7 @@ def _record_raw(request, response, number, started):
   code, response_headers = response.getcode(), response.info()
   page = checks.decompress_page(raw, response_headers.get("Content-Encoding") or "")
   if menu.options.traffic_file:
-    sent = [request.get_method() + settings.SINGLE_WHITESPACE + request.selector + " HTTP/1.1"] + [name + ": " + value for name, value in request.header_items()]
+    sent = [request.get_method() + settings.SINGLE_WHITESPACE + request.selector + " HTTP/1.1"] + [name + ": " + (value.decode(settings.DEFAULT_CODEC, errors="replace") if isinstance(value, bytes) else str(value)) for name, value in request.header_items()]
     if request.data:
       sent.append(request.data.decode(settings.DEFAULT_CODEC, errors="replace") if isinstance(request.data, bytes) else str(request.data))
     received = [_ for _ in str(response_headers).split(settings.END_LINE.LF) if len(_) > 1]
@@ -524,6 +524,20 @@ def from_requested_host(request, response):
     return _urllib.parse.urlparse(response.geturl()).netloc.lower() == _urllib.parse.urlparse(request.get_full_url()).netloc.lower()
   except Exception:
     return True
+
+"""
+A header read from a captured request goes out as the bytes it was captured with, which need not be text.
+"""
+class captured_headers(_urllib.request.BaseHandler):
+  def http_request(self, request):
+    if menu.options.requestfile or menu.options.logfile:
+      for headers in (request.headers, request.unredirected_hdrs):
+        for name, value in headers.items():
+          if isinstance(value, str) and not value.isascii():
+            headers[name] = value.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
+    return request
+
+  https_request = http_request
 
 """
 Checking the HTTP Headers & HTTP/S Request.
@@ -644,13 +658,13 @@ def check_http_traffic(request):
 
   # Also route through the configured proxy/Tor, so this fetch is reusable.
   if menu.options.ignore_proxy:
-    opener = _urllib.request.build_opener(_urllib.request.ProxyHandler({}), connection_handler(context=settings.unverified_context()), redirection.RedirectHandler(record=record_hop), *extra_handlers)
+    opener = _urllib.request.build_opener(captured_headers(), _urllib.request.ProxyHandler({}), connection_handler(context=settings.unverified_context()), redirection.RedirectHandler(record=record_hop), *extra_handlers)
   elif menu.options.tor and menu.options.tor_type == settings.PROXY_TYPE.HTTP:
     # Both schemes, since a redirect may leave the target's own for the other.
-    opener = _urllib.request.build_opener(_urllib.request.ProxyHandler({"http": menu.options.proxy, "https": menu.options.proxy}), connection_handler(context=settings.unverified_context()), redirection.RedirectHandler(record=record_hop), *extra_handlers)
+    opener = _urllib.request.build_opener(captured_headers(), _urllib.request.ProxyHandler({"http": menu.options.proxy, "https": menu.options.proxy}), connection_handler(context=settings.unverified_context()), redirection.RedirectHandler(record=record_hop), *extra_handlers)
   else:
     proxy.apply_to_request(request)
-    opener = _urllib.request.build_opener(connection_handler(context=settings.unverified_context()), redirection.RedirectHandler(record=record_hop), *extra_handlers)
+    opener = _urllib.request.build_opener(captured_headers(), connection_handler(context=settings.unverified_context()), redirection.RedirectHandler(record=record_hop), *extra_handlers)
 
   # Last, so what a script is handed is the request as commix would otherwise have sent it.
   hooks.preprocess(request)
@@ -951,7 +965,9 @@ def user_agent():
   # Determine which option is enabled
   mobile_agent = menu.options.mobile
   random_agent = menu.options.random_agent
-  custom_agent = menu.options.agent != settings.DEFAULT_USER_AGENT and not menu.options.requestfile
+  # The one a proxy log entry carries was not asked for on the command line, so it stands in the way of neither switch.
+  given_agent = settings.USER_APPLIED_AGENT if menu.options.logfile else menu.options.agent != settings.DEFAULT_USER_AGENT
+  custom_agent = given_agent and not menu.options.requestfile
 
   # Final debug message
   if settings.VERBOSITY_LEVEL != 0:
@@ -1004,7 +1020,7 @@ def do_check(request, safe=False):
 
   # Frame the body as chunks, so a filter inspecting it never sees the payload in one piece.
   if menu.options.chunked and request.data and not safe and not request.has_header(settings.TRANSFER_ENCODING):
-    request.data = chunked.split_post_data(request.data.decode(settings.DEFAULT_CODEC, errors="replace")).encode(settings.DEFAULT_CODEC)
+    request.data = chunked.split_post_data(request.data.decode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)).encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
     request.add_unredirected_header(settings.TRANSFER_ENCODING, "chunked")
 
   # Check if defined any Cookie HTTP header.

@@ -97,13 +97,16 @@ class RedirectHandler(_urllib.request.HTTPRedirectHandler, object):
         if applied:
           header = next((_ for _ in carried if _.lower() == settings.COOKIE.lower()), settings.COOKIE)
           sent = carried.get(header, "")
+          as_bytes = isinstance(sent, bytes)
+          if as_bytes:
+            sent = sent.decode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
           for name, value in applied.items():
             pair = r"(^|" + re.escape(settings.COOKIE_PARAM_DELIMITER) + r")(\s*)" + re.escape(name) + r"=[^" + re.escape(settings.COOKIE_PARAM_DELIMITER) + r"]*"
             if re.search(pair, sent):
               sent = re.sub(pair, lambda match: match.group(1) + match.group(2) + name + "=" + value, sent, count=1)
             else:
               sent = (sent + settings.COOKIE_PARAM_DELIMITER + settings.SINGLE_WHITESPACE if sent else "") + name + "=" + value
-          carried[header] = sent
+          carried[header] = sent.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) if as_bytes else sent
       # Preserve the original method, not HEAD - except on 303, which asks for GET by definition.
       if code == 303 and request.get_method() != "HEAD":
         return _proxied(Request(target, data=None, headers=carried, method="GET"))
