@@ -1531,14 +1531,16 @@ class TheProtectionCheckReadsAPageWithoutTheMarker(unittest.TestCase):
   def test_the_baseline_request_carries_no_marker(self):
     from src.core import main
     settings.USER_DEFINED_POST_DATA = "addr=127.0.0.1*&b=" + settings.INJECT_TAG
-    request = main.build_request("http://t/x.php?a=1*&c=2" + settings.INJECT_TAG, "POST", unmarked=True)
+    request = main.build_request("http://t/x.php?a=1*&c=2" + settings.INJECT_TAG, "POST")
     self.assertEqual(("http://t/x.php?a=1&c=2", b"addr=127.0.0.1&b="), (request.get_full_url(), request.data))
 
-  def test_the_request_the_run_tests_keeps_it(self):
+  def test_the_first_request_with_a_marked_number_is_json(self):
     from src.core import main
-    settings.USER_DEFINED_POST_DATA = "addr=127.0.0.1*"
+    settings.USER_DEFINED_POST_DATA = '{"a":-1.5*,"b":[1,2*]}'
     request = main.build_request("http://t/x.php?a=1*", "POST")
-    self.assertEqual(("http://t/x.php?a=1*", b"addr=127.0.0.1*"), (request.get_full_url(), request.data))
+    self.assertEqual(("http://t/x.php?a=1", b'{"a":-1.5,"b":[1,2]}'), (request.get_full_url(), request.data))
+    # What the run goes on to test keeps its markers.
+    self.assertEqual('{"a":-1.5*,"b":[1,2*]}', settings.USER_DEFINED_POST_DATA)
 
 """
 A loopback server that records each request it is sent and answers with what 'answer' returns for it.

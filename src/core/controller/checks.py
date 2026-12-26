@@ -611,6 +611,16 @@ def process_injectable_value(payload, data, pollute=False):
   return polluted_parameter(spliced, payload) if pollute else spliced
 
 """
+Change a body everywhere but inside the files a multipart one uploads, which hold no marker of the user's.
+"""
+def outside_uploaded_files(data, change):
+  boundary = multipart_boundary(data) if "filename" in data else ""
+  if not boundary:
+    return change(data)
+  parts = re.split("((?:\\A|\r?\n)--" + re.escape(boundary) + ")", data)
+  return "".join(_ if re.search(settings.UPLOADED_FILE_REGEX, _) else change(_) for _ in parts)
+
+"""
 Remove all injection tags from provided data
 """
 def remove_tags(data):
@@ -620,7 +630,7 @@ def remove_tags(data):
   # The marker character is one only where the run found it in the user's own input - anywhere else
   # it is an ordinary character, and a command such as "ls *.php" has to reach the target intact.
   if settings.CUSTOM_INJECTION_MARKER is not None:
-    data = data.replace(settings.CUSTOM_INJECTION_MARKER_CHAR, "")
+    data = outside_uploaded_files(data, lambda text: text.replace(settings.CUSTOM_INJECTION_MARKER_CHAR, ""))
   return data
 
 """
@@ -638,7 +648,7 @@ def process_custom_injection_data(data, header_list=False):
       if not line.startswith(settings.ACCEPT) and settings.CUSTOM_INJECTION_MARKER_CHAR in line:
         if menu.options.test_parameter is not None and settings.CUSTOM_INJECTION_MARKER is False:
           line = remove_tags(line)
-        line = line.replace(settings.CUSTOM_INJECTION_MARKER_CHAR, settings.ASTERISK_MARKER)
+        line = outside_uploaded_files(line, lambda text: text.replace(settings.CUSTOM_INJECTION_MARKER_CHAR, settings.ASTERISK_MARKER))
       lines.append(line)
     if not header_list:
       return lines[0]
@@ -662,7 +672,7 @@ def custom_injection_marker_character(url, http_request_method):
   if url and settings.CUSTOM_INJECTION_MARKER_CHAR in url:
     option = "'-u'"
     found = settings.CUSTOM_INJECTION_MARKER = settings.INJECTION_MARKER_LOCATION.URL = True
-  if menu.options.data and settings.CUSTOM_INJECTION_MARKER_CHAR in menu.options.data:
+  if menu.options.data and outside_uploaded_files(menu.options.data, lambda text: text.replace(settings.CUSTOM_INJECTION_MARKER_CHAR, "")) != menu.options.data:
     option = str(http_request_method) + " body"
     found = settings.CUSTOM_INJECTION_MARKER = settings.INJECTION_MARKER_LOCATION.DATA = True
   if not found:

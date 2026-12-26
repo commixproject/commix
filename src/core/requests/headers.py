@@ -368,6 +368,20 @@ def form_encoded_request(url, http_request_method):
   return "urlencoded" in content_type.lower()
 
 """
+Write the bytes of a URL-encoded form that are no text as '%XX', which the target reads back as the
+same bytes. The form the user gave is sent as it was given, and so is a body of any other type.
+"""
+def escape_form_bytes(request):
+  if not request.data or menu.options.skip_urlencode or settings.IS_JSON or settings.IS_XML or settings.IS_GRAPHQL or settings.IS_MULTIPART:
+    return
+  body = request.data.decode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
+  if not re.search(settings.FORM_RAW_BYTE_REGEX, body) or body == checks.remove_tags(settings.USER_DEFINED_POST_DATA or ""):
+    return
+  if form_encoded_request(request.full_url, request.get_method()):
+    body = re.sub(settings.FORM_RAW_BYTE_REGEX, lambda match: _urllib.parse.quote(match.group(0), errors=settings.RAW_BYTE_HANDLER), body)
+    request.data = body.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
+
+"""
 The handlers an opener needs for the authentication this run was given: Digest needs one, unlike
 Basic/Bearer's static header.
 """
@@ -1017,6 +1031,7 @@ def do_check(request, safe=False):
   if not safe:
     randomize_parameters(request)
     csrf_cookie = anticsrf.apply_token(request)
+    escape_form_bytes(request)
 
   # Frame the body as chunks, so a filter inspecting it never sees the payload in one piece.
   if menu.options.chunked and request.data and not safe and not request.has_header(settings.TRANSFER_ENCODING):

@@ -169,13 +169,13 @@ def check_internet(url):
 """
 A request built the way the run's own requests are, body and all - used for the first one to the
 target, for the redirect probe, where a request carrying nothing is not evidence of where the
-target sends the one that will be tested, and for the one the evasion is answered with.
+target sends the one that will be tested, and for the one the evasion is answered with. The markers
+are taken out: one is not part of the value, and beside a JSON number it leaves a body that is no JSON.
 """
-def build_request(url, http_request_method, unmarked=False):
-  if unmarked:
-    url = checks.remove_tags(url)
+def build_request(url, http_request_method):
+  url = checks.remove_tags(url)
   if settings.USER_DEFINED_POST_DATA:
-    data = checks.remove_tags(settings.USER_DEFINED_POST_DATA) if unmarked else settings.USER_DEFINED_POST_DATA
+    data = checks.remove_tags(settings.USER_DEFINED_POST_DATA)
     request = _urllib.request.Request(url, data.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER), method=http_request_method)
   else:
     request = _urllib.request.Request(url, method=http_request_method)
@@ -242,7 +242,7 @@ def init_request(url, http_request_method):
     # Sent the way the protection check's own probe is, with the markers taken out: a marker is not
     # part of the value, and left in it changes what the target answers - which the check then reads
     # as a protection answering in place of the page.
-    probe_request = build_request(url, http_request_method, unmarked=True)
+    probe_request = build_request(url, http_request_method)
     # Through the path every request takes, so it is counted, paced, handed to the hooks and logged like
     # the rest - while the first connection is still what the run is testing.
     init_test = settings.INIT_TEST

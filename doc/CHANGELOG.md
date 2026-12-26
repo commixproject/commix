@@ -1,4 +1,5 @@
 ## Version 4.3 (WIP)
+* Fixed: Injection markers in `JSON` numbers, booleans and arrays (e.g. `{"id":-1*}`), and uploaded files containing a `*` byte.
 * Fixed: Requests loaded from files (`-r`, `-l`) with binary data or multiple "Cookie" headers, which were sent incompletely or terminated runs.
 * Revised: Options `--cookie`, `--data`, `-H` and `--headers` override values from a request file (`-r`), and option `-H` can be repeated.
 * Fixed: HTTPS entries in proxy logs (`-l`) tested over HTTP, anti-CSRF tokens with special characters, and forms (`--forms`) submitted without their submit button.

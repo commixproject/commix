@@ -13,6 +13,7 @@ the Free Software Foundation, either version 3 of the License, or
 For more see the file 'readme/COPYING' for copying permission.
 """
 import os
+import re
 import sys
 import json
 import base64
@@ -21,6 +22,7 @@ import tempfile
 import threading
 import subprocess
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -146,6 +148,81 @@ class ABodyIsRebuiltAroundTheBytesItHolds(_Captured):
     self.assertEqual(base64.b64encode(b"v\xff").decode(), checks.apply_encoding(u"v\udcff", {"codec": "base64", "padded": True}))
     self.assertEqual("76ff", convert.hexencode(u"v\udcff"))
 
+class ABodyAroundAPayloadIsOneTheTargetReadsTheSame(_Captured):
+  """
+  Around a payload the bytes of a form that are no text go as '%XX'; a body of another type has no such writing.
+  """
+  def _sent(self, body, form="application/x-www-form-urlencoded", given=b"addr=1"):
+    settings.RAW_HTTP_HEADERS = "Content-Type: " + form
+    settings.USER_DEFINED_POST_DATA = given.decode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
+    menu.options.requestfile = "r.txt"
+    built = _urllib.request.Request("http://t.test/p.php", body, method="POST")
+    headers.escape_form_bytes(built)
+    return built.data
+
+  def test_every_byte_reads_back_as_itself(self):
+    body = b"addr=1;id&x=" + EVERY_BYTE.replace(b"%", b"")
+    self.assertNotEqual(body, self._sent(body))
+    self.assertEqual(body, _unescaped(self._sent(body)))
+    self.assertEqual(b"x=a%FF%FE%80b&y=caf%E9", self._sent(b"x=a\xff\xfe\x80b&y=caf\xe9"))
+
+  def test_text_and_what_is_escaped_already_are_left_alone(self):
+    for body in (u"x=café &y=中".encode("utf-8"), b"x=%FF%zz+a b\r\n\ty"):
+      self.assertEqual(body, self._sent(body))
+    self.assertEqual(b"x=%FF%FE", self._sent(b"x=%FF\xfe"))
+
+  def test_the_form_that_was_given_is_sent_as_it_was(self):
+    self.assertEqual(b"addr=1&x=\xff", self._sent(b"addr=1&x=\xff", given=b"addr=1&x=\xff"))
+
+  def test_a_body_that_is_no_form(self):
+    for form in ("text/plain", "application/octet-stream"):
+      self.assertEqual(b"x=\xff", self._sent(b"x=\xff", form))
+    for name in ("IS_JSON", "IS_XML", "IS_GRAPHQL", "IS_MULTIPART"):
+      self.addCleanup(setattr, settings, name, getattr(settings, name))
+      setattr(settings, name, True)
+      self.assertEqual(b"x=\xff", self._sent(b"x=\xff"), name)
+      setattr(settings, name, False)
+
+  def test_nothing_is_escaped_where_that_was_asked_for(self):
+    self.addCleanup(setattr, menu.options, "skip_urlencode", menu.options.skip_urlencode)
+    menu.options.skip_urlencode = True
+    self.assertEqual(b"x=\xff", self._sent(b"x=\xff"))
+
+class AnUploadedFileHoldsNoMarker(unittest.TestCase):
+  def setUp(self):
+    self._marker = settings.CUSTOM_INJECTION_MARKER
+    settings.CUSTOM_INJECTION_MARKER = True
+
+  def tearDown(self):
+    settings.CUSTOM_INJECTION_MARKER = self._marker
+
+  def _body(self, value, line="\r\n", content="*%PNG*" + "\r\r\n\n*"):
+    return line.join(["--BB", 'Content-Disposition: form-data; name="a"', "", value, "--BB",
+                      'Content-Disposition: form-data; name="f"; filename="*.png"', "Content-Type: image/png", "", content, "--BB--", ""])
+
+  def test_only_the_field_loses_its_marker(self):
+    for line in ("\r\n", "\n"):
+      self.assertEqual(self._body("1", line), checks.remove_tags(self._body("1*", line)))
+      self.assertEqual(self._body("1" + settings.ASTERISK_MARKER, line), checks.process_custom_injection_data(self._body("1*", line)))
+
+  def test_a_field_that_only_speaks_of_a_file(self):
+    self.assertEqual(self._body("filename=x"), checks.remove_tags(self._body("filename=x*")))
+
+  def test_a_tag_is_taken_out_of_a_file_too(self):
+    self.assertEqual(self._body("1"), checks.remove_tags(self._body("1", content="*%PNG*" + settings.INJECT_TAG + "\r\r\n\n*")))
+
+  def test_a_file_alone_marks_no_place_to_test(self):
+    self.addCleanup(vars(menu.options).update, dict(vars(menu.options)))
+    for name in ("cookie", "agent", "referer", "host", "header", "headers"):
+      setattr(menu.options, name, None)
+    for value, marked in (("1", False), ("1*", True)):
+      menu.options.data = self._body(value)
+      with mock.patch.object(settings, "CUSTOM_HEADER_CHECK", False), mock.patch.object(checks.common, "read_input", return_value="Y"):
+        self.assertEqual(marked, bool(checks.custom_injection_marker_character("http://t.test/p.php", "POST")))
+
+  def test_other_data_loses_it_everywhere(self):
+    self.assertEqual("filename=a&b=c", checks.remove_tags("filename=a*&b=c*"))
+
 class _Target(BaseHTTPRequestHandler):
   protocol_version = "HTTP/1.0"
 
@@ -205,6 +282,9 @@ class AHeaderIsSentAsTheBytesItHolds(_Captured):
     self.assertEqual(2, len(seen))
     self.assertIn(b"c=k\xff", seen[1]["cookie"])
 
+def _unescaped(body):
+  return re.sub(b"%([0-9A-F]{2})", lambda match: bytes(bytearray([int(match.group(1), 16)])), body)
+
 class _Form(BaseHTTPRequestHandler):
   protocol_version = "HTTP/1.0"
 
@@ -223,6 +303,10 @@ class _Form(BaseHTTPRequestHandler):
     body = self._body()
     if self.command == "POST":
       self.server.seen.append((body, self.headers.get("User-Agent"), self.headers.get("Transfer-Encoding")))
+      if not self.server.accepts(body):
+        self.send_response(400)
+        self.end_headers()
+        return
     page = b"<html><form><input type='hidden' name='tok' value='T0KEN'></form>a page</html>"
     self.send_response(200)
     self.send_header("Content-Type", "text/html")
@@ -247,6 +331,7 @@ class EveryRequestOfARunHoldsTheBytesItWasGiven(_Captured):
     _Captured.setUp(self)
     self.server = HTTPServer(("127.0.0.1", 0), _Form)
     self.server.seen = []
+    self.server.accepts = lambda body: True
     threading.Thread(target=self.server.serve_forever, daemon=True).start()
     self.address = "http://127.0.0.1:" + str(self.server.server_port)
 
@@ -257,24 +342,27 @@ class EveryRequestOfARunHoldsTheBytesItWasGiven(_Captured):
 
   def _run(self, *argv, **kwargs):
     host = self.address[7:].encode()
-    raw = b"POST /p.php HTTP/1.1\r\nHost: " + host + b"\r\nUser-Agent: captured\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n" + self.BODY
+    raw = b"POST /p.php HTTP/1.1\r\nHost: " + host + b"\r\nUser-Agent: captured\r\nContent-Type: " + kwargs.get("form", b"application/x-www-form-urlencoded") + b"\r\n\r\n" + kwargs.get("body", self.BODY)
     if kwargs.get("option") == "-l":
       row = b"=" * 54
       raw = row + b"\r\n10:20:30  " + self.address.encode() + b"  [127.0.0.1]\r\n" + row + b"\r\n" + raw + b"\r\n" + row + b"\r\nHTTP/1.1 200 OK\r\n\r\nx\r\n" + row + b"\r\n"
     with open(self.path("run.txt"), "wb") as handle:
       handle.write(raw)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    done = subprocess.run([sys.executable, "commix.py", kwargs.get("option", "-r"), self.path("run.txt"), "-p", "addr", "--batch", "--technique=c",
+    done = subprocess.run([sys.executable, "commix.py", kwargs.get("option", "-r"), self.path("run.txt")] + (["-p", "addr"] if kwargs.get("name", "addr") else []) + ["--batch", "--technique=c",
                     "--ignore-proxy", "--output-dir=" + self.path("out")] + list(argv), cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
     # Every test was made: a request that cannot be built ends the run, or is left out without a word.
     self.assertIn(b"do not appear to be injectable", done.stdout, done.stdout[-2000:])
     self.assertGreater(len(self.server.seen), 500)
-    for body, _, _ in self.server.seen:
-      self.assertIn(self.KEPT, body)
+    if "body" not in kwargs:
+      # Escaped around a payload: the same bytes to whoever reads the form.
+      self.assertIn(b"&x=%00%01", self.server.seen[-1][0])
+      for body, _, _ in self.server.seen:
+        self.assertIn(self.KEPT, _unescaped(body))
     return self.server.seen
 
   def test_as_captured(self):
-    self._run()
+    self.assertEqual(self.BODY, self._run()[0][0])
 
   def test_framed_in_chunks(self):
     self.assertTrue(all(framing == "chunked" for _, _, framing in self._run("--chunked")[2:]))
@@ -284,6 +372,29 @@ class EveryRequestOfARunHoldsTheBytesItWasGiven(_Captured):
 
   def test_beside_a_token_that_is_refreshed(self):
     self.assertTrue(all(body.endswith(b"&tok=T0KEN") for body, _, _ in self._run("--csrf-token=tok", "--csrf-url=" + self.address + "/form")[-50:]))
+
+  def test_a_last_character_that_was_cut_short(self):
+    for body, _, _ in self._run(body=b"addr=1&x=caf\xe9"):
+      self.assertTrue(_unescaped(body).endswith(b"&x=caf\xe9"), body)
+
+  def test_an_uploaded_file(self):
+    image = b"\x89PNG\r\n\x1a\n\r\x00\rA\r\rB\n\r%41+" + bytes(bytearray(range(256))) + b"\r"
+    body = b'--BB\r\nContent-Disposition: form-data; name="addr"\r\n\r\n1\r\n--BB\r\nContent-Disposition: form-data; name="f"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n' + image + b"\r\n--BB--\r\n"
+    # Refused as soon as one byte of the file is not the one that was captured.
+    self.server.accepts = lambda sent: b"Content-Type: image/png\r\n\r\n" + image + b"\r\n--BB--" in sent
+    self.assertTrue(all(self.server.accepts(sent) for sent, _, _ in self._run("--skip-waf", body=body, form=b"multipart/form-data; boundary=BB")))
+
+  def test_a_marked_json_value_and_a_server_that_reads_nothing_else(self):
+    def accepts(body):
+      try:
+        return sorted(json.loads(body.decode("utf-8"))) == ["addr", "b"]
+      except ValueError:
+        return False
+    self.server.accepts = accepts
+    for value in (b"-1.5*", b"true*", b"[1,2*]"):
+      del self.server.seen[:]
+      seen = self._run("--skip-waf", body=b'{"addr":' + value + b',"b":2}', form=b"application/json", name=None)
+      self.assertEqual([], [body for body, _, _ in seen if not accepts(body)], value)
 
   def test_the_agent_of_a_log_gives_way_to_a_switch(self):
     self.assertTrue(all(agent.startswith("Mozilla") for _, agent, _ in self._run("--mobile", option="-l")))

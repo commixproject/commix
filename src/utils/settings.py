@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "6"
+REVISION = "7"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1863,6 +1863,8 @@ DEFAULT_CODEC = "utf8"
 # How a byte of a captured request that is no text is carried through and sent again as itself.
 RAW_BYTE_HANDLER = "surrogateescape"
 RAW_BYTE_REGEX = u"[\udc80-\udcff]"
+# The bytes of a form that are no text, control characters included; a line ending or a tab is.
+FORM_RAW_BYTE_REGEX = u"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\udc80-\udcff]"
 # The same in a JSON file, which is text throughout.
 JSON_RAW_BYTE_HANDLER = "backslashreplace"
 
@@ -2025,6 +2027,8 @@ DECLINED_BODY_FORMATS = []
 # Whether the POST body is multipart/form-data, and what recognises one: a part naming its field.
 IS_MULTIPART = False
 MULTIPART_RECOGNITION_REGEX = r'(?i)Content-Disposition:[^;\r\n]+;\s*name='
+# The head of a part that carries a file rather than a field.
+UPLOADED_FILE_REGEX = r"(?is)\A\r?\n(?:(?!\r?\n\r?\n).)*?\bfilename\*?\s*="
 
 JSON_RECOGNITION_REGEX = r'(?s)\A(\s*\[)*\s*\{.*"[^"]+"\s*:\s*("[^"]*"|\d+|true|false|null).*\}\s*(\]\s*)*\Z'
 
