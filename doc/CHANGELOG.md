@@ -1,4 +1,5 @@
 ## Version 4.3 (WIP)
+* Fixed: False positives of the file-based technique, and files left behind while looking for the web root.
 * Fixed: Targets allowing only pipes ("|", "||"), which were missed or returned no output.
 * Revised: Temporary file removal is confirmed on the target, with a warning if the file remains.
 * Fixed: Runs terminating after a single refused connection or failed TLS handshake; failed requests are retried and then skipped.

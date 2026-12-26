@@ -473,7 +473,18 @@ def name_files_left_behind():
       written = settings.WEB_ROOT + written
     if written not in settings.LEFTOVER_FILES:
       settings.LEFTOVER_FILES.append(written)
+  # Where a finding could have removed the unconfirmed ones, each may be there; with none, only one that was seen is.
+  could_remove = settings.UNCONFIRMED_FILE_REMOVER is not None
+  unsure = [path for path, state in settings.UNCONFIRMED_FILES.items() if state == settings.FILE_SENT and could_remove]
+  settings.LEFTOVER_FILES.extend(path for path, state in settings.UNCONFIRMED_FILES.items() if state == settings.FILE_SEEN and path not in settings.LEFTOVER_FILES)
+  settings.UNCONFIRMED_FILES.clear()
   settings.PENDING_FILE_CLEANUPS.clear()
+  if unsure:
+    warn_msg = "Files that may still be on the target, as their deletion could not be confirmed: '" + "', '".join(unsure[:settings.UNCONFIRMED_FILES_AT_ONCE]) + "'"
+    if len(unsure) > settings.UNCONFIRMED_FILES_AT_ONCE:
+      warn_msg += " and " + str(len(unsure) - settings.UNCONFIRMED_FILES_AT_ONCE) + " more"
+    warn_msg += "."
+    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
   if settings.LEFTOVER_FILES:
     warn_msg = "Files left behind on the target: '" + "', '".join(settings.LEFTOVER_FILES) + "'."
     settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))

@@ -201,6 +201,40 @@ def _register_os_shell_entry(action, time_related_attack=None):
   settings.PENDING_OS_SHELL_ENTRY = _deferred_action(action, time_related_attack)
 
 """
+Keep a finding as the way to remove the files sent while looking for the document root. One that reads its
+answer off the page is preferred, since it can also list what is left.
+"""
+def _register_unconfirmed_file_remover(injector, separator, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, technique):
+  on_page = technique in (settings.INJECTION_TECHNIQUE.RESULTS_BASED, settings.INJECTION_TECHNIQUE.DYNAMIC_CODE)
+  if settings.UNCONFIRMED_FILE_REMOVER is not None and not on_page:
+    return
+
+  def remove(paths):
+    names = "".join(settings.SINGLE_WHITESPACE + path for path in paths)
+    if on_page:
+      injector.injection(separator, TAG, settings.DEL.strip() + names, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, interpreter, filename, technique)
+      execute_cmd = execution.make_simple_execute_cmd(injector, separator, 0, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, 0, technique, "", results_based_injector=True)
+      # The root directory is always there, so an answer without it is no answer.
+      listed = str(execute_cmd("ls -d /" + names) or "").split()
+      if "/" in listed:
+        checks.forget_unconfirmed_files(paths, left=[path for path in paths if path in listed])
+      return
+    payload = checks.file_based_payloads().cmd_execution(separator, settings.DEL.strip() + names + settings.SINGLE_WHITESPACE + settings.COMMENT, paths[0].split("/")[-1])
+    # Chained so that it runs whatever the command before it answered.
+    if separator == "||" and payload.startswith(separator):
+      payload = payload[1:]
+    requests.perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http_request_method, url)
+    if checks.temp_file_left(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, *paths, known="/") is False:
+      checks.forget_unconfirmed_files(paths)
+
+  def remove_all():
+    paths = [path for path in settings.UNCONFIRMED_FILES if checks.plain_path(path)]
+    for first in range(0, len(paths), settings.UNCONFIRMED_FILES_AT_ONCE):
+      remove(paths[first:first + settings.UNCONFIRMED_FILES_AT_ONCE])
+
+  settings.UNCONFIRMED_FILE_REMOVER = _deferred_action(remove_all, not on_page)
+
+"""
 Exit handler
 """
 def exit_handler(no_result):
@@ -229,7 +263,7 @@ def exit_handler(no_result):
 """
 Delete previous shells outputs.
 """
-def delete_previous_shell(separator, TAG, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter, filename, technique):
+def delete_previous_shell(separator, TAG, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter, filename, technique, confirmed=False):
   if technique == settings.INJECTION_TECHNIQUE.FILE_BASED or technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED:
     if session_handler.check_file_deleted(url, technique, vuln_parameter, http_request_method):
       info_msg = "The file ('" + OUTPUT_TEXTFILE + "') used for command execution was already deleted from the target."
@@ -245,16 +279,19 @@ def delete_previous_shell(separator, TAG, prefix, suffix, whitespace, http_reque
     info_msg = "Cleaning up the file ('" + OUTPUT_TEXTFILE + "') used for command execution."
     settings.print_data_to_stdout(settings.print_info_msg(info_msg))
     from src.core.techniques.file_based import fb_injector as injector
+    # What was sent elsewhere on the way to this file goes with it, where the finding is one that runs commands.
+    others = [path for path in settings.UNCONFIRMED_FILES if checks.plain_path(path)][:settings.UNCONFIRMED_FILES_AT_ONCE] if confirmed else []
+    also = "".join(settings.SINGLE_WHITESPACE + other for other in others)
     if technique == settings.INJECTION_TECHNIQUE.FILE_BASED:
       if settings.TARGET_OS == settings.OS.WINDOWS:
         cmd = settings.WIN_DEL + settings.WEB_ROOT + OUTPUT_TEXTFILE
       else:
-        cmd = settings.DEL + settings.WEB_ROOT + OUTPUT_TEXTFILE + settings.SINGLE_WHITESPACE + settings.COMMENT
+        cmd = settings.DEL + settings.WEB_ROOT + OUTPUT_TEXTFILE + also + settings.SINGLE_WHITESPACE + settings.COMMENT
     else:
       if settings.TARGET_OS == settings.OS.WINDOWS:
         cmd = settings.WIN_DEL + OUTPUT_TEXTFILE
       else:
-        cmd = settings.DEL + OUTPUT_TEXTFILE + settings.SINGLE_WHITESPACE + settings.COMMENT
+        cmd = settings.DEL + OUTPUT_TEXTFILE + also + settings.SINGLE_WHITESPACE + settings.COMMENT
     # Sent as the plain command, not through the interpreter the run was given: its wrapper writes
     # what the command prints into this very file after the command has run, so a delete came back
     # as an empty file, and the ' #' that ends the plain one swallows the wrapper's own closing
@@ -262,7 +299,12 @@ def delete_previous_shell(separator, TAG, prefix, suffix, whitespace, http_reque
     injector.injection(separator, TAG, cmd, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, None, filename, technique)
     # A temporary file has no address to be asked for on, so the finding it was written through is asked.
     if technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED:
-      left = checks.temp_file_left(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE)
+      left = checks.temp_file_left(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, *others)
+      if left is False:
+        checks.forget_unconfirmed_files(others)
+      elif left and others:
+        # One of them is still there, so the file this finding wrote is asked for by itself.
+        left = checks.temp_file_left(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE)
       if left is not False:
         if left:
           warn_msg = "The file ('" + OUTPUT_TEXTFILE + "') is still on the target, so it does not appear to have been deleted. Remove it by hand."
@@ -275,6 +317,8 @@ def delete_previous_shell(separator, TAG, prefix, suffix, whitespace, http_reque
         settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
       session_handler.mark_file_deleted(url, technique, vuln_parameter, http_request_method)
       return
+    if others and checks.temp_file_left(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, *others, known="/") is False:
+      checks.forget_unconfirmed_files(others)
     # A delete that did not take must not be remembered as one, or the next run reports the file as
     # already gone while it is still being served.
     if checks.output_file_still_served():
@@ -398,7 +442,8 @@ def pseudo_terminal_shell(injector, separator, maxlen, TAG, cmd, prefix, suffix,
       # Registered here, actually asked/run later at quit(), in the place the file was written through.
       # The place shared with what else is held back for this parameter, which keeps what those go on to learn.
       place = checks.held_place_state()
-      settings.PENDING_FILE_CLEANUPS[OUTPUT_TEXTFILE] = lambda: checks.in_place_state(place, delete_previous_shell, separator, TAG, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter, filename, technique)
+      settings.PENDING_FILE_CLEANUPS[OUTPUT_TEXTFILE] = lambda: checks.in_place_state(place, delete_previous_shell, separator, TAG, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter, filename, technique, True)
+    _register_unconfirmed_file_remover(injector, separator, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, technique)
 
   # Registered on the way in, not only where the shell loop ends - a run that never opened one still
   # put the file there, and the shell offer being declined is not a reason to leave it behind.
@@ -1025,6 +1070,7 @@ def boolean_based_pseudo_terminal_shell(separator, prefix, suffix, whitespace, v
 
   # Reached without going through pseudo_terminal_shell(), so '--proof' is told about it here too.
   proof.register(technique, vuln_parameter, http_request_method, execute_cmd)
+  _register_unconfirmed_file_remover(injector, separator, "", prefix, suffix, whitespace, 0, http_request_method, url, vuln_parameter, None, filename, technique)
   return pseudo_terminal_shell_generic(url, filename, technique, False, execute_cmd, separator=separator)
 
 """
@@ -1149,6 +1195,7 @@ def oob_pseudo_terminal_shell(separator, prefix, suffix, whitespace, vuln_parame
 
   # Reached without going through pseudo_terminal_shell(), so '--proof' is told about it here too.
   proof.register(technique, vuln_parameter, http_request_method, execute_cmd)
+  _register_unconfirmed_file_remover(injector, separator, "", prefix, suffix, whitespace, 0, http_request_method, url, vuln_parameter, None, filename, technique)
   return pseudo_terminal_shell_generic(url, filename, technique, False, execute_cmd, separator=separator)
 
 """
@@ -1718,7 +1765,9 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
 
         vuln_parameter = ""
         response, vuln_parameter, payload, prefix, suffix = requests.perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http_request_method, url)
-        if technique != settings.INJECTION_TECHNIQUE.FILE_BASED:
+        if technique == settings.INJECTION_TECHNIQUE.FILE_BASED:
+          checks.remember_unconfirmed_file(OUTPUT_TEXTFILE)
+        else:
           # Try target page reload (if it is required).
           if settings.URL_RELOAD:
             response = requests.url_reload(url, timesec)
@@ -1739,7 +1788,7 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
             # kept here reads the page back - handed the time-related argument list, it raises.
             settings.WEB_ROOT_PROBE = execution.make_simple_execute_cmd(injector, separator, 0, TAG, prefix, suffix, whitespace, timesec, http_request_method, url, vuln_parameter, interpreter, filename, 0, technique, "", results_based_injector=True)
             settings.WEB_ROOT_PROBE_TIME_RELATED = False
-        else:
+        if technique == settings.INJECTION_TECHNIQUE.FILE_BASED:
           try:
             output = injector.injection_output(url, OUTPUT_TEXTFILE, timesec, technique)
             response = checks.get_response(output)
@@ -1752,6 +1801,12 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
               # read that follows would otherwise hand it back as that command's own output.
               injector.remember_output_file(response)
             shell = re.findall(r"" + TAG + "", str(html_data))
+            # A file holding the payload itself was written by a redirection alone: the text was printed, not run.
+            if checks.payload_only_printed(html_data, TAG):
+              shell = []
+              checks.unconfirmed_file_seen(OUTPUT_TEXTFILE)
+            elif type(response) is not bool and not html_data.strip():
+              checks.unconfirmed_file_seen(OUTPUT_TEXTFILE, output)
             if len(shell) == 0 :
               raise _urllib.error.HTTPError(url, int(settings.NOT_FOUND_ERROR), 'Error', {}, None)
             else:
@@ -1873,6 +1928,7 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
         injector.remember_output_file(verify_response)
         # Tags must appear in order - rules out a stale/cached file.
         verified = re.search(r"" + r".*?".join(verify_tags) + r"", str(verify_html_data), re.DOTALL) is not None
+        verified = verified and not checks.payload_only_printed(verify_html_data, verify_tags[0])
       else:
         for _verify_round in range(settings.RESULTS_BASED_VERIFY_ROUNDS):
           verify_tag = ''.join(random.choice(string.ascii_uppercase) for _ in range(6))
@@ -1907,6 +1963,8 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
     if shell:
       found = True
       no_result = False
+      if technique == settings.INJECTION_TECHNIQUE.FILE_BASED:
+        checks.forget_unconfirmed_files([settings.WEB_ROOT + OUTPUT_TEXTFILE])
       # Export session
       if not resumed:
         checks.identified_vulnerable_param(url, technique, injection_type, vuln_parameter, payload, http_request_method, filename, counter, checks.finding_title(separator, whitespace, bare_prefix, bare_suffix))

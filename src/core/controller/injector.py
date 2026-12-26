@@ -1272,7 +1272,6 @@ def results_based_injection(separator, TAG, cmd, prefix, suffix, whitespace, htt
       if technique == settings.INJECTION_TECHNIQUE.FILE_BASED or technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED:
         payload_msg = payload
         if settings.COMMENT in payload_msg:
-          payload = payload.split(settings.COMMENT)[0].strip()
           payload_msg = payload_msg.split(settings.COMMENT)[0].strip()
         if settings.COMMENT in cmd:  
           shown_cmd = cmd.split(settings.COMMENT)[0].strip()
@@ -1500,6 +1499,7 @@ def select_output_filename(technique, tmp_path, TAG, prompt=True):
     procced_option = common.read_input(message, default="Y", check_batch=True)
 
     if procced_option in settings.CHOICE_YES:
+      settings.GENERATED_FILENAME = OUTPUT_TEXTFILE
       break
 
     elif procced_option in settings.CHOICE_NO:

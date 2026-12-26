@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "9"
+REVISION = "10"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -2152,6 +2152,16 @@ PENDING_FILE_CLEANUPS = {}
 
 # Output files written on the target, listed once per target when it is done with.
 LEFTOVER_FILES = []
+# Output files sent to a directory and never confirmed there, by path - and what is known of each.
+UNCONFIRMED_FILES = {}
+FILE_SENT, FILE_SEEN, FILE_NAMED = "sent", "seen", "named"
+# How a finding removes those, and how many of them one request is asked to.
+UNCONFIRMED_FILE_REMOVER = None
+UNCONFIRMED_FILES_AT_ONCE = 20
+# Addresses that answered with nothing and were already told apart from a target answering every address.
+EMPTY_ADDRESSES_ASKED = []
+# The output file's name where commix made it up, so that a file of the target's own is never taken for it.
+GENERATED_FILENAME = ""
 # Separators that join two commands and so cannot be the last thing on the line.
 BINARY_SEPARATORS = ("&&", "||", "|")
 # The shell's own do-nothing command, which also ignores every argument handed to it.

@@ -1451,6 +1451,9 @@ def injection_process(url, check_parameter, http_request_method, filename, times
         return False
 
       def _reset_web_root_detection():
+        # A root the user gave is not one to work out again, whatever the pass before it came to.
+        if settings.USER_APPLIED_WEB_ROOT:
+          return
         # A retry below is the one case where the web root genuinely needs working out again:
         # the candidate list a filtered-out pass already walked through and gave up on says
         # nothing about whether the tamper this retry is about to apply would have fared any
@@ -1730,6 +1733,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
         warn_msg = settings.CHECKING_PARAMETER
         warn_msg += " does not seem to be injectable."
         settings.print_data_to_stdout(settings.print_bold_warning_msg(warn_msg))
+        checks.name_seen_files()
       else:
         if settings.LOAD_SESSION:
           if settings.STORED_TECHNIQUES:

@@ -396,6 +396,7 @@ def final_false_positive_check(url, http_request_method, check_parameter, timese
       settings.PENDING_OS_SHELL_ENTRY = pending[2]
     if not settings.CONFIRMED_INJECTION_POINTS:
       settings.INJECTION_CHECKER = False
+      settings.UNCONFIRMED_FILE_REMOVER = None
     # And out of the session, where each was written the moment it was found - or the next run resumes it.
     from src.utils import session_handler
     session_handler.discard_injection_points(url, http_request_method, new_points)
@@ -839,10 +840,8 @@ def finish_target():
   for cleanup_fn in list(settings.PENDING_FILE_CLEANUPS.values()):
     cleanup_fn()
   settings.PENDING_FILE_CLEANUPS.clear()
-  if settings.LEFTOVER_FILES:
-    info_msg = "Files left behind: " + ", ".join(settings.LEFTOVER_FILES) + "."
-    settings.print_data_to_stdout(settings.print_info_msg(info_msg))
-    del settings.LEFTOVER_FILES[:]
+  remove_unconfirmed_files()
+  logs.name_files_left_behind()
   # Said once at the end rather than per request: what was dropped is worth knowing, since results
   # are read from the requests that did answer.
   if settings.IGNORED_TIMEOUTS:
@@ -8756,16 +8755,20 @@ def announce_vulnerable_finding(filename, injection_type, technique, the_type, h
 """
 Whether a temporary file is still on the target, or None where the target did not tell. The directory it was
 written to is asked for first: only where that delays does the file not delaying mean that it is gone.
+Asked about several files, it answers whether any of them is.
 """
-def temp_file_left(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, written):
+def temp_file_left(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, *written, known=None):
   if settings.TARGET_OS == settings.OS.WINDOWS:
     return None
+  known = known or written[0][:written[0].rfind("/") + 1] or "/"
+  # A pipe's payload negates the condition it is given, and a negation reaches only the first of several tests.
+  joined = " " if menu.options.eval_sink else " -a ! -e " if separator in ("|", "||") else " -o -e "
   was = settings.TIME_RELATED_ATTACK
   settings.TIME_RELATED_ATTACK = True
   try:
     timesec = time_related_timesec()
     answers = []
-    for path in (written[:written.rfind("/") + 1] or "/", written):
+    for path in (known, joined.join(written)):
       payload = tempfile_based_payloads().condition_check(separator, "-e " + path, timesec, http_request_method)
       if payload is None:
         return None
@@ -8779,6 +8782,17 @@ def temp_file_left(separator, prefix, suffix, whitespace, http_request_method, u
   finally:
     settings.TIME_RELATED_ATTACK = was
 
+# What an address answers with, or None where it answers with an error or not at all.
+def page_at(address):
+  request = _urllib.request.Request(address)
+  headers.do_check(request)
+  response = requests.get_request_response(request)
+  return None if not response or isinstance(response, bool) else response.read()
+
+# A name of the same shape as an output file's, never written on the target.
+def unwritten_name(name):
+  return "".join(random.choice(string.ascii_uppercase) for _ in range(len(name) + 1))
+
 """
 Whether the output file still answers on its URL. Only the file-based technique has one to ask, so
 anything else is reported as unconfirmed rather than guessed at.
@@ -8786,20 +8800,26 @@ anything else is reported as unconfirmed rather than guessed at.
 def output_file_still_served():
   if not settings.DEFINED_WEBROOT:
     return False
-  from src.core.requests import requests
   """
   Asked as a request of its own, because what it is looking for is the answer every other request
   is warned about: a file that has been deleted is not found, and a '404' here is the delete having
   taken rather than the target interfering with anything.
   """
   settings.set_side_request("file_check", True)
+  served = None
   try:
-    request = _urllib.request.Request(settings.DEFINED_WEBROOT)
-    headers.do_check(request)
-    response = requests.get_request_response(request)
-    return bool(response) and not isinstance(response, bool)
+    served = page_at(settings.DEFINED_WEBROOT)
+    if served is None:
+      return False
+    name = re.split(r"[\\/]", settings.CUSTOM_FILENAME or "")[-1].split(".")[0]
+    if not name or name not in settings.DEFINED_WEBROOT or not served.strip():
+      return True
+    # A target answering every address answers this one too, so a file never written is asked for the same way.
+    unwritten = unwritten_name(name)
+    answer = page_at(settings.DEFINED_WEBROOT.replace(name, unwritten))
+    return answer is None or answer.replace(unwritten.encode(), b"") != served.replace(name.encode(), b"")
   except Exception:
-    return False
+    return served is not None
   finally:
     settings.set_side_request("file_check", False)
 
@@ -8825,6 +8845,73 @@ def forget_leftover_file(name):
       settings.LEFTOVER_FILES.remove(left)
 
 """
+Whether the file holds the printing command beside the marker, which a command that ran does not leave.
+Read by its letters and digits alone, since a page that takes characters out leaves 'printf{IFS}' of a
+'printf${IFS}'.
+"""
+def payload_only_printed(page, marker):
+  for before in str(page).split(marker)[:-1]:
+    if re.search(r"(?:printf|echo)(?:IFS)?\d{0,12}\Z", re.sub(r"[^A-Za-z0-9]", "", before[-80:]), re.I):
+      return True
+  return False
+
+# Whether a shell reads the path as that one and no other, unquoted as it is written in a command.
+def plain_path(path):
+  return re.match(r"[\w./~@+:,=-]+\Z", path) is not None
+
+# Remember where an output file was sent. Only a name made up here is, as any other may be the target's own.
+def remember_unconfirmed_file(name):
+  path = settings.WEB_ROOT + name
+  if name == settings.GENERATED_FILENAME and (settings.TARGET_OS == settings.OS.WINDOWS or plain_path(path)):
+    settings.UNCONFIRMED_FILES.setdefault(path, settings.FILE_SENT)
+
+"""
+Note that an output file is on the target although no command ran. An empty one is told by nothing but its
+address answering, so a target that answers every address is told apart by a name never written.
+"""
+def unconfirmed_file_seen(name, address=None):
+  # Seen once it stays where it is, so what answers after another directory was tried is still the first.
+  if any(state != settings.FILE_SENT for path, state in settings.UNCONFIRMED_FILES.items() if path.endswith(name)):
+    return
+  if address:
+    path = settings.WEB_ROOT + name
+    if settings.UNCONFIRMED_FILES.get(path) != settings.FILE_SENT or address in settings.EMPTY_ADDRESSES_ASKED:
+      return
+    settings.EMPTY_ADDRESSES_ASKED.append(address)
+    settings.set_side_request("file_check", True)
+    try:
+      stem = name[:-len(settings.OUTPUT_FILE_EXT)]
+      answer = page_at(address.replace(stem, unwritten_name(stem)))
+      if answer is not None and not answer.strip():
+        return
+    finally:
+      settings.set_side_request("file_check", False)
+  settings.UNCONFIRMED_FILES[settings.WEB_ROOT + name] = settings.FILE_SEEN
+
+# Drop files that were removed, or never were there, and list the ones a finding still sees as left behind.
+def forget_unconfirmed_files(paths, left=()):
+  for path in paths:
+    settings.UNCONFIRMED_FILES.pop(path, None)
+  settings.LEFTOVER_FILES.extend(path for path in left if path not in settings.LEFTOVER_FILES)
+
+# Remove them through a finding that runs commands, where one was made.
+def remove_unconfirmed_files():
+  if settings.UNCONFIRMED_FILES and settings.UNCONFIRMED_FILE_REMOVER is not None and settings.TARGET_OS != settings.OS.WINDOWS:
+    if settings.VERBOSITY_LEVEL != 0:
+      debug_msg = "Cleaning up the files sent to other directories: '" + "', '".join(settings.UNCONFIRMED_FILES) + "'."
+      settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
+    settings.UNCONFIRMED_FILE_REMOVER()
+
+# Said once for a parameter that writes files and runs nothing.
+def name_seen_files():
+  seen = [path for path, state in settings.UNCONFIRMED_FILES.items() if state == settings.FILE_SEEN]
+  if seen:
+    warn_msg = settings.CHECKING_PARAMETER + " writes files on the target, although no command runs through it. "
+    warn_msg += "The file '" + "', '".join(seen) + "' was left there."
+    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+    settings.UNCONFIRMED_FILES.update((path, settings.FILE_NAMED) for path in seen)
+
+"""
 Remove the files this run put on the target, on a way out that can still send requests. Each is taken
 off the list before its removal is tried, so a second Ctrl-C does not try it again; one that could not
 be removed is named as left behind.
@@ -8837,6 +8924,11 @@ def run_pending_cleanups():
       cleanup_fn()
     except (KeyboardInterrupt, Exception):
       not_removed[written] = cleanup_fn
+  if not not_removed:
+    try:
+      remove_unconfirmed_files()
+    except (KeyboardInterrupt, Exception):
+      pass
   settings.PENDING_FILE_CLEANUPS.update(not_removed)
   logs.name_files_left_behind()
 
