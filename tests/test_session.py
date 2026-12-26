@@ -1290,7 +1290,8 @@ class AnOutputFileWrittenAgainIsDeletedAgain(SessionFixture):
       self.sent.append(payload)
       return None, vuln_parameter, payload, prefix, suffix
     for patch in (mock.patch.object(requests, "perform_injection", perform_injection),
-                  mock.patch.object(checks, "output_file_still_served", lambda: self.served)):
+                  mock.patch.object(checks, "output_file_still_served", lambda: self.served),
+                  mock.patch.object(checks, "temp_file_left", lambda *args: self.served)):
       patch.start()
       self.addCleanup(patch.stop)
 

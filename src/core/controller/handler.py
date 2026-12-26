@@ -260,6 +260,21 @@ def delete_previous_shell(separator, TAG, prefix, suffix, whitespace, http_reque
     # as an empty file, and the ' #' that ends the plain one swallows the wrapper's own closing
     # bracket - the shell then read a broken line and ran nothing at all.
     injector.injection(separator, TAG, cmd, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, None, filename, technique)
+    # A temporary file has no address to be asked for on, so the finding it was written through is asked.
+    if technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED:
+      left = checks.temp_file_left(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE)
+      if left is not False:
+        if left:
+          warn_msg = "The file ('" + OUTPUT_TEXTFILE + "') is still on the target, so it does not appear to have been deleted. Remove it by hand."
+        else:
+          warn_msg = "The deletion of the file ('" + OUTPUT_TEXTFILE + "') could not be confirmed, so it may still be on the target."
+        settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+        return
+      if settings.VERBOSITY_LEVEL != 0:
+        debug_msg = "The file ('" + OUTPUT_TEXTFILE + "') is no longer on the target, so the delete took."
+        settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
+      session_handler.mark_file_deleted(url, technique, vuln_parameter, http_request_method)
+      return
     # A delete that did not take must not be remembered as one, or the next run reports the file as
     # already gone while it is still being served.
     if checks.output_file_still_served():

@@ -105,6 +105,10 @@ def time_related_injection(separator, maxlen, TAG, cmd, prefix, suffix, whitespa
   settings.DETECTION_PHASE = False
   settings.EXPLOITATION_PHASE = True
   settings.INCOMPLETE_OUTPUT = False
+  # No payload measures an output there, so none is sent for one.
+  if settings.TARGET_OS != settings.OS.WINDOWS and not menu.options.eval_sink and checks.blind_retrieval_unavailable(separator):
+    checks.output_unavailable_notice(vuln_parameter, timed=True)
+    return 0, ""
   # Warn about network load once before the first command that needs it.
   checks.time_related_attaks_msg()
   checks.warm_up_response_baseline(url, http_request_method)
@@ -1260,6 +1264,9 @@ def results_based_injection(separator, TAG, cmd, prefix, suffix, whitespace, htt
         payload = payloads.cmd_execution(separator, TAG, cmd)
       else:
         payload = payloads.cmd_execution(separator, cmd, OUTPUT_TEXTFILE)
+        # Chained the way the rest of the tempfile-based payloads are, so it runs whatever the command before it answered.
+        if technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED and separator == "||" and settings.TARGET_OS != settings.OS.WINDOWS and payload.startswith(separator):
+          payload = payload[1:]
     if settings.VERBOSITY_LEVEL != 0:
       shown_cmd = cmd
       if technique == settings.INJECTION_TECHNIQUE.FILE_BASED or technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED:
@@ -1908,7 +1915,11 @@ def injection_results(response, TAG, cmd, technique, url, OUTPUT_TEXTFILE, times
         html_data = checks.percent_decoded_once(html_data, response, TAG)
       html_data = unescape(html_data)
       # Lazily, so that output shown twice on a page is read as the output, not as everything between its two appearances.
-      shell = re.findall(r"" + TAG + TAG + "(.*?)" + TAG + TAG + settings.SINGLE_WHITESPACE, html_data)
+      if settings.TARGET_OS == settings.OS.WINDOWS:
+        shell = re.findall(r"" + TAG + TAG + "(.*?)" + TAG + TAG + settings.SINGLE_WHITESPACE, html_data)
+      else:
+        # From the opening marker nearest to the closing one: what a copy cut short left open is not read into the next.
+        shell = re.findall(TAG + TAG + "((?:(?!" + TAG + TAG + ").)*)" + TAG + TAG + TAG, html_data)
       if not shell:
         shell = re.findall(r"" + TAG + TAG + "(.*?)" + TAG + TAG + "", html_data)
       if not shell:

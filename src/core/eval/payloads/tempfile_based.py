@@ -77,6 +77,10 @@ def condition_check(separator, condition, timesec, http_request_method):
   if condition.startswith("-s "):
     # Read the way the contents are read anywhere else here, so no quote has to survive a boundary.
     condition = settings.EVAL_GRAMMAR.length(_contents(condition[3:].strip())) + settings.EVAL_GRAMMAR.COMPARISON["-gt"] + "0"
+  elif condition.startswith("-e "):
+    # Listed rather than read, so an empty file and a directory both count as being there.
+    listed = settings.EVAL_GRAMMAR.trim(settings.EVAL_GRAMMAR.run("ls -d " + condition[3:].strip()))
+    condition = settings.EVAL_GRAMMAR.length(listed) + settings.EVAL_GRAMMAR.COMPARISON["-gt"] + "0"
   else:
     for shell_operator, operator in settings.EVAL_GRAMMAR.COMPARISON.items():
       condition = condition.replace(settings.SINGLE_WHITESPACE + shell_operator + settings.SINGLE_WHITESPACE, operator)

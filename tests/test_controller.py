@@ -1597,6 +1597,80 @@ class ARetryPassIsNotTakenWithAScriptTheTargetCannotTake(unittest.TestCase):
     self._test(settings.OS.UNIX)
     self.assertEqual(["space2ifs", "space2htab", "dashlesstest", "printf2echo", "backticks"], self.passes[-1])
 
+class ThePipesAreTriedOnceMoreWithTheSubstitutionThatNests(ARetryPassIsNotTakenWithAScriptTheTargetCannotTake):
+  """
+  A page that shows nothing takes the retry with backticks at the heuristic test, and every pass after it was written with them:
+  through those a pipe reads no output, so an injection only a pipe reaches was left unread, or not found at all.
+  """
+  def setUp(self):
+    super().setUp()
+    import unittest.mock as mock
+    menu.options.tech = ""
+    self.seen = []
+    self.found_on = None
+    def technique(*args):
+      self.seen.append((list(settings.SEPARATORS), settings.CMD_SUB_PREFIX))
+      if self.found_on and settings.CMD_SUB_PREFIX == self.found_on:
+        settings.FILE_BASED_STATE = True
+    from src.core.controller import checks
+    for patch in (mock.patch.object(controller, self.TECHNIQUES[0], technique),
+                  mock.patch.object(checks, "warm_up_response_baseline", lambda *args, **kwargs: None),
+                  mock.patch.object(checks, "injection_techniques_status", lambda: settings.FILE_BASED_STATE)):
+      patch.start()
+      self._patches.append(patch)
+    settings.FILE_BASED_STATE = False
+    settings.CMD_SUB_PREFIX = settings.CMD_SUB_SUFFIX = settings.BACKTICK_SUBSTITUTION
+    settings.SEPARATORS = list(settings.SEPARATORS_LVL1)
+    self.pipes = [_ for _ in settings.SEPARATORS if _ in ("|", "||")]
+
+  # The passes themselves are the parent's to check.
+  test_on_windows_only_the_pass_that_applies_is_taken_and_asked = None
+  test_with_an_interpreter_the_ifs_pass_is_not_taken = None
+  test_a_posix_target_still_takes_every_pass = None
+
+  def _run(self, target_os=settings.OS.UNIX):
+    import unittest.mock as mock
+    separators = list(settings.SEPARATORS)
+    # Left as the heuristic test leaves it, the reset at the start of a parameter having come before that.
+    with mock.patch.object(controller, "reset_parameter_state", lambda *args: None, create=True):
+      self._test(target_os)
+    self.assertEqual(separators, settings.SEPARATORS)
+    return separators
+
+  def test_the_pass_is_the_second_one_and_only_of_the_pipes(self):
+    separators = self._run()
+    self.assertEqual((separators, "`"), self.seen[0])
+    self.assertEqual((self.pipes, "$("), self.seen[1])
+    # Where it found nothing, what follows is written as it was.
+    self.assertEqual((separators, "`"), self.seen[2])
+
+  def test_what_it_finds_ends_the_passes_and_keeps_its_substitution(self):
+    self.found_on = "$("
+    self._run()
+    self.assertEqual(2, len(self.seen))
+    self.assertEqual("$(", settings.CMD_SUB_PREFIX)
+
+  def test_a_time_based_finding_it_does_not_replace_stands_without_the_passes_behind_it(self):
+    import unittest.mock as mock
+    from src.core.controller import checks
+    held = [{"points": [(settings.INJECTION_TECHNIQUE.TIME_BASED,)]}, None, None]
+    def settle(findings):
+      if findings:
+        del findings[:]
+        settings.FILE_BASED_STATE = True
+    with mock.patch.object(checks, "set_aside_unreadable_findings", lambda *args: held.pop(0)), \
+         mock.patch.object(checks, "settle_held_findings", settle):
+      self._run()
+    self.assertEqual(2, len(self.seen))
+
+  def test_it_is_not_taken_with_a_script_the_run_named_nor_on_windows(self):
+    for target_os, tamper in ((settings.OS.WINDOWS, None), (settings.OS.UNIX, "backticks")):
+      with self.subTest(target_os=target_os, tamper=tamper):
+        self.seen = []
+        menu.options.tamper = tamper
+        self._run(target_os)
+        self.assertNotIn(self.pipes, [separators for separators, _ in self.seen])
+
 class APlaceNamedWithSkipIsNotTestedForCarryingAMarker(unittest.TestCase):
   """
   A marked place was tested whatever '--skip' said, right after the run said it was skipping it.
@@ -2046,6 +2120,7 @@ class TheOutputFileIsDeletedWithoutTheInterpreter(unittest.TestCase):
       mock.patch.object(session_handler, "check_file_deleted", lambda *a: False),
       mock.patch.object(session_handler, "mark_file_deleted", lambda *a: None),
       mock.patch.object(checks, "output_file_still_served", lambda: False),
+      mock.patch.object(checks, "temp_file_left", lambda *a: False),
       mock.patch.object(checks, "forget_leftover_file", lambda *a: None),
       mock.patch.object(fb_injector, "injection", lambda *args: self.sent.append(args)),
     ]

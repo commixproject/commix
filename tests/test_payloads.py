@@ -2308,7 +2308,7 @@ class AnOutputIsPrintedAsItWasPrinted(unittest.TestCase):
     for text in self.PRINTED:
       payload = rb_payloads.cmd_execution(";", self.TAG, self._command(text))
       done = subprocess.run(["sh", "-c", "true" + payload], capture_output=True)
-      found = re.findall((self.TAG * 2 + "(.*)" + self.TAG * 2).encode(), done.stdout, re.S)
+      found = re.findall((self.TAG * 2 + "(.*)" + self.TAG * 3).encode(), done.stdout, re.S)
       self.assertEqual([text.encode()], found, "the plain reading changed " + repr(text))
 
   def test_the_plain_reading_still_joins_the_words_with_one_space(self):
@@ -2334,6 +2334,70 @@ class AnOutputIsPrintedAsItWasPrinted(unittest.TestCase):
     payload = rb_payloads.cmd_execution(";", self.TAG, self._command("uid=33 gid=33"))
     done = subprocess.run(["sh", "-c", "true" + payload], capture_output=True)
     self.assertIn((self.TAG * 2 + "uid=33 gid=33" + self.TAG * 2).encode(), done.stdout)
+
+class AnOutputEndsWhereItsOwnEndIs(unittest.TestCase):
+  """
+  The markers ahead of the output and behind it were the same, so where a page showed the output twice with the first copy cut
+  short, what closed the reading was the start of the second one: the page between the two came back as part of the output.
+  """
+  TAG = "QWERTY"
+  OUTPUT = "abc 0123456789"
+
+  def setUp(self):
+    self._kept = (settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX, settings.TARGET_OS, settings.RESULTS_BASED_EXACT_OUTPUT,
+                  settings.PRINT_WITH_ECHO, settings.USER_APPLIED_CMD, dict(settings.TAMPER_SCRIPTS), menu.options.interpreter)
+    settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX = settings.NESTING_SUBSTITUTION
+    settings.TARGET_OS, settings.PRINT_WITH_ECHO, menu.options.interpreter = settings.OS.UNIX, False, None
+    for name in settings.TAMPER_SCRIPTS:
+      settings.TAMPER_SCRIPTS[name] = False
+
+  def tearDown(self):
+    (settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX, settings.TARGET_OS, settings.RESULTS_BASED_EXACT_OUTPUT,
+     settings.PRINT_WITH_ECHO, settings.USER_APPLIED_CMD, scripts, menu.options.interpreter) = self._kept
+    settings.TAMPER_SCRIPTS.clear()
+    settings.TAMPER_SCRIPTS.update(scripts)
+
+  def _printed(self, exact, output, shell="sh"):
+    from src.core.techniques.results_based import rb_payloads
+    settings.RESULTS_BASED_EXACT_OUTPUT = exact
+    payload = rb_payloads.cmd_execution(";", self.TAG, "printf '" + output + "'")
+    return subprocess.run([shell, "-c", "true" + payload], capture_output=True).stdout.decode()
+
+  def _read(self, page):
+    from src.core.controller import injector
+    class Response(object):
+      def read(self, *args):
+        return page.encode()
+      def info(self):
+        return {"Content-Type": "text/html"}
+    return injector.injection_results(Response(), self.TAG, "id", settings.INJECTION_TECHNIQUE.RESULTS_BASED, "http://t/", "", 1)
+
+  def test_the_end_is_told_from_the_start_in_both_readings(self):
+    for shell in [_ for _ in ("/bin/sh", "/bin/bash", "/bin/dash", "/bin/ksh") if os.path.exists(_)]:
+      for exact in (True, False):
+        with self.subTest(shell=shell, exact=exact):
+          self.assertEqual(self.TAG * 2 + self.OUTPUT + self.TAG * 3, self._printed(exact, self.OUTPUT, shell).strip())
+
+  def test_a_copy_cut_short_anywhere_is_not_read_into_the_next(self):
+    for exact, output in ((True, " lead"), (True, self.OUTPUT), (False, self.OUTPUT)):
+      whole = self._printed(exact, output).strip()
+      for cut in range(len(whole) + 1):
+        for page in ("<pre>" + whole[:cut] + "</pre><p>PING x</p><pre>" + whole + "</pre>", "<pre>" + whole + "</pre><p>PING x</p><pre>" + whole[:cut] + "</pre>"):
+          with self.subTest(exact=exact, cut=cut, page=page):
+            self.assertEqual({output}, set(self._read(page)))
+
+  def test_an_empty_output_is_told_from_no_answer(self):
+    self.assertEqual([""], self._read("<pre>" + self._printed(True, "") + "</pre>"))
+    self.assertEqual([], self._read("<pre>nothing here</pre>"))
+
+  # An interpreter's own payload, and a page that keeps one marker of the end, close with two as before.
+  def test_an_end_of_two_markers_is_still_read(self):
+    self.assertEqual([self.OUTPUT], self._read("<pre>" + self.TAG * 2 + self.OUTPUT + self.TAG * 2 + "</pre>"))
+
+  def test_a_windows_page_is_read_as_it_was(self):
+    settings.TARGET_OS = settings.OS.WINDOWS
+    lines = self.TAG * 2 + "one" + self.TAG * 4 + "two" + self.TAG * 2
+    self.assertEqual(["one", "two"], self._read("<pre>" + lines + "</pre>"))
 
 class ATransientOracleMissIsNotReadAsEmptyOutput(unittest.TestCase):
   """
@@ -2618,6 +2682,235 @@ class ATempfileCharacterIsComparedAsANumberOnEverySeparator(unittest.TestCase):
   def test_a_character_not_held_is_not(self):
     for separator in (";", "&", "&&"):
       self.assertNotIn("time.sleep(1)", self._asked(separator, ord("f")), separator)
+
+@unittest.skipUnless(os.path.exists("/bin/sh"), "needs /bin/sh")
+class AnOrIsAskedThroughAPipeWhateverCameBeforeIt(unittest.TestCase):
+  """
+  Nothing behind a leading '||' runs after a command that succeeds, so the re-check of a time-based
+  finding on it never saw a delay and the finding was dropped, and the tempfile-based technique had
+  no payload for it at all. Both are led by a single pipe, as every other timed payload on it is.
+  """
+  SHELLS = ("/bin/sh", "/bin/bash", "/bin/dash", "/bin/ksh", "/bin/zsh")
+
+  def setUp(self):
+    self._state = (settings.TARGET_OS, settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX, settings.CUSTOM_INJECTION_MARKER)
+    settings.TARGET_OS, settings.CUSTOM_INJECTION_MARKER = settings.OS.UNIX, False
+    settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX = settings.NESTING_SUBSTITUTION
+    self.directory = tempfile.mkdtemp()
+    self.waited = os.path.join(self.directory, "waited")
+    self.written = os.path.join(self.directory, "o.txt")
+
+  def tearDown(self):
+    settings.TARGET_OS, settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX, settings.CUSTOM_INJECTION_MARKER = self._state
+    shutil.rmtree(self.directory, ignore_errors=True)
+
+  # Whether the payload waits, behind each command and on each shell; a wait is noted rather than made.
+  def _waits(self, payload):
+    self.assertTrue(payload)
+    answers = set()
+    for shell in [_ for _ in self.SHELLS if os.path.exists(_)]:
+      for first in ("true", "false"):
+        if os.path.exists(self.waited):
+          os.remove(self.waited)
+        line = "sleep() { [ \"$1\" = 0 ] || echo \"$1\" >>" + self.waited + "; }\n" + first + payload
+        argv = [shell, "--emulate", "sh", "-c", line] if shell.endswith("zsh") else [shell, "-c", line]
+        subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=20)
+        answers.add(os.path.exists(self.waited))
+    self.assertEqual(1, len(answers), "not one answer for " + payload)
+    return answers.pop()
+
+  def test_a_condition_is_answered(self):
+    from src.core.techniques.time_based import tb_payloads
+    for separator in ("|", "||"):
+      self.assertTrue(self._waits(tb_payloads.condition_check(separator, "7 -eq 7", 1, "GET")), separator)
+      self.assertFalse(self._waits(tb_payloads.condition_check(separator, "7 -eq 8", 1, "GET")), separator)
+
+  def test_a_tempfile_is_proven_measured_and_read(self):
+    from src.core.techniques.tempfile_based import tfb_payloads
+    for separator in ("|", "||"):
+      self.assertTrue(self._waits(tfb_payloads.decision(separator, 6, "QZWVXK", self.written, 1, "GET")), separator)
+      self.assertFalse(self._waits(tfb_payloads.decision(separator, 5, "QZWVXK", self.written, 1, "GET")), separator)
+      self.assertTrue(self._waits(tfb_payloads.cmd_execution(separator, "echo hi", 2, self.written, 1, "GET", operator="-eq")), separator)
+      self.assertFalse(self._waits(tfb_payloads.cmd_execution(separator, "echo hi", 3, self.written, 1, "GET", operator="-eq")), separator)
+      self.assertTrue(self._waits(tfb_payloads.get_char(separator, self.written, 2, ord("i"), 1, "GET", operator="-eq")), separator)
+      self.assertFalse(self._waits(tfb_payloads.get_char(separator, self.written, 2, ord("j"), 1, "GET", operator="-eq")), separator)
+
+  def test_nothing_is_built_where_the_substitution_does_not_nest(self):
+    from src.core.techniques.tempfile_based import tfb_payloads
+    settings.CMD_SUB_PREFIX = settings.CMD_SUB_SUFFIX = settings.BACKTICK_SUBSTITUTION
+    for separator in ("|", "||"):
+      self.assertFalse(tfb_payloads.cmd_execution(separator, "id", 1, self.written, 1, "GET").strip("|:").replace("cat>/dev/null", ""))
+
+  # What the finding on '||' is for: a target that refuses the drain the plain pipe ends on.
+  def test_no_payload_on_it_needs_the_drain(self):
+    from src.core.techniques.tempfile_based import tfb_payloads
+    for payload in (tfb_payloads.decision("||", 6, "QZWVXK", self.written, 1, "GET"), tfb_payloads.condition_check("||", "1 -eq 1", 1, "GET"),
+                    tfb_payloads.cmd_execution("||", "id", 1, self.written, 1, "GET"), tfb_payloads.get_char("||", self.written, 1, 65, 1, "GET")):
+      self.assertNotIn(settings.PIPE_DRAIN, payload)
+      self.assertTrue(payload.startswith("|") and not payload.startswith("||"), payload)
+
+  # The file is removed through the file-based payload, which led with the '||' itself.
+  def test_the_file_is_removed(self):
+    from src.core.controller import injector
+    from src.core.requests import requests
+    from unittest import mock
+    sent = []
+    def perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http_request_method, url):
+      sent.append(payload)
+      return None, vuln_parameter, payload, prefix, suffix
+    def delete(technique):
+      with mock.patch.object(requests, "perform_injection", perform_injection), mock.patch("src.utils.session_handler.mark_file_written", lambda *args: None):
+        injector.results_based_injection("||", "QZWVXK", settings.DEL + self.written + " " + settings.COMMENT, "", "", " ", "GET", "http://t/", "addr", self.written, None, "", technique)
+      return sent[-1]
+    payload = delete(settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED)
+    for first in ("true", "false"):
+      open(self.written, "w").close()
+      subprocess.run(["/bin/sh", "-c", first + payload], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+      self.assertFalse(os.path.exists(self.written), first)
+    self.assertTrue(delete(settings.INJECTION_TECHNIQUE.FILE_BASED).startswith("||"))
+    settings.TARGET_OS = settings.OS.WINDOWS
+    self.assertEqual(delete(settings.INJECTION_TECHNIQUE.FILE_BASED), delete(settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED))
+
+
+@unittest.skipUnless(os.path.exists("/bin/sh"), "needs /bin/sh")
+class ATemporaryFileIsAskedForWhereItWasWritten(unittest.TestCase):
+  """
+  Whether the web server serves the file was asked of a file in '/tmp' too, which it never does: one
+  that could not be removed was recorded as deleted, and one that was gone was called "still served"
+  by a site that answers every address. The target itself is asked, through the finding.
+  """
+  def setUp(self):
+    from src.core.requests import requests
+    from unittest import mock
+    self._state = (settings.TARGET_OS, settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX, settings.TIME_RELATED_ATTACK, menu.options.eval_sink, settings.EVAL_GRAMMAR)
+    settings.TARGET_OS, settings.TIME_RELATED_ATTACK, menu.options.eval_sink = settings.OS.UNIX, False, None
+    settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX = settings.NESTING_SUBSTITUTION
+    self.directory = tempfile.mkdtemp()
+    self.written = os.path.join(self.directory, "o.txt")
+    self.asked = []
+    self.target = self._shell
+    def perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http_request_method, url):
+      self.asked.append(payload)
+      return self.target(payload), vuln_parameter, payload, prefix, suffix
+    for patch in (mock.patch.object(requests, "perform_injection", perform_injection), mock.patch.object(checks, "time_related_timesec", lambda: 3),
+                  mock.patch.object(checks, "time_related_shell", lambda exec_time, timesec: exec_time is not None and exec_time >= timesec)):
+      patch.start()
+      self.addCleanup(patch.stop)
+
+  def tearDown(self):
+    (settings.TARGET_OS, settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX, settings.TIME_RELATED_ATTACK, menu.options.eval_sink, settings.EVAL_GRAMMAR) = self._state
+    shutil.rmtree(self.directory, ignore_errors=True)
+
+  def _shell(self, payload):
+    waited = os.path.join(self.directory, "waited")
+    if os.path.exists(waited):
+      os.remove(waited)
+    subprocess.run(["/bin/sh", "-c", "sleep() { [ \"$1\" = 0 ] || echo x >>" + waited + "; }\ntrue" + payload], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return 3 if os.path.exists(waited) else 0
+
+  def _left(self, separator=";"):
+    return checks.temp_file_left(separator, "", "", " ", "GET", "http://t/", "addr", self.written)
+
+  def test_there_or_gone_on_every_separator(self):
+    for separator in (";", "&", "&&", "|", "||", "\n"):
+      open(self.written, "w").close()
+      self.assertIs(True, self._left(separator), separator)
+      os.remove(self.written)
+      self.assertIs(False, self._left(separator), separator)
+    self.assertFalse(settings.TIME_RELATED_ATTACK)
+
+  # Not delaying is an answer only from a target that delays when it should.
+  def test_a_target_that_never_delays_is_not_an_answer(self):
+    self.target = lambda payload: 0
+    self.assertIsNone(self._left())
+    self.assertEqual(1, len(self.asked))
+
+  def test_a_filter_on_the_question_itself_is_not_an_answer(self):
+    for separator in (";", "|"):
+      open(self.written, "w").close()
+      self.target = lambda payload: 0 if "-e " in payload else self._shell(payload)
+      self.assertIsNone(self._left(separator))
+
+  def test_a_target_that_strips_the_dash_is_never_taken_for_gone(self):
+    open(self.written, "w").close()
+    self.target = lambda payload: self._shell(payload.replace("-e", "e"))
+    for separator in (";", "&", "&&", "|", "||"):
+      self.assertIsNot(False, self._left(separator), separator)
+
+  def test_a_target_that_stopped_answering_is_not_an_answer(self):
+    self.target = lambda payload: None
+    self.assertIsNone(self._left())
+    self.target = lambda payload: None if self.written in payload else 3
+    self.assertIsNone(self._left())
+
+  def test_windows_is_not_asked(self):
+    settings.TARGET_OS = settings.OS.WINDOWS
+    self.assertIsNone(self._left())
+    self.assertEqual([], self.asked)
+
+  # An evaluating sink lists the file: one that is there and empty is still there.
+  def test_an_evaluating_sink_is_asked_in_its_own_language(self):
+    import time
+    from unittest import mock
+    from src.core.eval.grammars import python as grammar
+    menu.options.eval_sink, settings.EVAL_GRAMMAR = "python", grammar
+    def evaluated(payload):
+      waits = []
+      with mock.patch.object(time, "sleep", waits.append):
+        try:
+          eval(payload)
+        except Exception:
+          pass
+      return sum(waits)
+    self.target = evaluated
+    open(self.written, "w").close()
+    self.assertIs(True, self._left(""))
+    os.remove(self.written)
+    self.assertIs(False, self._left(""))
+
+
+class ATemporaryFileIsCalledDeletedOnlyWhereItIsGone(unittest.TestCase):
+  """
+  What follows from the target's answer: recorded as deleted only on "gone", and one line otherwise.
+  """
+  def _delete(self, left, technique=settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED):
+    from src.core.controller import handler
+    from src.core.techniques.file_based import fb_injector
+    from src.utils import session_handler
+    from unittest import mock
+    said, marked, order = [], [], []
+    def asked(*args):
+      order.append("asked")
+      return left
+    def served():
+      order.append("served")
+      return False
+    with mock.patch.object(settings, "print_data_to_stdout", lambda *a, **k: said.append(str(a[0]))), \
+         mock.patch.object(session_handler, "check_file_deleted", lambda *a: False), \
+         mock.patch.object(session_handler, "mark_file_deleted", lambda *a: marked.append(a)), \
+         mock.patch.object(checks, "temp_file_left", asked), mock.patch.object(checks, "output_file_still_served", served), \
+         mock.patch.object(fb_injector, "injection", lambda *a: order.append("deleted")):
+      handler.delete_previous_shell(";", "TAG", "", "", " ", "GET", "http://t/a", "addr", "/tmp/out.txt", None, "f", technique)
+    return [_ for _ in said if "Cleaning up" not in _], bool(marked), order
+
+  def test_gone(self):
+    self.assertEqual(([], True, ["deleted", "asked"]), self._delete(False))
+
+  def test_still_there(self):
+    said, marked, _ = self._delete(True)
+    self.assertFalse(marked)
+    self.assertEqual(1, len(said))
+    self.assertIn("'/tmp/out.txt') is still on the target", said[0])
+
+  def test_not_known(self):
+    said, marked, _ = self._delete(None)
+    self.assertFalse(marked)
+    self.assertEqual(1, len(said))
+    self.assertIn("could not be confirmed", said[0])
+
+  def test_a_file_in_the_document_root_is_asked_for_by_its_address(self):
+    self.assertEqual(([], True, ["deleted", "served"]), self._delete(True, settings.INJECTION_TECHNIQUE.FILE_BASED))
+
 
 @unittest.skipUnless(os.path.exists("/bin/sh"), "needs /bin/sh")
 class APlainReadingDoesNotMatchTheOutputAgainstFiles(unittest.TestCase):

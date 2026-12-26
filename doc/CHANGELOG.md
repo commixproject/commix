@@ -1,4 +1,6 @@
 ## Version 4.3 (WIP)
+* Fixed: Targets allowing only pipes ("|", "||"), which were missed or returned no output.
+* Revised: Temporary file removal is confirmed on the target, with a warning if the file remains.
 * Fixed: Runs terminating after a single refused connection or failed TLS handshake; failed requests are retried and then skipped.
 * Fixed: Option `--proxy-file` failing to advance to the next proxy, and proxy credentials containing special characters (e.g. "@").
 * Fixed: Injection markers in `JSON` numbers, booleans and arrays (e.g. `{"id":-1*}`), and uploaded files containing a `*` byte.

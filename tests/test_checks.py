@@ -3484,6 +3484,63 @@ class AFindingTheOutputCannotBeReadBackThroughDoesNotEndThePasses(unittest.TestC
     self.assertFalse(settings.BOOLEAN_BASED_STATE)
     self.assertFalse(any("stands: command execution is confirmed" in _ for _ in self.said))
 
+  def _confirm_timed(self):
+    return self._confirm(technique=settings.INJECTION_TECHNIQUE.TIME_BASED, state="TIME_BASED_STATE")
+
+  def test_a_time_based_finding_is_set_aside_only_where_the_pipes_are_tried_again(self):
+    self._backticks()
+    before = self._confirm_timed()
+    self.assertIsNone(checks.set_aside_unreadable_findings(before[0], before[1], False))
+    self.assertTrue(settings.TIME_BASED_STATE)
+    held = checks.set_aside_unreadable_findings(before[0], before[1], False, timed=True)
+    self.assertIsNotNone(held)
+    self.assertFalse(checks.injection_techniques_status())
+    self.assertTrue(checks.timed_finding_held([held]))
+    checks.settle_held_findings([held])
+    self.assertTrue(settings.TIME_BASED_STATE)
+    self.assertTrue(checks.blind_retrieval_unavailable("|"))
+
+  def test_the_pipes_are_tried_again_where_the_backtick_retry_left_its_substitution(self):
+    options = (menu.options.eval_sink, menu.options.tech, settings.USER_APPLIED_TAMPER)
+    try:
+      menu.options.eval_sink, menu.options.tech, settings.USER_APPLIED_TAMPER = None, "", ""
+      settings.TARGET_OS = settings.OS.UNIX
+      settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX = settings.NESTING_SUBSTITUTION
+      self.assertFalse(checks.pipes_need_nesting([]))
+      settings.CMD_SUB_PREFIX = settings.CMD_SUB_SUFFIX = settings.BACKTICK_SUBSTITUTION
+      self.assertTrue(checks.pipes_need_nesting([]))
+      menu.options.tech = "c"
+      self.assertFalse(checks.pipes_need_nesting([]))
+      menu.options.tech = ""
+      # A boolean-based finding set aside is left to the passes that follow, as it was.
+      self.assertFalse(checks.pipes_need_nesting([{"points": [(settings.INJECTION_TECHNIQUE.BOOLEAN_BASED,)]}]))
+      self.assertTrue(checks.pipes_need_nesting([{"points": [(settings.INJECTION_TECHNIQUE.TIME_BASED,)]}]))
+      for name, value in (("tamper", "backticks"), ("eval_sink", "php")):
+        setattr(menu.options, name, value)
+        self.assertFalse(checks.pipes_need_nesting([]), name)
+        setattr(menu.options, name, None)
+      settings.TARGET_OS = settings.OS.WINDOWS
+      self.assertFalse(checks.pipes_need_nesting([]))
+    finally:
+      menu.options.eval_sink, menu.options.tech, settings.USER_APPLIED_TAMPER = options
+
+  def test_no_payload_is_sent_for_an_output_no_time_based_payload_can_measure(self):
+    from src.core.controller import injector
+    self._backticks()
+    settings.TARGET_OS = settings.OS.UNIX
+    real = (injector.requests.perform_injection, checks.warm_up_response_baseline, menu.options.eval_sink)
+    def refuse(*args, **kwargs):
+      raise AssertionError("a request was sent")
+    injector.requests.perform_injection = checks.warm_up_response_baseline = refuse
+    menu.options.eval_sink = None
+    try:
+      for _ in range(2):
+        answer = injector.time_related_injection("|", 10, "TAG", "id", "", "", " ", 1, "GET", "http://t/", "addr", "", None, "", 0, settings.INJECTION_TECHNIQUE.TIME_BASED)
+        self.assertEqual((0, ""), answer)
+    finally:
+      injector.requests.perform_injection, checks.warm_up_response_baseline, menu.options.eval_sink = real
+    self.assertEqual(1, sum("time-based technique" in _ for _ in self.said))
+
   def test_a_finding_on_a_boundary_that_can_carry_the_retrieval_is_left_alone(self):
     self._backticks()
     self.assertIsNone(self._set_aside(self._confirm(separator=";")))

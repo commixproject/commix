@@ -4786,20 +4786,26 @@ False
 def blind_retrieval_unavailable(separator):
   return separator in (settings.PIPE_SEPARATOR, settings.PIPE_SEPARATOR * 2) and not substitution_nests()
 
-# Said once per parameter: execution is confirmed, and the output cannot be read back through the boolean-based finding.
-def output_unavailable_notice(vuln_parameter):
+# Said once per parameter: execution is confirmed, and the output cannot be read back through the finding.
+def output_unavailable_notice(vuln_parameter, timed=False):
   if vuln_parameter in settings.OUTPUT_UNAVAILABLE_SAID:
     return
   settings.OUTPUT_UNAVAILABLE_SAID.add(vuln_parameter)
   warn_msg = "Command execution on parameter '" + str(vuln_parameter) + "' was confirmed, but the output of a command cannot be "
-  warn_msg += "retrieved through the boolean-based technique: a character asked for through the pipe ('|') it was "
-  warn_msg += "confirmed on, with commands substituted with backticks, did not come back."
+  if timed:
+    warn_msg += "retrieved through the time-based technique: it was confirmed on a pipe ('|'), which cannot carry the "
+    warn_msg += "measuring of an output while commands are substituted with backticks."
+  else:
+    warn_msg += "retrieved through the boolean-based technique: a character asked for through the pipe ('|') it was "
+    warn_msg += "confirmed on, with commands substituted with backticks, did not come back."
   settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
 
-# Takes back, whole, a boolean-based finding whose boundary cannot carry the retrieval, so the passes ahead can look for one that can; settle_held_findings() puts it back if none does.
-def set_aside_unreadable_findings(mark, pending, identified_before):
+# Takes back, whole, a blind finding whose boundary cannot carry the retrieval, so the passes ahead can look for one that can; settle_held_findings() puts it back if none does.
+# A time-based one only where the pipes are about to be tried with '$( )' ("timed").
+def set_aside_unreadable_findings(mark, pending, identified_before, timed=False):
   new_points = settings.CONFIRMED_INJECTION_POINTS[mark:]
-  if not new_points or settings.LOAD_SESSION or any(row[0] != settings.INJECTION_TECHNIQUE.BOOLEAN_BASED for row in new_points):
+  blind = (settings.INJECTION_TECHNIQUE.BOOLEAN_BASED,) + ((settings.INJECTION_TECHNIQUE.TIME_BASED,) if timed else ())
+  if not new_points or settings.LOAD_SESSION or any(row[0] not in blind for row in new_points):
     return None
   # A '--tamper' that names the script is the user's own choice of substitution, not the run's to withdraw.
   named = bool(menu.options.tamper and "backticks" in menu.options.tamper.lower())
@@ -4829,6 +4835,22 @@ def set_aside_unreadable_findings(mark, pending, identified_before):
   warn_msg = "The finding on " + settings.CHECKING_PARAMETER + " is set aside while the remaining passes are tried for a boundary that can carry the retrieval."
   settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
   return held
+
+# Whether the pipes are worth one more pass written with '$( )': the backtick retry left its substitution behind, and through
+# it a pipe proves a time-based finding without reading its output and gives the tempfile-based technique no payload at all.
+def pipes_need_nesting(held_findings):
+  if not may_retry_pipes():
+    return False
+  if held_findings:
+    return timed_finding_held(held_findings)
+  return using_backticks() and "backticks" not in settings.MULTI_ENCODED_PAYLOAD and technique_selected("f")
+
+# Not where the run was told what to write its payloads with, nor where the sink is not a POSIX shell's.
+def may_retry_pipes():
+  return not (settings.USER_APPLIED_TAMPER or menu.options.tamper or menu.options.eval_sink) and settings.TARGET_OS != settings.OS.WINDOWS
+
+def timed_finding_held(held_findings):
+  return any(row[0] == settings.INJECTION_TECHNIQUE.TIME_BASED for held in held_findings for row in held["points"])
 
 # Once every pass has had its turn: a readable finding made meanwhile replaces what was set aside, and where there is none it stands as it was.
 def settle_held_findings(held_findings):
@@ -8730,6 +8752,32 @@ def announce_vulnerable_finding(filename, injection_type, technique, the_type, h
   decoded_payload = payload_as_sent(decoded_payload)
   if not settings.LOAD_SESSION:
     settings.CONFIRMED_INJECTION_POINTS.append((technique, injection_type, vuln_parameter, payload_with_own_value(decoded_payload), display_method, settings.TOTAL_OF_REQUESTS, title))
+
+"""
+Whether a temporary file is still on the target, or None where the target did not tell. The directory it was
+written to is asked for first: only where that delays does the file not delaying mean that it is gone.
+"""
+def temp_file_left(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, written):
+  if settings.TARGET_OS == settings.OS.WINDOWS:
+    return None
+  was = settings.TIME_RELATED_ATTACK
+  settings.TIME_RELATED_ATTACK = True
+  try:
+    timesec = time_related_timesec()
+    answers = []
+    for path in (written[:written.rfind("/") + 1] or "/", written):
+      payload = tempfile_based_payloads().condition_check(separator, "-e " + path, timesec, http_request_method)
+      if payload is None:
+        return None
+      exec_time = requests.perform_injection(prefix, suffix, whitespace, payload, vuln_parameter, http_request_method, url)[0]
+      if exec_time is None:
+        return None
+      answers.append(time_related_shell(exec_time, timesec))
+      if not answers[0]:
+        return None
+    return bool(answers[1])
+  finally:
+    settings.TIME_RELATED_ATTACK = was
 
 """
 Whether the output file still answers on its URL. Only the file-based technique has one to ask, so

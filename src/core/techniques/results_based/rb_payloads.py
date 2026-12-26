@@ -194,6 +194,8 @@ def cmd_execution(separator, TAG, cmd):
                 settings.CMD_SUB_PREFIX + "printf " + TAG + settings.CMD_SUB_SUFFIX  +
                 "%s" +
                 settings.CMD_SUB_PREFIX + "printf " + TAG + settings.CMD_SUB_SUFFIX  + TAG +
+                # Three behind the output and two ahead of it, so that one end is not taken for the other.
+                settings.CMD_SUB_PREFIX + "printf " + TAG + settings.CMD_SUB_SUFFIX +
                 " \"" + single_line_output(cmd) + "\""
                 )
     else:
@@ -202,7 +204,8 @@ def cmd_execution(separator, TAG, cmd):
                 checks.print_words(TAG +
                 settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX  +
                 settings.CMD_SUB_PREFIX + cmd + settings.CMD_SUB_SUFFIX +
-                settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX  + TAG)
+                settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX  + TAG +
+                settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX)
                 )
 
     payload = checks.terminate_payload(payload, separator, keep_output=True)

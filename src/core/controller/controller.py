@@ -1474,7 +1474,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
       injectable" having skipped the passes that would have looked. Costs nothing on a pass that
       confirmed nothing, which is the pass this is standing in front of.
       """
-      def _run_and_verify():
+      def _run_and_verify(timed=False):
         mark = len(settings.CONFIRMED_INJECTION_POINTS)
         pending = (len(settings.PENDING_POST_DETECTION_ACTIONS), len(settings.PROOF_EXECUTORS), settings.PENDING_OS_SHELL_ENTRY)
         identified_before = settings.IDENTIFIED_COMMAND_INJECTION
@@ -1489,7 +1489,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
         checks.put_back_boundary_of_discarded(pinned, found)
         # A finding the output cannot be read back through does not end the passes still ahead.
         if not ended:
-          held = checks.set_aside_unreadable_findings(mark, pending, identified_before)
+          held = checks.set_aside_unreadable_findings(mark, pending, identified_before, timed)
           # The first one stands for the parameter; a later pass that finds the same again only repeats it.
           if held and not held_findings:
             held_findings.append(held)
@@ -1499,14 +1499,39 @@ def injection_process(url, check_parameter, http_request_method, filename, times
       # otherwise read here as "stepped up while the technique about to run was mid-flight" - and
       # send the very first technique around a second, needless time before it is even one request in.
       settings.WAF_EVASION_ESCALATED = False
-      end_detection = _run_and_verify()
+      # A finding on a pipe is set aside for the pass below only where that pass is going to be made.
+      retry_pipes = checks.may_retry_pipes()
+      end_detection = _run_and_verify(retry_pipes)
       # Nothing got through while a protection is in the way, so reach for a heavier evasion and
       # give the techniques another go - being blocked throughout is the answer this waits for.
       while not end_detection and checks.injection_techniques_status() is False and \
             settings.WAF_ENABLED and checks.escalate_waf_evasion(on_block=False):
         settings.WAF_EVASION_ESCALATED = False
         _reset_web_root_detection()
-        end_detection = _run_and_verify()
+        end_detection = _run_and_verify(retry_pipes)
+
+      """
+      The pipes alone, once more, written with '$( )'.
+
+      A page that shows nothing answers the heuristic test the way a filter on '$' does, so the retry with
+      backticks is taken there too, and what follows it is written with them.
+      """
+      pipes = [_ for _ in settings.SEPARATORS if _ in (settings.PIPE_SEPARATOR, settings.PIPE_SEPARATOR * 2)]
+      if not end_detection and checks.injection_techniques_status() is False and pipes and checks.pipes_need_nesting(held_findings):
+        separators, substitution = settings.SEPARATORS, (settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX)
+        settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX = settings.NESTING_SUBSTITUTION
+        settings.SEPARATORS = pipes
+        _reset_web_root_detection()
+        try:
+          end_detection = _run_and_verify()
+        finally:
+          settings.SEPARATORS = separators
+        if checks.injection_techniques_status() is False:
+          if held_findings:
+            # Nothing further on is any likelier to read it than the pass just made, so the finding stands here.
+            checks.settle_held_findings(held_findings)
+          else:
+            settings.CMD_SUB_PREFIX, settings.CMD_SUB_SUFFIX = substitution
 
       """
       Whether this run gets to reach for a rewrite of its own.

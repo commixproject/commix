@@ -366,8 +366,7 @@ def condition_check(separator, condition, timesec, http_request_method):
               "sleep " + str(timesec)
               )
   elif separator in ("|", "||"):
-    pipe = separator
-    payload = (pipe +
+    payload = (_timed_lead(separator) +
               "[ ! " + condition + " ]" + "||" +
               "sleep " + str(timesec)
               )
