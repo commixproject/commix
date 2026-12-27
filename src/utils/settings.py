@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "11"
+REVISION = "12"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1361,7 +1361,7 @@ USER_APPLIED_TMP_PATH = False
 # Whether '--auth-cred'/'--auth-type' were explicitly supplied on the CLI
 USER_APPLIED_COOKIE = ""
 USER_APPLIED_DATA = ""
-# Whether a User-Agent was given on the command line, which one a proxy log carries is not.
+# The User-Agent given on the command line, which one a proxy log carries is not.
 USER_APPLIED_AGENT = False
 USER_APPLIED_AUTH_CRED = False
 USER_APPLIED_AUTH_TYPE = False

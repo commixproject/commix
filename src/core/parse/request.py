@@ -362,7 +362,7 @@ Apply a parsed target, so the scan that follows runs against that request.
 def apply_target(target):
   _keep_command_line_options()
   menu.options.url = target["url"]
-  menu.options.data = target["data"]
+  menu.options.data = target["data"] = checks.quote_lone_json_markers(target["data"])
   menu.options.headers = target["headers"]
   settings.RAW_HTTP_HEADERS = target["raw_headers"]
   settings.HTTP_METHOD = target["method"]

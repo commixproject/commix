@@ -325,7 +325,7 @@ class AnAgentGivenBesideACapturedRequestIsTheOneSent(_ACommandLine):
   def test_whether_one_was_given_is_known_for_the_whole_run(self):
     self.assertIn("USER_APPLIED_AGENT", settings.RUN_WIDE_STATE)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for argv, given in ((["-l", "x.txt"], False), (["-l", "x.txt", "--user-agent=UA"], True)):
+    for argv, given in ((["-l", "x.txt"], False), (["-l", "x.txt", "--user-agent=UA"], "UA")):
       script = "import sys; sys.argv = " + repr(["commix.py"] + argv) + "; from src.core.parse import cmdline; from src.utils import settings; print('given: ' + str(settings.USER_APPLIED_AGENT))"
       said = subprocess.run([sys.executable, "-c", script], cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60).stdout.decode("utf-8", "replace")
       self.assertIn("given: " + str(given), said)

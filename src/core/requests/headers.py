@@ -1004,6 +1004,9 @@ def user_agent():
   if mobile_agent:
     menu.options.agent = checks.mobile_user_agents()
     settings.BROWSER_LIKE_HEADERS = True
+  # One typed next to it is what a request file is sent with, whether or not the file names its own.
+  elif random_agent and menu.options.requestfile and settings.USER_APPLIED_AGENT:
+    menu.options.agent = settings.USER_APPLIED_AGENT
   elif random_agent:
     if settings.VERBOSITY_LEVEL != 0:
       debug_msg = "Fetching random HTTP User-Agent header. "
@@ -1050,15 +1053,17 @@ def do_check(request, safe=False):
   # rather than off 'menu.options.cookie' again, which a concurrent thread's own token may have
   # since overwritten with a value this request never validated. See anticsrf.apply_token().
   cookie_value = csrf_cookie if csrf_cookie is not None else menu.options.cookie
-  if cookie_value and not settings.COOKIE_INJECTION:
+  # A module's payload takes the place of the user's own value, in the one header it is sent in.
+  payload_header = getattr(request, "payload_header", None)
+  if cookie_value and not settings.COOKIE_INJECTION and payload_header != settings.COOKIE:
     request.add_header(settings.COOKIE, checks.remove_tags(cookie_value))
 
   # Check if defined any User-Agent HTTP header.
-  if menu.options.agent and not settings.USER_AGENT_INJECTION:
+  if menu.options.agent and not settings.USER_AGENT_INJECTION and payload_header != settings.USER_AGENT:
     request.add_header(settings.USER_AGENT, checks.remove_tags(menu.options.agent))
 
   # Check if defined any Referer HTTP header.
-  if menu.options.referer and not settings.REFERER_INJECTION:
+  if menu.options.referer and not settings.REFERER_INJECTION and payload_header != settings.REFERER:
     request.add_header(settings.REFERER, checks.remove_tags(menu.options.referer))
 
   # Check if defined any Host HTTP header.

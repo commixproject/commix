@@ -300,6 +300,34 @@ class EveryProxyOfTheListIsTriedForATargetAmongMany(_Failing):
       self.assertEqual(0, self._tried(0))
 
 
+class AProxyThatRefusesTheLoginGivesWayToTheNext(_Failing):
+  """
+  A refused login ended the run, although the list held other proxies.
+  """
+  def _raised(self, err):
+    return _urllib.error.URLError(socks.GeneralProxyError("Socket error", err))
+
+  def _moves_on(self, err, entries=2):
+    settings.PROXY_LIST, settings.PROXY_LIST_INDEX = [("socks5", ("u", "p"), "127.0.0.1", str(_)) for _ in range(1, entries + 1)], 0
+    moved = []
+    with mock.patch.object(proxy, "rotate_proxy", lambda: moved.append(1)), mock.patch.object(stability, "retries_left", lambda: True), mock.patch.object(stability, "note_attempt", lambda: None), mock.patch.object(proxy, "is_socks", lambda: True):
+      by_itself = proxy.failover(_urllib.request.Request("http://target.invalid/?a=1"), err)
+      by_the_caller = proxy.advance(menu.options.proxy, err)
+    self.assertEqual(sum((by_itself, by_the_caller)), len(moved))
+    return by_itself, by_the_caller
+
+  def test_with_another_one_in_the_list(self):
+    for err in (socks.SOCKS5AuthError("SOCKS5 authentication failed"), self._raised(socks.SOCKS5AuthError("SOCKS5 authentication failed"))):
+      self.assertEqual((True, True), self._moves_on(err))
+
+  def test_not_with_none_left(self):
+    self.assertEqual((False, False), self._moves_on(self._raised(socks.SOCKS5AuthError("SOCKS5 authentication failed")), entries=1))
+
+  def test_not_for_an_answer_that_is_not_the_proxy_refusing(self):
+    for err in (self._raised(socks.SOCKS5Error("0x02: Connection not allowed by ruleset")), _urllib.error.HTTPError("http://target.invalid/", 407, "Proxy Authentication Required", {}, None)):
+      self.assertEqual((False, False), self._moves_on(err))
+
+
 class TheCommandThatRepeatsAFindingCarriesThePayload(unittest.TestCase):
   """
   A structured body was written without the payload, and a captured request with the length of the body it had before.

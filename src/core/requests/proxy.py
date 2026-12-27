@@ -149,6 +149,17 @@ def rotate_proxy():
   settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
 
 """
+Whether the error says the proxy in use is of no use: it, or what is behind it, could not be reached, or it refused the login.
+"""
+def _unusable(err_msg):
+  inner = err_msg
+  while isinstance(inner, BaseException):
+    if isinstance(inner, socks.SOCKS5AuthError):
+      return True
+    inner = vars(inner).get("socket_err") or vars(inner).get("reason")
+  return stability.could_not_connect(err_msg)
+
+"""
 Move a request the proxy in use could not reach on to the next proxy of the list, while one is left
 untried and the request has an attempt left - not after a timeout, which may have reached the target.
 
@@ -156,7 +167,7 @@ A target among many has no attempts of its own, but a dead proxy is not that tar
 of the list is tried once for it.
 """
 def failover(request, err_msg):
-  if len(settings.PROXY_LIST) < 2 or not stability.could_not_connect(err_msg):
+  if len(settings.PROXY_LIST) < 2 or not _unusable(err_msg):
     return False
   tried = getattr(request, "proxies_tried", 1)
   if tried >= len(settings.PROXY_LIST) or not (stability.retries_left() or stability.single_attempt_target()):
@@ -184,7 +195,7 @@ def failover(request, err_msg):
 Move on to the next proxy of the list after a request the caller sends itself could not reach the one it used - once, however many requests met the same dead proxy.
 """
 def advance(used, err_msg):
-  if len(settings.PROXY_LIST) < 2 or not stability.could_not_connect(err_msg):
+  if len(settings.PROXY_LIST) < 2 or not _unusable(err_msg):
     return False
   with settings.REQUESTS_LOCK:
     if menu.options.proxy != used:

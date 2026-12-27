@@ -695,6 +695,18 @@ class AJsonDocumentIsReadForEveryValue(unittest.TestCase):
     for body in ("a=1*&b=2", "[abc*]", '{user(id:5*){name}}'):
       self.assertFalse(checks.is_JSON_check(body.replace("*", settings.ASTERISK_MARKER)), body)
 
+  def test_a_marker_in_place_of_a_value_is_an_empty_string(self):
+    from src.core.controller import checks
+    for body, expected in (('{"a":*}', '{"a":"*"}'), ('{"a": * , "b":[*,1]}', '{"a": "*" , "b":["*",1]}'), ('[*]', '["*"]'), ('{"a":*,"b":1*}', '{"a":"*","b":1*}'), ('{"a":"x, *, y","b":*}', '{"a":"x, *, y","b":"*"}')):
+      self.assertEqual(expected, checks.quote_lone_json_markers(body))
+    names, sent = self._tested(checks.quote_lone_json_markers('{"a":*,"b":2}'))
+    self.assertEqual(("a", '{"a":"PAYLOAD","b":2}'), (names[0], sent["a"]))
+
+  def test_a_marker_anywhere_else_is_left_as_it_was(self):
+    from src.core.controller import checks
+    for body in ('{"a":"*"}', '{"a":1*}', '{"a":"x"*}', '{"a":*"x"}', '{"a":1,*}', '{user(id:*){name}}', '{user(id:*,b:1){name}}', "a=*", "*", '{"a":**}', '{"a":', "", None, False):
+      self.assertEqual(body, checks.quote_lone_json_markers(body))
+
   def test_an_empty_value_is_tested_unless_asked_not_to(self):
     self.assertEqual(["x", "y"], self._tested('{"x":"","y":"1"}')[0])
     menu.options.skip_empty = True

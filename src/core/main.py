@@ -996,6 +996,7 @@ def run():
       else:
         url = menu.options.url
 
+      menu.options.data = checks.quote_lone_json_markers(menu.options.data)
       if menu.options.data and not settings.CRAWLING:
         settings.USER_DEFINED_POST_DATA = menu.options.data
       set_parameter_delimiters(url)

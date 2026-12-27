@@ -1,4 +1,5 @@
 ## Version 4.3 (WIP)
+* Fixed: Module `shellshock` missing vulnerable headers and pages, returning no output on some targets, and reporting ordinary command injection as "CVE-2014-6271".
 * Fixed: File-based output of multiple commands on one line (e.g. `id; pwd`), which returned only the last one.
 * Fixed: Switches `--users`, `--privileges` and `--is-root` returning incomplete or wrong results on some targets.
 * Fixed: False positives of the file-based technique, and files left behind while looking for the web root.

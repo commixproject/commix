@@ -323,6 +323,34 @@ class AShellshockSweepOutlivesAnErrorPage(unittest.TestCase):
     self.assertGreater(len(probed), 1, "the sweep stopped at the first header: " + repr(sorted(probed)))
 
 
+class AMarkerInPlaceOfAJsonValueIsSentAsJson(unittest.TestCase):
+  """
+  '{"a":*}' reached the target as '{"a":}', and a target that reads only valid JSON ended the run there.
+  """
+  def _respond(self, handler, number):
+    body = self.server.requests[number]["body"]
+    try:
+      value = json.loads(body.decode("utf-8"))["a"]
+    except ValueError:
+      return reply(handler, "not JSON", code=400)
+    ran = re.search(r"([A-Z]{6})\$\(\((\d+)\+(\d+)\)\)", value)
+    return reply(handler, "page " + (ran.group(1) + str(int(ran.group(2)) + int(ran.group(3))) if ran else ""))
+
+  def test_from_a_request_file_and_from_the_command_line(self):
+    with Server(self._respond) as self.server, tempfile.TemporaryDirectory() as folder:
+      raw = os.path.join(folder, "r.txt")
+      with open(raw, "w") as handle:
+        handle.write("POST /in HTTP/1.1\nHost: 127.0.0.1:" + str(self.server.port) + "\nContent-Type: application/json\n\n{\"a\":*}")
+      for given in (["-r", raw], ["-u", self.server.url("/in"), "--data={\"a\":*}"]):
+        del self.server.requests[:]
+        with self.subTest(given=given[0]):
+          said = run_commix(given + ["--technique=r", "--skip-waf"], timeout=120)
+          self.assertNotIn("Unable to establish a connection", said)
+          self.assertGreater(len(self.server.requests), 2)
+          for sent in self.server.requests:
+            json.loads(sent["body"].decode("utf-8"))
+
+
 class ASlowerSecondTargetIsMeasuredForItself(unittest.TestCase):
   """
   The delay and the response time worked out for the first target stayed in force for the second,

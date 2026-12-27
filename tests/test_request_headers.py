@@ -351,6 +351,15 @@ class AStaticFileWithAQueryIsTested(_OfflineRequests):
     for address in ("/img.png", "/a/b.JPG", "/x.y/z.woff"):
       self.assertFalse(self._found("GET", address), address)
 
+class AMarkerInPlaceOfAJsonValue(_GivenBesideAFile):
+  """
+  Each target of a file is applied on its own, so its body is made ready there as well.
+  """
+  def test_the_body_of_the_target_stays_valid(self):
+    for option in ("requestfile", "logfile"):
+      self._sent(option, raw='POST /in HTTP/1.1\nHost: target.invalid\nContent-Type: application/json\n\n{"a":*,"b":1}')
+      self.assertEqual(('{"a":"*","b":1}',) * 2, (menu.options.data.strip(), settings.USER_DEFINED_POST_DATA.strip()), option)
+
 class ABrowserAgentBesideACapturedOne(_GivenBesideAFile):
   """
   The agent a log entry carries was taken for '--user-agent', so either switch ended the run.
@@ -371,6 +380,15 @@ class ABrowserAgentBesideACapturedOne(_GivenBesideAFile):
         self._sent(option, **{switch: True})
         headers.user_agent()
         self.assertTrue(menu.options.agent.startswith(("Mozilla", "Opera")), (option, switch, menu.options.agent))
+
+  def test_one_typed_next_to_a_random_one_is_what_a_request_file_is_sent_with(self):
+    from src.core.requests import headers
+    for captured in ("fileUA", "optUA"):
+      settings.USER_APPLIED_AGENT = "optUA"
+      self._sent("requestfile", agent=captured, random_agent=True)
+      menu.options.agent, settings.BROWSER_LIKE_HEADERS = captured, False
+      headers.user_agent()
+      self.assertEqual(("optUA", False), (menu.options.agent, settings.BROWSER_LIKE_HEADERS))
 
   def test_one_asked_for_on_the_command_line_is_still_refused(self):
     from src.core.requests import headers

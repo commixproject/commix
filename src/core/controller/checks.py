@@ -6857,6 +6857,21 @@ def quote_marked_json_values(data, prefix=""):
   # A string is matched first, so that nothing inside one is taken for a value.
   return re.sub(r'"(?:[^"\\]|\\.)*"|[^\s,:\[\]{}"]+', _quoted, data)
 
+"""
+A marker written in place of a JSON value (e.g. '{"id":*}'), as the string that holds it, so that every request carries a body that can be read.
+"""
+def quote_lone_json_markers(data):
+  marker = settings.CUSTOM_INJECTION_MARKER_CHAR
+  if not isinstance(data, str) or marker not in data or not data.lstrip().startswith(("{", "[")):
+    return data
+  # A string is matched first here too: a marker inside one is where it should be already.
+  quoted = re.sub(r'"(?:[^"\\]|\\.)*"|[^\s,:\[\]{}"]+', lambda match: "\"" + marker + "\"" if match.group(0) == marker else match.group(0), data)
+  try:
+    json.loads(quote_marked_json_values(quoted.replace(marker, settings.ASTERISK_MARKER)))
+  except ValueError:
+    return data
+  return quoted
+
 # Check if valid JSON
 def is_JSON_check(parameter):
   try:
