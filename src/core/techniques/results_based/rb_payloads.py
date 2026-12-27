@@ -124,7 +124,7 @@ def single_line_output(cmd):
           " -v r=" + settings.RESULTS_BASED_CR_MARKER + " 'BEGIN{print(gsub(/" +
           settings.END_LINE.ESCAPED_CR + "/,r,ARGV[1])+gsub(/" +
           settings.END_LINE.ESCAPED_LF + "/,OFS,ARGV[1])?ARGV[1]:ARGV[1])}' \"" +
-          settings.CMD_SUB_PREFIX + cmd + settings.CMD_SUB_SUFFIX + "\"" +
+          checks.substitution_opening(cmd) + cmd + settings.CMD_SUB_SUFFIX + "\"" +
           settings.CMD_SUB_SUFFIX)
 
 """
@@ -203,7 +203,7 @@ def cmd_execution(separator, TAG, cmd):
       payload = (separator + noglob(separator) +
                 checks.print_words(TAG +
                 settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX  +
-                settings.CMD_SUB_PREFIX + cmd + settings.CMD_SUB_SUFFIX +
+                checks.substitution_opening(cmd) + cmd + settings.CMD_SUB_SUFFIX +
                 settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX  + TAG +
                 settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX)
                 )
@@ -235,7 +235,7 @@ def cmd_execution_alter_interpreter(separator, TAG, cmd):
                 )
   else:
     settings.USER_APPLIED_CMD = cmd
-    cmd_exec = settings.CMD_SUB_PREFIX + cmd + settings.CMD_SUB_SUFFIX
+    cmd_exec = checks.substitution_opening(cmd) + cmd + settings.CMD_SUB_SUFFIX
     # Handed to the interpreter as an argument rather than written into the program it is given to
     # run. Written in, the output sat inside a quoted string there, so a quote of its own closed
     # that string early and the interpreter answered with a syntax error rather than with the

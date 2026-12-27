@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "10"
+REVISION = "11"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1478,7 +1478,7 @@ FILE_WRITE = "printf "
 # /etc/passwd
 PASSWD_FILE = "/etc/passwd"
 
-SYS_USERS = "awk -F ':' '{print $1}{print $3}{print $6}' " + PASSWD_FILE
+SYS_USERS = "awk -F ':' '{print $1FS$3FS$6}' " + PASSWD_FILE
 
 # Exports users of localgroup
 WIN_SYS_USERS = "powershell.exe -InputFormat none write-host (([string]$(net user)[4..($(net user).length-3)]))"
@@ -2182,6 +2182,13 @@ LAST_OUTPUT_FILE_VALIDATOR = None
 # The command that last wrote the output file - a later command, identical content and an unmoved
 # validator is a write that never landed; the same command run twice, over the two, is not.
 LAST_OUTPUT_FILE_CMD = None
+# What commix itself left in the output file, where the target says nothing about the file: read back, no command wrote it.
+OUTPUT_FILE_MARKER = None
+# Whether the last read found the output file as it was before the command.
+OUTPUT_FILE_UNTOUCHED = False
+# Whether a command of several parts is put in brackets ahead of the redirection, and whether the last one was.
+FILE_BASED_GROUPING = True
+FILE_BASED_GROUPED = False
 # How many times an unusable URL is asked for again before the run gives up on being answered.
 MAX_INVALID_URL_ANSWERS = 3
 # Findings confirmed this run, for the end-of-run summary.

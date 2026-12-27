@@ -188,7 +188,7 @@ def cmd_execution(separator, cmd, j, OUTPUT_TEXTFILE, timesec, http_request_meth
       payload = (separator +
                 # Counted in bytes, as the reading beside it indexes - exported, since a rewrite can move the counting into a command of its own.
                 settings.BYTE_LOCALE_EXPORTED + separator +
-                settings.RANDOM_VAR_GENERATOR + "=" + settings.CMD_SUB_PREFIX + cmd + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE + separator + " " + file_text(OUTPUT_TEXTFILE) + settings.CMD_SUB_SUFFIX + separator +
+                settings.RANDOM_VAR_GENERATOR + "=" + checks.substitution_opening(cmd) + cmd + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE + separator + " " + file_text(OUTPUT_TEXTFILE) + settings.CMD_SUB_SUFFIX + separator +
                 checks.print_value("\"" + output_text() + "\"") + " >" + OUTPUT_TEXTFILE + separator +
                 settings.RANDOM_VAR_GENERATOR + "=" + settings.CMD_SUB_PREFIX + "cat " + OUTPUT_TEXTFILE + settings.CMD_SUB_SUFFIX + separator +
                 # Find the length of the output.
@@ -204,7 +204,7 @@ def cmd_execution(separator, cmd, j, OUTPUT_TEXTFILE, timesec, http_request_meth
       # the command runs, the file is flattened back over itself, the length is read off it, and
       # the decimals are written last - after the delay has been scaled, since the word carrying
       # them is built before 'sleep' is run. Nothing here chains, so nothing is smuggled.
-      measured = (settings.CMD_SUB_PREFIX + cmd + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE + settings.CMD_SUB_SUFFIX +
+      measured = (checks.substitution_opening(cmd) + cmd + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE + settings.CMD_SUB_SUFFIX +
                   settings.CMD_SUB_PREFIX + checks.print_value("\"" + settings.CMD_SUB_PREFIX + file_text(OUTPUT_TEXTFILE) + settings.CMD_SUB_SUFFIX + "\"") + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE + settings.CMD_SUB_SUFFIX +
                   settings.CMD_SUB_PREFIX + "cat " + OUTPUT_TEXTFILE + settings.CMD_SUB_SUFFIX)
       to_decimals = (settings.CMD_SUB_PREFIX + checks.print_words(settings.CMD_SUB_PREFIX + "od -v -A n -t u1 <" + OUTPUT_TEXTFILE + settings.CMD_SUB_SUFFIX) +
@@ -216,7 +216,7 @@ def cmd_execution(separator, cmd, j, OUTPUT_TEXTFILE, timesec, http_request_meth
       # The "&&" this payload already carries holds the pin too, which "&" alone would background away.
       payload = (separator +
                 settings.BYTE_LOCALE_EXPORTED + "&&" +
-                settings.RANDOM_VAR_GENERATOR + "=" + settings.CMD_SUB_PREFIX + cmd + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE + "&&" + " " + file_text(OUTPUT_TEXTFILE) + settings.CMD_SUB_SUFFIX + "&&" +
+                settings.RANDOM_VAR_GENERATOR + "=" + checks.substitution_opening(cmd) + cmd + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE + "&&" + " " + file_text(OUTPUT_TEXTFILE) + settings.CMD_SUB_SUFFIX + "&&" +
                 checks.print_value("\"" + output_text() + "\"") + " >" + OUTPUT_TEXTFILE + "&&" +
                 settings.RANDOM_VAR_GENERATOR + "=" + settings.CMD_SUB_PREFIX + "cat " + OUTPUT_TEXTFILE + settings.CMD_SUB_SUFFIX + "&&" +
                 settings.RANDOM_VAR_GENERATOR + "1=${#" + settings.RANDOM_VAR_GENERATOR + "}&&" +
@@ -232,7 +232,7 @@ def cmd_execution(separator, cmd, j, OUTPUT_TEXTFILE, timesec, http_request_meth
       payload = (ampersand +
                 # The command the "&&" needs on its left, pinning while it is there.
                 settings.BYTE_LOCALE_EXPORTED + separator +
-                settings.RANDOM_VAR_GENERATOR + "=" + settings.CMD_SUB_PREFIX + cmd + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE + separator + " " + file_text(OUTPUT_TEXTFILE) + settings.CMD_SUB_SUFFIX + separator +
+                settings.RANDOM_VAR_GENERATOR + "=" + checks.substitution_opening(cmd) + cmd + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE + separator + " " + file_text(OUTPUT_TEXTFILE) + settings.CMD_SUB_SUFFIX + separator +
                 checks.print_value("\"" + output_text() + "\"") + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE + separator +
                 settings.RANDOM_VAR_GENERATOR + "=" + settings.CMD_SUB_PREFIX + "cat " + OUTPUT_TEXTFILE + settings.CMD_SUB_SUFFIX + separator +
                 # Find the length of the output.
@@ -443,7 +443,7 @@ def oracle_write(separator, cmd, OUTPUT_TEXTFILE):
             )
   var = settings.RANDOM_VAR_GENERATOR
   payload = (separator +
-            var + "=" + settings.CMD_SUB_PREFIX + cmd + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE + separator +
+            var + "=" + checks.substitution_opening(cmd) + cmd + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE + separator +
             " " + file_text(OUTPUT_TEXTFILE) + settings.CMD_SUB_SUFFIX + separator +
             checks.print_value("\"" + output_text() + "\"") + " >" + OUTPUT_TEXTFILE
             )

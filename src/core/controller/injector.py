@@ -1295,6 +1295,9 @@ def results_based_injection(separator, TAG, cmd, prefix, suffix, whitespace, htt
 
   # The command is written into the output file, so a deletion an earlier run recorded no longer holds.
   session_handler.mark_file_written(url, technique, vuln_parameter, http_request_method)
+  # A command naming the output file itself is the one deleting it.
+  if technique == settings.INJECTION_TECHNIQUE.FILE_BASED and OUTPUT_TEXTFILE not in cmd:
+    mark_output_file(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter)
   response = check_injection(separator, TAG, cmd, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, interpreter, filename, technique)
   
   if technique == settings.INJECTION_TECHNIQUE.RESULTS_BASED or technique == settings.INJECTION_TECHNIQUE.DYNAMIC_CODE:
@@ -1738,6 +1741,22 @@ def remember_output_file(response):
   settings.LAST_OUTPUT_FILE_VALIDATOR = output_file_validator(response)
   # No command wrote this - it is whatever detection left the file holding.
   settings.LAST_OUTPUT_FILE_CMD = None
+  settings.FILE_BASED_GROUPING = True
+  settings.OUTPUT_FILE_MARKER = settings.LAST_OUTPUT_FILE_CONTENT if settings.LAST_OUTPUT_FILE_VALIDATOR is None else None
+
+"""
+Leave a marker in the output file ahead of a command, where the target says nothing about the file
+that would tell its new contents from its old ones. Written with the payload detection was
+confirmed with, and not again while the last one is still there.
+"""
+def mark_output_file(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter, OUTPUT_TEXTFILE, interpreter):
+  if settings.LAST_OUTPUT_FILE_CONTENT is None or settings.LAST_OUTPUT_FILE_VALIDATOR is not None or settings.OUTPUT_FILE_MARKER:
+    return
+  payloads = checks.file_based_payloads()
+  marker = "".join(random.choice(string.ascii_uppercase) for _ in range(6))
+  decision = payloads.decision_alter_interpreter if interpreter else payloads.decision
+  requests.perform_injection(prefix, suffix, whitespace, decision(separator, marker, OUTPUT_TEXTFILE), vuln_parameter, http_request_method, url)
+  settings.OUTPUT_FILE_MARKER = marker
 
 """
 Evaluate test results.
@@ -2039,19 +2058,22 @@ def injection_results(response, TAG, cmd, technique, url, OUTPUT_TEXTFILE, times
     previous_content = settings.LAST_OUTPUT_FILE_CONTENT
     previous_validator = settings.LAST_OUTPUT_FILE_VALIDATOR
     previous_cmd = settings.LAST_OUTPUT_FILE_CMD
+    marker = settings.OUTPUT_FILE_MARKER
     for attempt in range(settings.MAX_OUTPUT_FILE_READS):
       response = fetch_output_response(url, OUTPUT_TEXTFILE, timesec, technique)
       if response is not None:
         shell = output_file_content(response)
         validator = output_file_validator(response)
       # What the file held before this command is what it still holds if the write has not landed.
-      if shell and not output_file_is_stale(shell, validator, previous_content, previous_validator, cmd, previous_cmd):
+      if shell and shell != marker and not output_file_is_stale(shell, validator, previous_content, previous_validator, cmd, previous_cmd):
         break
       if attempt + 1 < settings.MAX_OUTPUT_FILE_READS:
         time.sleep(settings.OUTPUT_FILE_READ_DELAY)
-    if shell and output_file_is_stale(shell, validator, previous_content, previous_validator, cmd, previous_cmd):
+    settings.OUTPUT_FILE_UNTOUCHED = bool(shell) and (shell == marker or output_file_is_stale(shell, validator, previous_content, previous_validator, cmd, previous_cmd))
+    if settings.OUTPUT_FILE_UNTOUCHED:
       shell = ""
     else:
+      settings.OUTPUT_FILE_MARKER = None
       settings.LAST_OUTPUT_FILE_CONTENT = shell
       settings.LAST_OUTPUT_FILE_VALIDATOR = validator
       settings.LAST_OUTPUT_FILE_CMD = cmd

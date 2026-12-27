@@ -154,6 +154,15 @@ def read_command_output(send, technique, cmd):
     warn_msg = "The payload that turns pathname expansion off went unanswered, so command output is read without it."
     settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
     shell = _answer_text(send(cmd), technique)
+  # The output file is as it was, so nothing ran: a filter may refuse the brackets, and the last part's output is still an answer.
+  if not shell and technique == settings.INJECTION_TECHNIQUE.FILE_BASED and settings.FILE_BASED_GROUPED and settings.OUTPUT_FILE_UNTOUCHED:
+    settings.FILE_BASED_GROUPING = False
+    shell = _answer_text(send(cmd), technique)
+    if shell:
+      warn_msg = "The payload that keeps the output of each part of the command went unanswered, so only the last part's output is read."
+      settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+    else:
+      settings.FILE_BASED_GROUPING = True
   return shell or ""
 
 """

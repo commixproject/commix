@@ -4629,6 +4629,58 @@ def substitution_nests():
   """
   return settings.CMD_SUB_PREFIX != settings.BACKTICK_SUBSTITUTION
 
+# What opens a substitution around a command: a bracket of the command's own is kept apart, since '$((' opens arithmetic.
+def substitution_opening(cmd):
+  if settings.CMD_SUB_PREFIX.endswith("(") and cmd.startswith("("):
+    return settings.CMD_SUB_PREFIX + settings.SINGLE_WHITESPACE
+  return settings.CMD_SUB_PREFIX
+
+def has_several_parts(cmd):
+  """
+  Whether a command is several, one after the other, so that a redirection behind it takes the output
+  of the last one alone. What is quoted, bracketed or carried down a pipe is not a part of its own,
+  and a command whose end cannot be told, or that ends in a comment, is left as it is.
+
+  >>> [has_several_parts(cmd) for cmd in ("id; pwd", "id && pwd", "id || pwd", "id & pwd", "id;")]
+  [True, True, True, True, True]
+  >>> [has_several_parts(cmd) for cmd in ("id", "id | wc", "echo 'a;b'", 'echo "a;b"', "(id; pwd)", "id 2>&1", "id &>x")]
+  [False, False, False, False, False, False, False]
+  >>> [has_several_parts(cmd) for cmd in ("id; pwd #x", "echo 'a; id", "id; echo $(", "echo a\\\\;b", "id; echo a#b")]
+  [False, False, False, False, True]
+  """
+  # The line a here-document ends on takes nothing behind it.
+  if "<<" in cmd:
+    return False
+  several, depth, quote, position = False, 0, "", 0
+  while position < len(cmd):
+    char, before = cmd[position], cmd[position - 1:position]
+    if char == "\\" and quote != "'":
+      position += 2
+      continue
+    if quote:
+      quote = "" if char == quote else quote
+    elif char in ("'", "\"", "`"):
+      quote = char
+    elif char == "#" and (not before or before in " \t\n;&|()"):
+      return False
+    elif char == "(":
+      depth += 1
+    elif char == ")":
+      depth -= 1
+      if depth < 0:
+        return False
+    elif depth == 0 and (char in (";", settings.END_LINE.LF) or cmd[position:position + 2] == "||"):
+      several = True
+    elif depth == 0 and char == "&" and before not in (">", "<") and cmd[position + 1:position + 2] != ">":
+      several = True
+    position += 1
+  return several and not quote and depth == 0
+
+# The command as a redirection is put behind it: in brackets where it is several, so the output of each one is written.
+def redirected_cmd(cmd):
+  settings.FILE_BASED_GROUPED = settings.FILE_BASED_GROUPING and has_several_parts(cmd)
+  return "(" + cmd + ")" if settings.FILE_BASED_GROUPED else cmd
+
 def using_backticks():
   """
   Whether the substitution in use is the backtick one - the same question substitution_nests()
@@ -7040,6 +7092,10 @@ def print_current_user(cu_account, filename, newline_first):
 Print current user privs
 """
 def print_current_user_privs(shell, filename, newline_first):
+  if not shell:
+    warn_msg = "Failed to fetch the current user's privileges."
+    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+    return
   priv = "True"
   if (settings.TARGET_OS == settings.OS.WINDOWS and not "Admin" in shell) or \
      (settings.TARGET_OS != settings.OS.WINDOWS and shell != "0"):
@@ -7143,6 +7199,21 @@ def classify_uid(uid):
       return "regular user"
   return ""
 
+def passwd_entries(text):
+  """
+  The accounts of a password file, as (name, uid, home directory), from one 'name:uid:home' for each.
+  A page may have folded the line breaks into spaces, so an account ends where the next one starts.
+
+  >>> passwd_entries("root:0:/root\\nsvc:998:\\nbob:1001:/home/bob smith")
+  [('root', '0', '/root'), ('svc', '998', ''), ('bob', '1001', '/home/bob smith')]
+  >>> passwd_entries("root:0:/root svc:998: bob:1001:/home/bob smith") == passwd_entries("root:0:/root\\nsvc:998:\\nbob:1001:/home/bob smith")
+  True
+  >>> passwd_entries("root:0:/root +::"), passwd_entries("no such file")
+  ([('root', '0', '/root')], [])
+  """
+  entry = r"(?<!\S)([^\s:]+):(\d+):(.*?)(?=\s+[^\s:]+:\d*:|[ \t\r]*$)"
+  return [(name, uid, home.strip()) for name, uid, home in re.findall(entry, text, re.MULTILINE)]
+
 """
 Print users enumeration: a bare '* name' list, plus a per-user privileges section when requested.
 """
@@ -7188,74 +7259,46 @@ def print_users(sys_users, filename, newline_first, separator, TAG, cmd, prefix,
     try:
       if sys_users:
         sys_users = "".join(str(p) for p in sys_users).strip()
-        if len(sys_users.split(settings.SINGLE_WHITESPACE)) <= 1 :
-          sys_users = sys_users.split(settings.END_LINE.LF)
-        else:
-          sys_users = sys_users.split(settings.SINGLE_WHITESPACE)
+        parsed_users = passwd_entries(sys_users)
         # Check for appropriate '/etc/passwd' format.
-        if len(sys_users) % 3 != 0 :
+        if not parsed_users:
           warn_msg = "It seems '" + settings.PASSWD_FILE + "' file is "
           warn_msg += "not in the appropriate format. Thus, exporting it as a text file."
           settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
-          sys_users = " ".join(str(p) for p in sys_users).strip()
           settings.print_data_to_stdout(sys_users)
           logs.add_line(filename, "      " + sys_users, group="users")
         else:
-          sys_users_list = []
-          for user in range(0, len(sys_users), 3):
-             sys_users_list.append(sys_users[user : user + 3])
-          if len(sys_users_list) != 0 :
-            if settings.VERBOSITY_LEVEL == 0 and newline_first:
-              settings.print_data_to_stdout(settings.SINGLE_WHITESPACE)
+          if settings.VERBOSITY_LEVEL == 0 and newline_first:
+            settings.print_data_to_stdout(settings.SINGLE_WHITESPACE)
+          info_msg = "Operating system"
+          info_msg += " user" + ('s', '')[len(parsed_users) == 1]
+          info_msg += " [" + str(len(parsed_users)) + "]:"
+          settings.print_data_to_stdout(info_msg)
+          logs.add_line(filename, info_msg, group="users")
+          for name, _, _ in parsed_users:
+            logs.report_add_enumeration("users", name)
+            user_line = "[*] '" + name + "'"
+            settings.print_data_to_stdout(user_line)
+            logs.add_line(filename, user_line, group="users")
+
+          # Per-user privileges, only when explicitly requested.
+          if menu.options.privileges:
+            fetch_msg = "Fetching the operating system users' privileges."
+            settings.print_data_to_stdout(settings.print_info_msg(fetch_msg))
             info_msg = "Operating system"
-            info_msg += " user" + ('s', '')[len(sys_users_list) == 1]
-            info_msg += " [" + str(len(sys_users_list)) + "]:"
+            info_msg += " user" + ('s', '')[len(parsed_users) == 1]
+            info_msg += "' privileges [" + str(len(parsed_users)) + "]:"
             settings.print_data_to_stdout(info_msg)
-            logs.add_line(filename, info_msg, group="users")
-
-            parsed_users = []
-            count = 0
-            for user in range(0, len(sys_users_list)):
-              entry = ":".join(str(p) for p in sys_users_list[user])
-              count = count + 1
-              fields = entry.split(":")
-              try:
-                if not fields[2].startswith("/"):
-                  raise ValueError()
-                parsed_users.append((fields[0], fields[1], fields[2]))
-                logs.report_add_enumeration("users", fields[0])
-              except ValueError:
-                if count == 1 :
-                  warn_msg = "It seems '" + settings.PASSWD_FILE + "' file is not in the "
-                  warn_msg += "appropriate format. Thus, exporting it as a text file."
-                  settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
-                raw_line = " ".join(str(p) for p in fields)
-                settings.print_data_to_stdout(raw_line)
-                logs.add_line(filename, "      " + raw_line, group="users")
-            if parsed_users:
-              for name, _, _ in parsed_users:
-                user_line = "[*] '" + name + "'"
-                settings.print_data_to_stdout(user_line)
-                logs.add_line(filename, user_line, group="users")
-
-            # Per-user privileges, only when explicitly requested.
-            if menu.options.privileges and parsed_users:
-              fetch_msg = "Fetching the operating system users' privileges."
-              settings.print_data_to_stdout(settings.print_info_msg(fetch_msg))
-              info_msg = "Operating system"
-              info_msg += " user" + ('s', '')[len(parsed_users) == 1]
-              info_msg += "' privileges [" + str(len(parsed_users)) + "]:"
-              settings.print_data_to_stdout(info_msg)
-              logs.add_line(filename, info_msg, group="privileges")
-              table_rows = []
-              for name, uid, homedir in parsed_users:
-                label = classify_uid(uid)
-                privileged = int(uid) == 0
-                logs.report_add_enumeration("privileges", {"name": name, "uid": uid, "home_directory": homedir, "type": label, "privileged": privileged})
-                table_rows.append([name, uid, homedir, privileged])
-              privileges_table = settings.render_table(["Username", "UID", "Home Directory", "Privileged"], table_rows)
-              settings.print_data_to_stdout(privileges_table)
-              logs.add_line(filename, privileges_table, group="privileges")
+            logs.add_line(filename, info_msg, group="privileges")
+            table_rows = []
+            for name, uid, homedir in parsed_users:
+              label = classify_uid(uid)
+              privileged = int(uid) == 0
+              logs.report_add_enumeration("privileges", {"name": name, "uid": uid, "home_directory": homedir, "type": label, "privileged": privileged})
+              table_rows.append([name, uid, homedir, privileged])
+            privileges_table = settings.render_table(["Username", "UID", "Home Directory", "Privileged"], table_rows)
+            settings.print_data_to_stdout(privileges_table)
+            logs.add_line(filename, privileges_table, group="privileges")
       else:
         warn_msg = "It seems you do not have permission "
         warn_msg += "to read the contents of the file '" + settings.PASSWD_FILE + "'."
@@ -7586,6 +7629,9 @@ def escape_file_content(content):
   content = content.replace("%", "%%")
   content = content.replace(settings.END_LINE.LF, "\\n")
   content = content.replace(settings.END_LINE.CR, "\\r")
+  # A dash in front would be read as an option of the command that prints it.
+  if content.startswith("-"):
+    content = "\\\\055" + content[1:]
   return content
 
 """

@@ -14,6 +14,7 @@ For more see the file 'readme/COPYING' for copying permission.
 """
 
 from src.utils import settings
+from src.core.controller import checks
 
 """
 The "tempfile-based" injection technique on Semiblind Code Injection.
@@ -25,7 +26,8 @@ evaluated. One payload also serves either operating system, the redirection bein
 
 # The command, run from inside the string being evaluated, its output going to the file.
 def _write(cmd, OUTPUT_TEXTFILE):
-  return settings.EVAL_GRAMMAR.run(cmd + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE)
+  command = cmd if settings.TARGET_OS == settings.OS.WINDOWS else checks.redirected_cmd(cmd)
+  return settings.EVAL_GRAMMAR.run(command + settings.FILE_WRITE_OPERATOR + OUTPUT_TEXTFILE)
 
 # The file's contents, as the language sees them. The language indexes the text itself, so nothing
 # rewrites the file as ordinals first and no 'tr', 'od' or 'awk' is asked of the target.
