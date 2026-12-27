@@ -149,7 +149,7 @@ def cmd_execution_alter_interpreter(separator, cmd, OUTPUT_TEXTFILE):
                 )
   else:
     settings.USER_APPLIED_CMD = cmd
-    cmd_exec = checks.substitution_opening(cmd) + cmd + settings.CMD_SUB_SUFFIX
+    cmd_exec = checks.substituted_cmd(cmd) + settings.CMD_SUB_SUFFIX
     # Handed to the interpreter as an argument rather than written into the program it is given to
     # run. Written in, the output sat inside a quoted string there, so a quote of its own closed
     # that string early and the interpreter wrote nothing to the file at all - the same shape the

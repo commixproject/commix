@@ -295,7 +295,7 @@ def _openssl_cmd(hostname, cmd=None, proof="", chain=None):
   var = settings.RANDOM_VAR_GENERATOR
   length = settings.CMD_SUB_PREFIX + "printf %s \"$" + var + "\"" + PIPE + "wc -c" + settings.CMD_SUB_SUFFIX
   return ("printf \"%.0sPOST / HTTP/1.0\\r\\nHost: " + hostname + "\\r\\nContent-Length: %d\\r\\n\\r\\n%s\" " +
-          "\"${" + var + "=" + checks.substitution_opening(cmd) + cmd + settings.CMD_SUB_SUFFIX + "}\" " +
+          "\"${" + var + "=" + checks.substituted_cmd(cmd) + settings.CMD_SUB_SUFFIX + "}\" " +
           "\"" + length + "\" \"$" + var + "\"" + PIPE + connect)
 
 """

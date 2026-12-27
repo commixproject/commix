@@ -373,7 +373,6 @@ def pseudo_terminal_shell_generic(url, filename, technique, no_result, execute_c
             # read as "switch to the mode you are already in", which only ever said so.
             if len(cmd) == 0:
               continue
-            cmd = checks.escaped_cmd(cmd)
             if cmd.lower() in settings.SHELL_OPTIONS or cmd.lower().split(" ", 1)[0] in ("use", "download", "upload"):
               if cmd.lower() == "quit" or cmd.lower() == "exit":
                 cleanup()
@@ -386,7 +385,7 @@ def pseudo_terminal_shell_generic(url, filename, technique, no_result, execute_c
               # execute_cmd() itself is responsible for logging the executed command.
               settings.USER_TYPED_CMD = cmd
               try:
-                shell = execute_cmd(cmd)
+                shell = execute_cmd(checks.uncommented_cmd(cmd))
               finally:
                 settings.USER_TYPED_CMD = None
               if shell:

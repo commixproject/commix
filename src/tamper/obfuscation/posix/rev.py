@@ -75,7 +75,7 @@ def tamper(payload):
         rev_cmd = settings.CMD_SUB_PREFIX + reversed_cmd + settings.CMD_SUB_SUFFIX
       # Applied to the payload as handed over, not to the untouched original: the scripts run in
       # order, and reaching back past the ones before would throw their work away.
-      payload = re.sub(checks.blank_tolerant(settings.USER_APPLIED_CMD), lambda match: rev_cmd, source)
+      payload = re.sub(checks.blank_tolerant(checks.applied_cmd(source)), lambda match: rev_cmd, source)
       if len(settings.WHITESPACES) != 0:
         payload = payload.replace(settings.SINGLE_WHITESPACE, settings.whitespace_as_written(settings.WHITESPACES[0]))
   return payload

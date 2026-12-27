@@ -1,4 +1,5 @@
 ## Version 4.3 (WIP)
+* Fixed: Command execution in blind techniques, file writing (`--file-write`), and handling of special characters and comments in commands.
 * Improved: Detection reliability on HTTP error responses, command output processing, XML injection support, and tamper isolation across targets.
 * Fixed: Multi-target execution, proxy configuration, parameter discovery, request handling, and request reproduction.
 * Revised: "shellshock" module detection, error handling, JSON request processing, and `--user-agent` configuration.
@@ -14,7 +15,7 @@
 * Added: Support for comments in `--proxy-file`, with improved parsing and validation of proxy entries.
 * Improved: Reliability, resource management, request processing, session handling, detection accuracy, and output retrieval.
 
-##  Version 4.2 (2026-12-20)
+## Version 4.2 (2026-12-20)
 * Fixed: `--time-sec` handling and added automatic target skipping after 15 consecutive unanswered requests.
 * Revised: Tamper script `printf2echo.py` now switches every payload, both detection and exploitation, from `printf` to `echo`, for a target that refuses `printf` by name.
 * Fixed: Command output carrying a backslash (e.g. "C:\temp\new") or starting with "-n", which came back altered because payloads printed it with "echo".

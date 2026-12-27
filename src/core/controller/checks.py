@@ -2382,18 +2382,6 @@ def assessment_phase():
     return "exploitation"
 
 """
-Fix single / double quote escaping.
-"""
-def escaped_cmd(cmd):
-  if "\\\"" in cmd :
-    cmd = cmd.replace("\\\"","\"")
-  if r"\'" in cmd :
-    cmd = cmd.replace(r"\'","'")
-  if r"\$" in cmd :
-    cmd = cmd.replace(r"\$","$")
-  return cmd
-
-"""
 Escape only the "$" sitting outside single quotes - single-quoted interpreter code (php -r '...', perl -e '...') is
 already literal in both a shell and PHP, so a backslash there reaches the interpreter as a syntax error instead.
 """
@@ -4513,7 +4501,7 @@ started with, throwing away the work of every script before it.
 def command_in(payload):
   if not settings.USER_APPLIED_CMD:
     return None
-  return re.search(blank_tolerant(settings.USER_APPLIED_CMD), payload)
+  return re.search(blank_tolerant(applied_cmd(payload)), payload)
 
 """
 A byte written into a payload as the character it is, or nothing where it cannot be.
@@ -4653,6 +4641,56 @@ def substitution_opening(cmd):
   if settings.CMD_SUB_PREFIX.endswith("(") and cmd.startswith("("):
     return settings.CMD_SUB_PREFIX + settings.SINGLE_WHITESPACE
   return settings.CMD_SUB_PREFIX
+
+# A command as it is written between backticks, where the shell takes one backslash of every pair off before it runs it.
+def backtick_text(cmd):
+  return cmd.replace("\\", "\\\\").replace("`", "\\`")
+
+# What opens a substitution and the command in it, written so the command that runs is the one that was given.
+def substituted_cmd(cmd):
+  return substitution_opening(cmd) + (backtick_text(cmd) if using_backticks() else cmd)
+
+# The command the run was asked to execute, as it is written in this payload.
+def applied_cmd(payload):
+  written = backtick_text(settings.USER_APPLIED_CMD)
+  if using_backticks() and re.search(blank_tolerant(written), payload):
+    return written
+  return settings.USER_APPLIED_CMD
+
+def uncommented_cmd(cmd):
+  """
+  A command without the comment it ends in, which would hide what a payload writes behind it.
+  One whose quotes, brackets or expansions leave any doubt is handed back as it came.
+
+  >>> [uncommented_cmd(cmd) for cmd in ("id # x", "id; pwd #x", "id;#x", "echo 'a # b' # c")]
+  ['id', 'id; pwd', 'id;', "echo 'a # b'"]
+  >>> [uncommented_cmd(cmd) for cmd in ("echo 'a # b'", "echo a#b", "echo a\\\\ # b", "echo ${x/ #/}", "# x", "echo $(id # x)")]
+  ["echo 'a # b'", 'echo a#b', 'echo a\\\\ # b', 'echo ${x/ #/}', '# x', 'echo $(id # x)']
+  """
+  if settings.TARGET_OS == settings.OS.WINDOWS or "#" not in cmd or settings.END_LINE.LF in cmd:
+    return cmd
+  depth, quote, position, escaped = 0, "", 0, False
+  while position < len(cmd):
+    char, before = cmd[position], cmd[position - 1:position]
+    if char == "\\" and quote != "'":
+      position, escaped = position + 2, True
+      continue
+    if quote:
+      # A substitution inside double quotes opens quotes of its own, and '$'...'' reads escapes.
+      if quote == "\"" and (char == "`" or cmd[position:position + 2] == "$("):
+        return cmd
+      quote = "" if char == quote else quote
+    elif char == "$" and cmd[position + 1:position + 2] in ("'", "{"):
+      return cmd
+    elif char in ("'", "\"", "`"):
+      quote = char
+    elif char == "#" and depth == 0 and not escaped and before in tuple(" \t;&|"):
+      kept = cmd[:position]
+      return (kept if re.search(r"\\\s+$", kept) else kept.rstrip()) or cmd
+    elif char in ("(", ")"):
+      depth += 1 if char == "(" else -1
+    position, escaped = position + 1, False
+  return cmd
 
 def has_several_parts(cmd):
   """
@@ -5005,8 +5043,8 @@ def tamper_outside_single_quotes(payload, transform):
   parts = re.split(r"('[^']*')", payload)
   return "".join(part if part.startswith("'") else transform(part) for part in parts)
 
-# A quoted span, and inside a double-quoted one what is still code rather than part of the literal.
-TAMPER_QUOTED_SPAN = r"""('[^']*'|"[^"]*")"""
+# A quoted span or an escaped character, and inside a double-quoted one what is still code rather than part of the literal.
+TAMPER_QUOTED_SPAN = r"""(\\.|'[^']*'|"(?:[^"\\]|\\.)*")"""
 TAMPER_QUOTED_CODE = re.compile(r"\$\((?P<substitution>[^()]*)\)|`(?P<backticks>[^`]*)`")
 
 """
@@ -5038,6 +5076,27 @@ def tamper_outside_quoted_text(payload, transform):
     return transform(opening) + \
            tamper_outside_quoted_text(payload[len(opening):len(payload) - len(closing)], transform) + \
            transform(closing)
+  if menu.options.eval_sink or settings.EVAL_BASED_STATE:
+    return _tamper_outside_language_strings(payload, transform)
+  return _tamper_outside_shell_quotes(payload, transform)
+
+# A string of the language a code injection is written in, or a command between its backticks.
+TAMPER_LANGUAGE_SPAN = r"""(`(?:[^`\\]|\\.)*`|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
+
+# The strings are left as they are; a command in PHP's or Ruby's backticks is read out of them, and only its own gaps are rewritten.
+def _tamper_outside_language_strings(payload, transform):
+  def rewritten(span):
+    if not span.startswith("`") or not hasattr(settings.EVAL_GRAMMAR, "backtick_command"):
+      return span
+    text = span[1:-1]
+    command = settings.EVAL_GRAMMAR.backtick_command(text)
+    if settings.EVAL_GRAMMAR.backticked(command) != text:
+      return "`" + _tamper_outside_shell_quotes(text, transform) + "`"
+    return "`" + settings.EVAL_GRAMMAR.backticked(_tamper_outside_shell_quotes(command, transform)) + "`"
+  parts = re.split(TAMPER_LANGUAGE_SPAN, payload)
+  return "".join(rewritten(part) if index % 2 else transform(part) for index, part in enumerate(parts))
+
+def _tamper_outside_shell_quotes(payload, transform):
   parts = re.split(TAMPER_QUOTED_SPAN, payload)
   # Alternating: what the split was made on lands on the odd positions, the text between on the even.
   for index, part in enumerate(parts):
@@ -5051,8 +5110,8 @@ def tamper_outside_quoted_text(payload, transform):
 # it - a quote of its own inside it is a quote like any other, and is held to itself the same way.
 def _tamper_quoted_code(match, transform):
   if match.group("substitution") is not None:
-    return "$(" + tamper_outside_quoted_text(match.group("substitution"), transform) + ")"
-  return "`" + tamper_outside_quoted_text(match.group("backticks"), transform) + "`"
+    return "$(" + _tamper_outside_shell_quotes(match.group("substitution"), transform) + ")"
+  return "`" + _tamper_outside_shell_quotes(match.group("backticks"), transform) + "`"
 
 # A whitespace substitute that is only a separator once the shell has expanded it ('${IFS}',
 # '$IFS$9'), as against one that is a separator character in its own right (a tab, a '%20').
@@ -5172,7 +5231,9 @@ def tamper_rewrite_user_command(payload, tamper_name):
   # do - which is the answer, not a reason to start again from the original.
   found = command_in(payload)
   if found:
-    payload = re.sub(blank_tolerant(settings.USER_APPLIED_CMD), lambda match: command, payload)
+    applied = applied_cmd(payload)
+    command = command if applied == settings.USER_APPLIED_CMD else backtick_text(command)
+    payload = re.sub(blank_tolerant(applied), lambda match: command, payload)
     # The substitute goes back on what the command was written into, and on the same terms the
     # request itself puts it on: a quoted literal is the string the payload meant to send, not a
     # place where one word ends and the next begins.
@@ -7689,7 +7750,7 @@ def run_single_os_cmd(execute_cmd, filename):
   print_enumenation().print_single_os_cmd_msg(cmd)
   settings.USER_TYPED_CMD = cmd
   try:
-    shell = execute_cmd(cmd)
+    shell = execute_cmd(uncommented_cmd(cmd))
   finally:
     settings.USER_TYPED_CMD = None
   print_single_os_cmd(cmd, shell, filename)
@@ -7741,6 +7802,8 @@ def escape_file_content(content):
   content = content.replace("$", "\\$")
   content = content.replace("`", "\\`")
   content = content.replace("%", "%%")
+  # Parted by empty quotes from the hex digits behind it, or a target that URL-decodes the value reads them as one byte.
+  content = re.sub(r"%(?=[0-9a-fA-F]{2})", "%\"\"", content)
   content = content.replace(settings.END_LINE.LF, "\\n")
   content = content.replace(settings.END_LINE.CR, "\\r")
   # A dash in front would be read as an option of the command that prints it.

@@ -501,7 +501,7 @@ def cmd_exec(url, cmd, cve, check_header, filename):
   def check_for_shell(url, cmd, cve, check_header, filename):
     try:
       TAG = ''.join(random.choice(string.ascii_uppercase) for i in range(6))
-      cmd = "echo " + TAG + checks.substitution_opening(cmd) + cmd + settings.CMD_SUB_SUFFIX + TAG
+      cmd = "echo " + TAG + checks.substituted_cmd(cmd) + settings.CMD_SUB_SUFFIX + TAG
       payload = shellshock_exploitation(cve, cmd)
       debug_msg = "Executing the '" + cmd + "' command. "
       if settings.VERBOSITY_LEVEL != 0:

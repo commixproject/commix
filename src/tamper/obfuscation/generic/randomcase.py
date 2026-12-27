@@ -68,9 +68,9 @@ def tamper(payload):
       # do - which is the answer, not a reason to start again from the original.
       source = payload
       if checks.command_in(source):
-        name, separator, arguments = settings.USER_APPLIED_CMD.partition(settings.SINGLE_WHITESPACE)
+        name, separator, arguments = checks.applied_cmd(source).partition(settings.SINGLE_WHITESPACE)
         written = _mixed_case(name) + separator + arguments
-        payload = re.sub(checks.blank_tolerant(settings.USER_APPLIED_CMD), lambda match: written, source)
+        payload = re.sub(checks.blank_tolerant(checks.applied_cmd(source)), lambda match: written, source)
         if len(settings.WHITESPACES) != 0:
           payload = payload.replace(settings.SINGLE_WHITESPACE, settings.whitespace_as_written(settings.WHITESPACES[0]))
     return payload
@@ -87,7 +87,7 @@ def tamper(payload):
     if checks.command_in(source):
       # Only the name, since the fold would lower an argument's own letters along with it - and the
       # command was asked for with the letters it was asked for.
-      name, separator, arguments = settings.USER_APPLIED_CMD.partition(settings.SINGLE_WHITESPACE)
+      name, separator, arguments = checks.applied_cmd(source).partition(settings.SINGLE_WHITESPACE)
       mixed_case = _mixed_case(name)
       # 'rev' runs before this one and this rebuilds what it wrote, so where both are in use the two
       # rewrites are spelled out together rather than one wrapped around the other.
@@ -115,7 +115,7 @@ def tamper(payload):
       # Applied to the payload as handed over, not to the untouched original: the scripts run in
       # order, and reaching back past the ones before would throw their work away.
       written = random_case_cmd + separator + arguments
-      payload = re.sub(checks.blank_tolerant(settings.USER_APPLIED_CMD), lambda match: written, source)
+      payload = re.sub(checks.blank_tolerant(checks.applied_cmd(source)), lambda match: written, source)
       if len(settings.WHITESPACES) != 0:
         payload = payload.replace(settings.SINGLE_WHITESPACE, settings.whitespace_as_written(settings.WHITESPACES[0]))
   return payload
