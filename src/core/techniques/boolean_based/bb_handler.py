@@ -389,11 +389,23 @@ def retrieve(channel, cmd, length=None, payloads=None):
 
   # One memory for the whole output, so a byte read at one position makes the next one cheaper.
   seen = checks.new_observed_characters()
+  # Whether the first byte's reading can be put to the test, a command read with payloads of its own aside.
+  testable = payloads is None and checks.ordinal_readable_through_od()
+
+  def _reading_changed():
+    return checks.ordinal_reading_changed(lambda command, ordinal: _ask(channel, checks.boolean_based_payloads().get_char(channel.separator, command, 1, ordinal, operator="-eq")))
+
+  # Asked beforehand where the bytes are read together, since they are all read the one way.
+  if testable and workers > 1:
+    _reading_changed()
+    testable = False
 
   def _resolve(position):
     for attempt in range(settings.MAX_REVALIDATION_STEPS * 3 + 1):
       _anomaly.seen = False
       ascii_char = _byte_at(channel, cmd, position, payloads=payloads, seen=seen)
+      if testable and position == 1 and not attempt and checks.ordinal_in_doubt(ascii_char) and _reading_changed():
+        ascii_char = _byte_at(channel, cmd, position, payloads=payloads, seen=seen)
       if ascii_char is None or not (_anomaly.seen or settings.BOOLEAN_JITTER_SEEN) or \
          _validated(channel, cmd, position, ascii_char, payloads or checks.boolean_based_payloads()):
         break

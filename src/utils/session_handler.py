@@ -1168,6 +1168,17 @@ def import_waf_status(url, waf_enabled):
   except (sqlite3.OperationalError, sqlite3.DatabaseError):
     pass
 
+# Drop that result, so the next target on the host is asked for itself.
+def forget_waf_status(url):
+  if menu.options.ignore_session or not url:
+    return
+  try:
+    with _session_connection() as conn:
+      conn.execute("DROP TABLE IF EXISTS \"" + table_name(url) + "_waf\";")
+      conn.commit()
+  except (sqlite3.OperationalError, sqlite3.DatabaseError):
+    pass
+
 """
 Retrieve a previously stored WAF/IPS detection result for the given target, with the evasion consent
 stored beside it. Returns None if nothing is stored yet.
@@ -1211,7 +1222,8 @@ def restore_waf_status(url, session_file=None):
 Keep what the protection check of this run found, so a later run against the target need not send it again.
 """
 def store_waf_status(url):
-  if menu.options.skip_waf or menu.options.ignore_session:
+  # A target that refuses every request has answered nothing about a protection.
+  if menu.options.skip_waf or menu.options.ignore_session or str(settings.ORDINARY_ERROR_CODE) in settings.WAF_BLOCK_HTTP_CODES:
     return
   import_waf_status(url, settings.WAF_ENABLED)
 

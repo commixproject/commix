@@ -218,9 +218,11 @@ class ASecondOrderPageIsNotReadForARequestThatNeverArrived(unittest.TestCase):
   def setUp(self):
     self._state = (settings.TIME_RELATED_ATTACK, settings.USER_DEFINED_POST_DATA, requests.get_request_response,
                    requests.second_order_response, stability.answered_with_http_error, stability.gave_up_on_timeout)
+    # The request takes the value of the parameter it is written into along.
+    self.addCleanup(setattr, settings, "TESTABLE_VALUE", settings.TESTABLE_VALUE)
     settings.TIME_RELATED_ATTACK, settings.USER_DEFINED_POST_DATA = True, ""
     self.second = []
-    requests.get_request_response = lambda request: False
+    requests.get_request_response = lambda request, **_: False
     requests.second_order_response = lambda payload=None: self.second.append(payload) or "page"
     stability.answered_with_http_error = lambda: False
     stability.gave_up_on_timeout = lambda: True

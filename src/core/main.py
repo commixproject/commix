@@ -317,6 +317,7 @@ def url_response(url, http_request_method):
 
   conn_request, conn_url = request, url
   do_waf = not menu.options.skip_waf
+  evasion_state = checks.waf_evasion_state()
   # A protection an earlier run against this target already looked for is not looked for again.
   if do_waf and session_handler.restore_waf_status(url, session_handler.compute_expected_session_file(url)):
     do_waf = False
@@ -360,6 +361,11 @@ def url_response(url, http_request_method):
   # Found unusable rather than merely unanswered, so the phases behind this are not spent on it.
   if settings.TARGET_UNUSABLE:
     return False, url
+  # Only here, where a protection that refused the ordinary request too has been answered: what still comes back with an error status is the target's page.
+  if response is False:
+    response = requests.ordinary_error_page(stability.last_http_error()) or False
+    if response is not False:
+      checks.withdraw_waf_evasion(evasion_state)
   # What the target answered the connection with, kept for the run to settle once its session is open.
   settings.UNAUTHORIZED_RESPONSE = None
   unauthorized = stability.last_http_error()

@@ -1960,6 +1960,16 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
       if not verified:
         checks.unexploitable_point()
         shell = False
+      elif technique == settings.INJECTION_TECHNIQUE.RESULTS_BASED and settings.PRINTED_ESCAPE_LEFT and not interpreter:
+        # Kept only where the same finding is made with it and the output comes back clean.
+        tampers = checks.tamper_state()
+        if checks.adopt_echo_printer():
+          echo_payload = payloads.decision(separator, TAG, randv1, randv2)
+          echo_response, _, echo_payload, _, _ = requests.perform_injection(prefix, suffix, whitespace, echo_payload, "", http_request_method, url)
+          if injector.injection_test_results(echo_response, TAG, randvcalc, technique, echo_payload) and not settings.PRINTED_ESCAPE_LEFT:
+            payload = echo_payload
+          else:
+            checks.restore_tamper_state(tampers)
     if shell:
       found = True
       no_result = False

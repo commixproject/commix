@@ -878,7 +878,7 @@ class TheHeuristicEscapesAJsonValueAsTheTechniquesDo(unittest.TestCase):
     self._options = (menu.options.data, menu.options.cookie)
     self._sent = (requests.get_request_response, headers.do_check)
     self.bodies = []
-    requests.get_request_response = lambda request: self.bodies.append(request.data)
+    requests.get_request_response = lambda request, **_: self.bodies.append(request.data)
     headers.do_check = lambda request: None
     settings.IS_JSON, settings.IS_XML, settings.IS_GRAPHQL, settings.IS_MULTIPART = True, False, False, False
     settings.IGNORE_USER_DEFINED_POST_DATA, settings.TESTABLE_VALUE, settings.VERBOSITY_LEVEL = False, "1", 0
@@ -1251,7 +1251,7 @@ class AHeaderValueWithSeveralMarkersIsOnePlacePerMarker(unittest.TestCase):
   def test_the_heuristic_request_goes_under_the_header_s_own_name(self):
     from src.core.requests import headers
     sent, calls = [], (self.requests.get_request_response, headers.do_check)
-    self.requests.get_request_response = lambda request: sent.append(sorted(name for name, _ in request.header_items()))
+    self.requests.get_request_response = lambda request, **_: sent.append(sorted(name for name, _ in request.header_items()))
     headers.do_check = lambda request: None
     try:
       settings.USER_AGENT_INJECTION, settings.CUSTOM_HEADER_VALUE, menu.options.agent = True, "", "*x*"

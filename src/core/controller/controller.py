@@ -318,7 +318,7 @@ def heuristic_request(url, http_request_method, check_parameter, payload, whites
     else:
       request.add_header(settings.CUSTOM_HEADER_NAME, payload.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER))
   headers.do_check(request)
-  response = requests.get_request_response(request)
+  response = requests.get_request_response(request, read_error_page=True)
   return response, url
 
 """
@@ -1189,6 +1189,8 @@ def injection_process(url, check_parameter, http_request_method, filename, times
 
   # The shells already swept, by the one each pass actually ended up testing as - a heuristic can settle on the other one mid-pass.
   swept = set()
+  # What the code injection probes were last written through without an answer: they are the same for either shell.
+  unanswered_probes = None
   # Loop over the selected OS targets
   for os_target in os_targets:
     if os_target in swept:
@@ -1324,10 +1326,13 @@ def injection_process(url, check_parameter, http_request_method, filename, times
           # What this looks for is the sink, not a technique, so which technique will carry it has no
           # bearing on whether it is worth looking - and where the switch was not given at all, this
           # is what offers it.
-          if not settings.IDENTIFIED_COMMAND_INJECTION:
+          probes = (menu.options.eval_sink, menu.options.tamper, list(settings.MULTI_ENCODED_PAYLOAD))
+          if not settings.IDENTIFIED_COMMAND_INJECTION and probes != unanswered_probes:
             # Check for identified warnings
             url, skipped = _heuristic_stage(code_injections_heuristic_basic, url)
             heuristic_interrupted = heuristic_interrupted or skipped
+            if not skipped and not settings.IDENTIFIED_WARNINGS and not settings.IDENTIFIED_EVAL_PROBE:
+              unanswered_probes = probes
         except KeyboardInterrupt:
           try:
             checks.handle_detection_interrupt(filename, url)
@@ -1545,7 +1550,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
       that named exactly one.
       """
       def _may_adopt_tamper():
-        return not (settings.USER_APPLIED_TAMPER or menu.options.tamper)
+        return not (settings.USER_APPLIED_TAMPER or menu.options.tamper) and checks.worth_another_pass()
 
       """
       Whether to go around a filtered whitespace at all.
@@ -1675,7 +1680,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
       # 'cmd.exe' has no backtick, and an interpreter is handed a program rather than a shell line.
       # Not asked again of a finding already set aside: it was made through them, which is why it was set aside.
       if not end_detection and checks.injection_techniques_status() is False and not held_findings and \
-            checks.may_retry_through_backticks() and checks.backtick_retry_consent():
+            checks.worth_another_pass() and checks.may_retry_through_backticks() and checks.backtick_retry_consent():
         settings.AUTO_TAMPER.append("backticks")
         checks.tamper_scripts(stored_tamper_scripts=False)
         _reset_web_root_detection()
@@ -1690,7 +1695,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
       # and ask a question about something already settled.
       if not end_detection and checks.injection_techniques_status() is False and \
             not settings.REPLACE_VALUE and settings.TESTABLE_VALUE and \
-            not menu.options.prefix and _accepts_replaced_value_retry():
+            not menu.options.prefix and (checks.value_may_break_the_line() or checks.worth_another_pass()) and _accepts_replaced_value_retry():
         settings.REPLACE_VALUE = True
         _reset_web_root_detection()
         end_detection = _run_and_verify()

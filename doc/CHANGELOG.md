@@ -1,23 +1,18 @@
 ## Version 4.3 (WIP)
-* Fixed: Runs with multiple targets, where accepting code injection on one target left command injection untested on the rest.
-* Fixed: Module `shellshock` missing vulnerable headers and pages, returning no output on some targets, and reporting ordinary command injection as "CVE-2014-6271".
-* Fixed: File-based output of multiple commands on one line (e.g. `id; pwd`), which returned only the last one.
-* Fixed: Switches `--users`, `--privileges` and `--is-root` returning incomplete or wrong results on some targets.
-* Fixed: False positives of the file-based technique, and files left behind while looking for the web root.
-* Fixed: Targets allowing only pipes ("|", "||"), which were missed or returned no output.
-* Revised: Temporary file removal is confirmed on the target, with a warning if the file remains.
-* Fixed: Runs terminating after a single refused connection or failed TLS handshake; failed requests are retried and then skipped.
-* Fixed: Option `--proxy-file` failing to advance to the next proxy, and proxy credentials containing special characters (e.g. "@").
-* Fixed: Injection markers in `JSON` numbers, booleans and arrays (e.g. `{"id":-1*}`), and uploaded files containing a `*` byte.
-* Fixed: Requests loaded from files (`-r`, `-l`) with binary data or multiple "Cookie" headers, which were sent incompletely or terminated runs.
-* Revised: Options `--cookie`, `--data`, `-H` and `--headers` override values from a request file (`-r`), and option `-H` can be repeated.
-* Fixed: HTTPS entries in proxy logs (`-l`) tested over HTTP, anti-CSRF tokens with special characters, and forms (`--forms`) submitted without their submit button.
-* Fixed: "Cookie", "User-Agent", "Referer" and "Host" headers set via `-H` or `--headers`, which were never sent, and targets without a scheme in `-m`.
-* Fixed: Resuming parameters with both command injection and code injection findings, where only the code injection finding was used.
-* Revised: Option `--proxy-file` treats lines starting with "#" as comments and skips malformed entries with a warning.
-* Fixed: Files left on the target after interrupted runs, excessive memory use with large responses, and corrupt session files blocking `--flush-session`.
-* Fixed: Requests not sent as supplied by the user (e.g. `JSON` and `XML` layout, `Content-Type`), and runs terminating on non-standard HTTP status codes.
-* Fixed: Time-based detection discarding valid findings on slow targets, and long time-based output reported as unavailable.
+* Improved: Detection reliability on HTTP error responses, command output processing, XML injection support, and tamper isolation across targets.
+* Fixed: Multi-target execution, proxy configuration, parameter discovery, request handling, and request reproduction.
+* Revised: "shellshock" module detection, error handling, JSON request processing, and `--user-agent` configuration.
+* Fixed: File-based command execution, command output retrieval, and system information enumeration (e.g. `--users`, `--privileges`).
+* Fixed: File operations, web root discovery, command output handling, and tamper compatibility.
+* Fixed: Command output extraction, injection detection, and temporary-file management.
+* Revised: Connection resilience, proxy handling, and request reproduction.
+* Fixed: File upload handling, JSON injection support, and request data encoding.
+* Revised: Request-file processing (`-r`), HTTP header handling, injection marker detection, and crawling coverage (`--crawl`).
+* Revised: Proxy log handling (`-l`), request integrity, form submission (`--forms`), tamper compatibility, and credential handling.
+* Fixed: Input handling (e.g. `-m`, `-H`), `--batch` execution, and temporary-file output processing.
+* Fixed: Session resumption and injection technique selection, with and without `--eval`.
+* Added: Support for comments in `--proxy-file`, with improved parsing and validation of proxy entries.
+* Improved: Reliability, resource management, request processing, session handling, detection accuracy, and output retrieval.
 
 ##  Version 4.2 (2026-12-20)
 * Fixed: `--time-sec` handling and added automatic target skipping after 15 consecutive unanswered requests.

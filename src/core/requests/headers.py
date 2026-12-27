@@ -844,6 +844,7 @@ def check_http_traffic(request):
       try:
         if getattr(err, 'fp', None) is None:
           raise AttributeError
+        keep_error_body(err)
         page = checks.process_page_content(err, action="encode")
       except Exception:
         page = ''
@@ -853,6 +854,7 @@ def check_http_traffic(request):
       # likely to arrive with one.
       if settings.POSTPROCESS_FUNCTIONS:
         page, response_headers, code = hooks.postprocess(page, response_headers, code)
+        err.body_received = None
       # Kept on the error for a reader after this one, the body itself being readable once.
       err.page_text = page
       # An error code is an answer like any other, and the one worth having in the file most.
@@ -884,8 +886,7 @@ def check_http_traffic(request):
         # from what was already taken off it, since the body itself is only readable once.
         # So is a redirect the run does not follow: what it carries is the answer to this request.
         if checks.ignored_http_error_code(err.code) or (not settings.FOLLOW_REDIRECT and err.code in (301, 302, 303, 307, 308)):
-          err.read = (lambda _b: lambda *a, **kw: _b)(page.encode(settings.DEFAULT_CODEC, errors="replace"))
-          return err
+          return with_error_body(err)
         # Told to slow down, the request is waited for and put again while it has an attempt left - not
         # during a delay measurement; only once they are spent is the answer read as a protection's.
         if stability.rate_limited(err) and not settings.TIME_RELATED_ATTACK and stability.retries_left():
@@ -946,6 +947,22 @@ def check_http_traffic(request):
       err_msg = "The target host is not responding. Please ensure it is up and try again."
       settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
       raise SystemExit(settings.EXIT_FAILURE)
+
+# Keep the body of an error answer as it is read, in the encoding and the compression its headers name.
+def keep_error_body(err):
+  read = err.read
+  def _kept(*args, **kwargs):
+    err.body_received = read(*args, **kwargs)
+    return err.body_received
+  err.read = _kept
+
+# An error answer with its body put back to be read: as it arrived, or as a script has rewritten it.
+def with_error_body(err):
+  body = getattr(err, "body_received", None)
+  if body is None:
+    body = err.page_text.encode(settings.DEFAULT_CODEC, errors="replace")
+  err.read = lambda *args, **kwargs: body
+  return err
 
 """
 The answer a request check_http_traffic() came back from empty-handed was given - a 3xx/4xx/5xx already read off the wire.

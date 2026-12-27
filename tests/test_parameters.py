@@ -126,12 +126,12 @@ class NamedBoundary(unittest.TestCase):
   """
   def setUp(self):
     self.prefix, self.suffix = menu.options.prefix, menu.options.suffix
-    self.load_session = settings.LOAD_SESSION
-    settings.LOAD_SESSION = False
+    self.load_session, self.testable_value = settings.LOAD_SESSION, settings.TESTABLE_VALUE
+    settings.LOAD_SESSION, settings.TESTABLE_VALUE = False, ""
 
   def tearDown(self):
     menu.options.prefix, menu.options.suffix = self.prefix, self.suffix
-    settings.LOAD_SESSION = self.load_session
+    settings.LOAD_SESSION, settings.TESTABLE_VALUE = self.load_session, self.testable_value
 
   def test_a_named_boundary_stands_in_place_of_the_one_being_tried(self):
     """

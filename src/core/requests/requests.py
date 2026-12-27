@@ -967,16 +967,60 @@ def with_retry_on(request, response):
     return retry_on_undesired_content(request, response)
   return response
 
-def get_request_response(request):
+def get_request_response(request, read_error_page=False):
 
   response = headers.check_http_traffic(request)
   if response is None:
     try:
       response = headers.resend(request)
     except Exception as err_msg:
-      response = request_failed(err_msg)
+      response = failed_injection(err_msg) if read_error_page else request_failed(err_msg)
 
+  if read_error_page and settings.ORDINARY_ERROR_CODE is not None and not settings.ERROR_PAGE_REACTED:
+    settings.ERROR_PAGE_REACTED = not answered_as_ordinary(response)
   return with_retry_on(request, response)
+
+# Whether this is the very error page the target answers an ordinary request with.
+def answered_as_ordinary(response):
+  return getattr(response, "code", None) == settings.ORDINARY_ERROR_CODE and \
+         checks.comparable_page(getattr(response, "page_text", None) or "") == checks.comparable_page(settings.ORDINARY_ERROR_PAGE or "")
+
+"""
+An error answer with its page put back to be read, or None where it is no answer to the request: a login
+asked for, a redirect, or an answer whose page never arrived.
+"""
+def error_page(err):
+  code = getattr(err, "code", None)
+  if not isinstance(code, int) or getattr(err, "page_text", None) is None or 300 <= code < 400 or str(code) == settings.UNAUTHORIZED_ERROR:
+    return None
+  return headers.with_error_body(err)
+
+"""
+What a request carrying a payload came to where it was not answered with a "200": an error status is the
+target's answer all the same, and its page is where the output of a command that made it fail is.
+"""
+def failed_injection(err_msg):
+  response = request_failed(err_msg)
+  page = error_page(err_msg)
+  return response if page is None else page
+
+"""
+The page of a target that answers even an ordinary request with an error status. It says nothing about the
+payloads then, so it is said once and the status is the target's usual answer from there on. Not a '404',
+which is asked about, nor a status that asks for a slower pace.
+"""
+def ordinary_error_page(err):
+  page = error_page(err)
+  if page is None or str(err.code) in (settings.NOT_FOUND_ERROR, settings.TOO_MANY_REQUESTS) or checks.ignored_http_error_code(err.code):
+    return None
+  if int(err.code) not in settings.WARNED_HTTP_ERROR_CODES:
+    settings.WARNED_HTTP_ERROR_CODES.add(int(err.code))
+    warn_msg = "The web server responded with an HTTP error code '" + checks.http_error_code_label(err.code, err)
+    warn_msg += "' which could interfere with the results of the tests."
+    settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+  settings.ORDINARY_ERROR_CODE, settings.ORDINARY_ERROR_PAGE = int(err.code), err.page_text
+  capture_original_page(page)
+  return page
 
 """
 The page a second-order injection shows up on, which is not the page the payload was sent to.
@@ -1015,7 +1059,7 @@ def second_order_response(payload=None):
     if settings.VERBOSITY_LEVEL >= 2:
       debug_msg = "Reading the result from '" + request.get_full_url() + "', where the output of a second-order injection shows up."
       settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
-    return get_request_response(request)
+    return get_request_response(request, read_error_page=True)
   except Exception:
     return None
   finally:
@@ -1070,7 +1114,7 @@ def init_injection(payload, http_request_method, url):
     request = _urllib.request.Request(url, data.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER), method=http_request_method)
 
   headers.do_check(request)
-  response = get_request_response(request)
+  response = get_request_response(request, read_error_page=True)
 
   if settings.TIME_RELATED_ATTACK:
     failed_attempts = 0
@@ -1080,7 +1124,7 @@ def init_injection(payload, http_request_method, url):
       failed_attempts += 1
       start = time.time()
       skipped = stability.excluded_seconds()
-      response = get_request_response(request)
+      response = get_request_response(request, read_error_page=True)
 
   # Not where the injected request never reached the target; a redirect or error status still stored it.
   if response is not None and (response is not False or stability.answered_with_http_error()):
@@ -1138,7 +1182,7 @@ def header_injection(url, payload, http_request_method, set_header):
   try:
     response = inject_header(url, payload, http_request_method)
   except Exception as err_msg:
-    response = request_failed(err_msg)
+    response = failed_injection(err_msg)
 
   if settings.TIME_RELATED_ATTACK :
     failed_attempts = 0
@@ -1150,7 +1194,7 @@ def header_injection(url, payload, http_request_method, set_header):
       try:
         response = inject_header(url, payload, http_request_method)
       except Exception as err_msg:
-        response = request_failed(err_msg)
+        response = failed_injection(err_msg)
 
   # Not where the injected request never reached the target; a redirect or error status still stored it.
   if response is not None and (response is not False or stability.answered_with_http_error()):

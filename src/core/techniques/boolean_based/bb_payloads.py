@@ -243,7 +243,11 @@ def get_char(separator, cmd, num_of_chars, ascii_char, operator="-le"):
       checks.windows_output_bytes(checks.windows_output_text(cmd)) +
       "[" + str(num_of_chars - 1) + "]))",
       {"-le": "GEQ", "-ne": "NEQ"}.get(operator, "EQU"), ascii_char)
-  if separator == settings.PIPE_SEPARATOR:
+  if settings.ORDINAL_THROUGH_OD:
+    ordinal = tb_payloads._ordinal_od_expr(cmd, num_of_chars)
+    payload = separator + _decide(separator, str(ascii_char) + settings.SINGLE_WHITESPACE + operator + settings.SINGLE_WHITESPACE + ordinal,
+                                  arithmetic=str(ascii_char) + _ARITHMETIC[operator] + ordinal)
+  elif separator == settings.PIPE_SEPARATOR:
     """
     Asked as one match where the printer the run settled on cannot read an ordinal.
 

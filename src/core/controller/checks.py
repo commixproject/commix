@@ -121,6 +121,9 @@ def detect_waf(err):
   if str(err_code) in settings.WAF_BLOCK_HTTP_CODES and \
      not menu.options.skip_waf and \
      not settings.HOST_INJECTION:
+    # A page met while links are collected, or what an ordinary request is answered with too, says nothing about a protection.
+    if settings.CRAWLING_PHASE or err_code == settings.ORDINARY_ERROR_CODE:
+      return False
     if not settings.WAF_ENABLED:
       settings.WAF_IDENTIFIED = identify_waf(err)
       if settings.WAF_IDENTIFIED:
@@ -2766,7 +2769,8 @@ Whether an HTTP error code is one the user chose to ignore, with '--ignore-code'
 """
 def ignored_http_error_code(code):
   try:
-    return int(code) in [int(_) for _ in settings.IGNORE_CODE]
+    # What the target answers an ordinary request with is its page, whatever the status.
+    return int(code) in [int(_) for _ in settings.IGNORE_CODE] or int(code) == settings.ORDINARY_ERROR_CODE
   except (TypeError, ValueError):
     return False
 
@@ -4784,6 +4788,31 @@ def byte_ordinal_bounds():
   return ("$(( ( $(" + settings.BYTE_LOCALE + " printf '%d' \"'",
           "\") + " + span + " ) % " + span + " ))")
 
+"""
+Whether a byte's ordinal can be read off 'od' as well, which takes no quote and no '%'.
+"""
+def ordinal_readable_through_od(interpreter=None):
+  return settings.TARGET_OS != settings.OS.WINDOWS and not interpreter and not menu.options.eval_sink and \
+         not ordinal_unavailable() and not dashless()
+
+"""
+Settle which way a byte's ordinal is read on this target, 'asks' answering whether a command's first byte
+is the one it is given. True where the reading in use was changed for the other one.
+"""
+def ordinal_reading_changed(asks):
+  command, expected = settings.PIPE_RETRIEVAL_PROBE
+  if asks(command, ord(expected)):
+    return False
+  settings.ORDINAL_THROUGH_OD = not settings.ORDINAL_THROUGH_OD
+  if asks(command, ord(expected)):
+    return True
+  settings.ORDINAL_THROUGH_OD = not settings.ORDINAL_THROUGH_OD
+  return False
+
+# A byte no output is likely to begin with, which is what a reading the target took a character out of answers.
+def ordinal_in_doubt(ordinal):
+  return ordinal is None or ordinal < ord("\n")
+
 def awk_separator_usable(separator):
   """
   Whether awk reads a program whose statements are separated by this one.
@@ -5234,6 +5263,36 @@ def tamper_shell_spans(payload, transform, nested=False, literal=False):
   return re.sub(SHELL_SPAN_HELD_REGEX, lambda x: held[int(x.group(1))], walked)
 
 """
+Whether a parameter that gave nothing is worth asking again around a filter. Not on a target that answers
+an ordinary request with an error page and every payload with the same one: no filter shows there, and
+each pass costs what the first did. Its status under '--ignore-code' has it asked in full.
+"""
+def worth_another_pass():
+  if settings.ORDINARY_ERROR_CODE is None or settings.ERROR_PAGE_REACTED:
+    return True
+  if not settings.UNREACTIVE_PAGE_SAID:
+    settings.UNREACTIVE_PAGE_SAID = True
+    info_msg = "The target answers every request with the same '" + str(settings.ORDINARY_ERROR_CODE) + "' page, so the tests are not repeated "
+    info_msg += "around a possible filter (use option '--ignore-code=" + str(settings.ORDINARY_ERROR_CODE) + "' to have them repeated)."
+    settings.print_data_to_stdout(settings.print_info_msg(info_msg))
+  return False
+
+# Whether the parameter's own value may break the command line by itself, so that what stands behind it is never read.
+def value_may_break_the_line():
+  """
+  >>> state, settings.TESTABLE_VALUE = settings.TESTABLE_VALUE, "Mozilla/5.0 (X11)"
+  >>> value_may_break_the_line()
+  True
+  >>> settings.TESTABLE_VALUE = "a-1.example/b"
+  >>> value_may_break_the_line()
+  False
+  >>> settings.TESTABLE_VALUE = state
+  """
+  # Of these two headers the name is what stands in for the value.
+  value = menu.options.agent if settings.USER_AGENT_INJECTION else menu.options.referer if settings.REFERER_INJECTION else settings.TESTABLE_VALUE
+  return re.search(r"[^\w.,:@/+=-]", str(value or "").replace(settings.INJECT_TAG, "")) is not None
+
+"""
 Whether a substitution written with backticks is one the target could even be asked about.
 
 Only where the substitution is the shell's to make: 'cmd.exe' has no backtick, and an interpreter
@@ -5269,9 +5328,12 @@ Whether to answer the detected WAF/IPS with evasion, asked once and kept for the
 A tamper script provided by the user is left alone - the combination is their call, not ours.
 """
 def waf_evasion_consent():
+  # The answer is held for the run, while what it is about is the target in hand.
+  if not settings.WAF_ENABLED:
+    return False
   if settings.WAF_EVASION_CONSENT is None:
     # The evasion is only ours to choose while the user has not chosen one of their own.
-    if not settings.WAF_ENABLED or menu.options.skip_waf or settings.USER_APPLIED_TAMPER or menu.options.tamper:
+    if menu.options.skip_waf or settings.USER_APPLIED_TAMPER or menu.options.tamper:
       return False
     message = "Do you want " + settings.APPLICATION + " to try bypassing it? [Y/n] "
     settings.WAF_EVASION_CONSENT = common.read_input(message, default="Y", check_batch=True).lower() != "n"
@@ -5327,6 +5389,23 @@ def apply_waf_transport_evasion():
   settings.print_data_to_stdout(settings.print_info_msg(info_msg))
   return True
 
+# Take the evasion back, where the ordinary request was refused with it too: 'state' is what waf_evasion_state() took before it.
+def withdraw_waf_evasion(state):
+  if str(settings.ORDINARY_ERROR_CODE) in settings.WAF_BLOCK_HTTP_CODES and settings.WAF_ENABLED:
+    settings.WAF_ENABLED, settings.WAF_IDENTIFIED = False, None
+    from src.utils import session_handler
+    session_handler.forget_waf_status(settings.TARGET_NETLOC)
+  if not settings.WAF_EVASION_APPLIED:
+    return
+  menu.options.chunked, menu.options.tamper, tampers = state
+  restore_tamper_state(tampers)
+  settings.WAF_EVASION_APPLIED, settings.WAF_EVASION_TIER = "", 0
+  settings.WAF_BLOCKS_SINCE_EVASION, settings.WAF_EVASION_ESCALATED = 0, False
+  init_keep_alive()
+
+def waf_evasion_state():
+  return menu.options.chunked, menu.options.tamper, tamper_state()
+
 """
 Turn on the tamper scripts that suit the target, once its operating system is known.
 """
@@ -5335,6 +5414,9 @@ def waf_evasion_profiles():
 
 # Turn on the tamper scripts that a blocked payload calls for.
 def apply_waf_evasion():
+  # A status the ordinary request is answered with too says nothing about what a payload holds.
+  if str(settings.ORDINARY_ERROR_CODE) in settings.WAF_BLOCK_HTTP_CODES:
+    return
   if menu.options.tamper or not waf_evasion_consent():
     return
 
@@ -6167,7 +6249,8 @@ def format_json(data):
 
 """
 Put back the self-closing elements of the body as it was supplied. Each was written out as an empty pair to
-be tested, and one nothing was put into is not the one under test, so it goes out as the user wrote it.
+be tested, and one nothing was put into goes out self-closing again, with the attributes it has here: the
+payload may stand in one of them.
 The empty pairs of the data are the empty elements of the body in their order, but for the one under test,
 which now holds the payload: it is the one the tag stood in.
 """
@@ -6177,8 +6260,8 @@ def restore_self_closing(data):
     return data
   elements = re.compile(settings.XML_SELF_CLOSING_REGEX + r"|<([^\s/>]+)([^>]*)></\3>")
   pairs = re.compile(r"<([^\s/>]+)[^>]*></\1>")
-  # The text of each empty element of the body as written when it was self-closing, none when it was written as a pair.
-  written = [match.group(0) if match.group(1) else None for match in elements.finditer(original)]
+  # How each empty element of the body was closed when it was self-closing, none when it was written as a pair.
+  written = [match.group(0)[len("<" + match.group(1) + match.group(2)):] if match.group(1) else None for match in elements.finditer(original)]
   if not any(written):
     return data
   found = list(pairs.finditer(data))
@@ -6191,9 +6274,10 @@ def restore_self_closing(data):
   elif len(written) != len(found):
     return data
   for index in reversed(range(len(found))):
-    element = written[index + 1 if under_test is not None and index >= under_test else index]
-    if element:
-      data = data[:found[index].start()] + element + data[found[index].end():]
+    closing = written[index + 1 if under_test is not None and index >= under_test else index]
+    if closing:
+      opening = found[index].group(0)[:-len("></" + found[index].group(1) + ">")]
+      data = data[:found[index].start()] + opening + closing + data[found[index].end():]
   return data
 
 """
@@ -10197,6 +10281,53 @@ def print_value(value):
   if settings.PRINT_WITH_ECHO:
     return "echo -n " + value
   return "printf %s " + value
+
+# Whether the escape that prints the space reached the page as it was written, or without its backslash, beside the markers.
+def printed_escape_left(page, marked):
+  """
+  >>> [printed_escape_left(_, "TAG7TAGTAG") for _ in ("\\\\40TAG7TAGTAG", "040TAG7TAGTAG", "TAG7TAGTAG40 ", " TAG7TAGTAG 40")]
+  [True, True, True, False]
+  """
+  marked = re.escape(marked)
+  return re.search(r"0?40" + marked + r"|" + marked + r"\\*0?40", page) is not None
+
+"""
+Print with 'echo' where the target keeps the space of a 'printf' from being one. Not where the scripts in use
+are the user's own, nor where 'echo' is what the target was seen to refuse.
+"""
+def adopt_echo_printer():
+  if settings.USER_APPLIED_TAMPER or menu.options.tamper or settings.PRINT_WITH_ECHO or settings.PRINTER_ANSWERED == "printf" or \
+     tamper_dep_eval_incompatible(settings.PRINTF_TO_ECHO_TAMPER) or tamper_dep_unix_only(settings.PRINTF_TO_ECHO_TAMPER):
+    return False
+  settings.AUTO_TAMPER.append(settings.PRINTF_TO_ECHO_TAMPER)
+  tamper_scripts(stored_tamper_scripts=False)
+  return settings.PRINT_WITH_ECHO
+
+"""
+The strings of a JSON answer that hold these markers, read as the application that receives it reads them.
+None where the page is not JSON, or where no string of it holds them.
+"""
+def json_strings_holding(page, marked):
+  """
+  >>> json_strings_holding('{"a": ["TT\\\\/usr\\\\u0041TT"]}', "TT")
+  'TT/usrATT'
+  >>> json_strings_holding("<p>TT</p>", "TT") is None
+  True
+  """
+  found, left = [], []
+  try:
+    # As pairs, so of two members with the same name neither is dropped.
+    left.append(json.loads(page, object_pairs_hook=lambda pairs: [list(pair) for pair in pairs]))
+    while left:
+      value = left.pop()
+      if isinstance(value, list):
+        left.extend(reversed(value))
+      elif isinstance(value, str) and marked in value:
+        value.encode(settings.DEFAULT_CODEC)
+        found.append(value)
+  except (ValueError, RecursionError):
+    return None
+  return settings.END_LINE.LF.join(found) or None
 
 # A marker, a word of letters only.
 def print_marker(word):

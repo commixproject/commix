@@ -346,7 +346,7 @@ class ABodyTravelsWithAMarkedAddress(unittest.TestCase):
                             if name.isupper() and isinstance(value, (str, int, float, bool, type(None), list, dict, tuple)))
     headers.do_check = lambda request: None
     self.sent = []
-    requests.get_request_response = lambda request: (self.sent.append(request), "")[1]
+    requests.get_request_response = lambda request, **_: (self.sent.append(request), "")[1]
     requests.second_order_response = lambda payload: None
     settings.TIME_RELATED_ATTACK = False
 
@@ -645,7 +645,7 @@ class ARequestIsTimedForWhatTheTargetDid(unittest.TestCase):
 
   def test_the_pacing_a_run_keeps_is_not_the_targets_time(self):
     headers.do_check = lambda request: None
-    requests.get_request_response = lambda request: (headers.apply_request_policy(), "")[1]
+    requests.get_request_response = lambda request, **_: (headers.apply_request_policy(), "")[1]
     elapsed, _ = requests.init_injection("1", "GET", "http://t/x.php?a=1" + settings.INJECT_TAG)
     self.assertLess(elapsed, 0.15)
 
@@ -656,14 +656,14 @@ class ARequestIsTimedForWhatTheTargetDid(unittest.TestCase):
       with stability.excluded_span():
         time.sleep(0.3)
     headers.do_check = fetch
-    requests.get_request_response = lambda request: ""
+    requests.get_request_response = lambda request, **_: ""
     elapsed, _ = requests.init_injection("1", "GET", "http://t/x.php?a=1" + settings.INJECT_TAG)
     self.assertLess(elapsed, 0.15)
 
   def test_what_the_target_took_is_still_counted(self):
     import time
     headers.do_check = lambda request: None
-    requests.get_request_response = lambda request: (headers.apply_request_policy(), time.sleep(0.3), "")[2]
+    requests.get_request_response = lambda request, **_: (headers.apply_request_policy(), time.sleep(0.3), "")[2]
     elapsed, _ = requests.init_injection("1", "GET", "http://t/x.php?a=1" + settings.INJECT_TAG)
     self.assertGreaterEqual(elapsed, 0.28)
     self.assertLess(elapsed, 0.5)
@@ -729,7 +729,7 @@ class AGivenUpTimeoutIsNotReadAsADelay(unittest.TestCase):
 
   def test_every_attempt_timing_out_reads_as_no_answer(self):
     from src.core.requests import stability
-    def never_answers(request):
+    def never_answers(request, **_):
       stability.note_gave_up_on_timeout()
       return False
     requests.get_request_response = never_answers
@@ -739,7 +739,7 @@ class AGivenUpTimeoutIsNotReadAsADelay(unittest.TestCase):
   def test_a_real_answer_after_a_failed_attempt_is_still_timed(self):
     calls = []
     # Failed without being given up on for lateness, which is what the time-related resend is for.
-    def answers_on_second_try(request):
+    def answers_on_second_try(request, **_):
       calls.append(request)
       if len(calls) == 1:
         return False
@@ -753,7 +753,7 @@ class AGivenUpTimeoutIsNotReadAsADelay(unittest.TestCase):
   def test_a_request_given_up_on_for_lateness_is_sent_once(self):
     from src.core.requests import stability
     calls = []
-    def never_answers(request):
+    def never_answers(request, **_):
       calls.append(request)
       stability.note_gave_up_on_timeout()
       return False
@@ -1052,7 +1052,7 @@ class ABodyIsUrlEncodedOnlyWhereItGoesOutAsAForm(unittest.TestCase):
     menu.options.batch, menu.options.url = True, "http://t/upload.php"
     settings.EXTRA_HTTP_HEADERS, settings.RAW_HTTP_HEADERS, settings.TIME_RELATED_ATTACK = False, "", False
     self.sent = []
-    requests.get_request_response = lambda request: (self.sent.append(request), "")[1]
+    requests.get_request_response = lambda request, **_: (self.sent.append(request), "")[1]
     requests.second_order_response = lambda payload: None
 
   def tearDown(self):

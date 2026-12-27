@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "13"
+REVISION = "14"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -748,6 +748,12 @@ BASIC_COMMAND_INJECTION_RESULT = ""
 BASIC_COMMAND_INJECTION_RESULTS = {}
 # What the target still printed with, where only one of the two names came back.
 PRINTER_ANSWERED = None
+# Whether the page showed the escape a 'printf' prints its space with, rather than the space.
+PRINTED_ESCAPE_LEFT = False
+# Whether a byte's ordinal is read off 'od', where the target takes a character out of the reading 'printf' does.
+ORDINAL_THROUGH_OD = False
+# Whether "at most" is asked by a division, where the target takes the '<' out of a payload or escapes it.
+COMPARED_BY_DIVISION = False
 IDENTIFIED_COMMAND_INJECTION = False
 
 """
@@ -3439,6 +3445,13 @@ IGNORE_CODE = []
 IGNORE_CODE_WILDCARD = "*"
 # HTTP error codes already warned about, kept apart from what the user chose to ignore.
 WARNED_HTTP_ERROR_CODES = set()
+# The error status the target answers an ordinary request with, where it does.
+ORDINARY_ERROR_CODE = None
+# The page that came with it, and whether a payload was ever answered with anything else.
+ORDINARY_ERROR_PAGE = None
+ERROR_PAGE_REACTED = False
+# Whether it was said that a target answering everything alike is not tested again around its filters.
+UNREACTIVE_PAGE_SAID = False
 
 # Default crawling depth
 DEFAULT_CRAWLING_DEPTH = 1
