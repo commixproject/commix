@@ -1702,6 +1702,52 @@ class AResumedFindingsOptionsStayWithItsTarget(unittest.TestCase):
     self.assertIn("appears to be injectable", output)
 
 
+class EachTargetOfARunIsTestedAsTheOnlyOne(unittest.TestCase):
+  """
+  What the first target of a bulk run led to - code injection alone, no proxy - was held for the ones after it.
+  """
+  def _run(self, urls, *arguments, **kwargs):
+    listing = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
+    try:
+      listing.write("".join(_ + "\n" for _ in urls))
+      listing.close()
+      return run_commix(["-m", listing.name, "--technique=r"] + list(arguments), timeout=120, **kwargs)
+    finally:
+      os.unlink(listing.name)
+
+  def test_command_injection_after_a_code_injection(self):
+    php = AnEvalSinkTakesTheTimeModelBeforeItsTimeBasedTechnique.PHP_VERSION
+    with Server(lambda h, n: reply(h, php if "phpinfo" in h.path else "<html>plain</html>")) as first, Server(lambda h, n: reply(h, "<html>plain</html>")) as second:
+      first_said, second_said = self._run([first.url("/e.php?code=1"), second.url("/s.php?addr=1")]).split("URL - GET " + second.url())
+    self.assertIn("classic code injection technique", first_said)
+    self.assertIn("classic command injection technique", second_said)
+    self.assertNotIn("classic code injection technique", second_said)
+
+  def test_the_proxy_of_the_environment_after_a_target_on_this_computer(self):
+    with Server(lambda h, n: reply(h, "gone", code=404)) as local, Server(lambda h, n: reply(h, "gone", code=404)) as proxy:
+      self._run([local.url("/s.php?addr=1"), "http://other.invalid/s.php?addr=1"], extra_env={"http_proxy": proxy.url(), "HTTP_PROXY": proxy.url(), "no_proxy": "", "NO_PROXY": ""})
+    self.assertTrue(local.requests)
+    self.assertEqual({"http://other.invalid/s.php"}, set(_["path"].split("?")[0] for _ in proxy.requests))
+
+
+class AReplayedRequestIsSentAsTheBytesItHolds(unittest.TestCase):
+  """
+  One byte that is not ASCII in a header of a '--safe-req' or '--second-req' file ended the run.
+  """
+  def test_in_either_file(self):
+    for option in ("--safe-req", "--second-req"):
+      with self.subTest(option=option), Server(lambda h, n: reply(h, "<html>plain</html>")) as server:
+        stored = tempfile.NamedTemporaryFile("wb", suffix=".txt", delete=False)
+        try:
+          stored.write(b"GET /stored HTTP/1.1\nHost: 127.0.0.1:" + str(server.port).encode() + b"\nX-Name: caf\xe9 \xc3\xa9\n\n")
+          stored.close()
+          said = run_commix(["-u", server.url("/s.php?addr=1"), option + "=" + stored.name, "--technique=r", "--skip-waf"] + (["--safe-freq=1"] if option == "--safe-req" else []), timeout=120)
+        finally:
+          os.unlink(stored.name)
+        self.assertIn("do not appear to be injectable", said)
+        self.assertEqual({"caf\xe9 \xc3\xa9"}, set(_["headers"].get("x-name") for _ in server.requests if _["path"] == "/stored"))
+
+
 class AnUnreachableTargetEndsTheRunWithAFailure(unittest.TestCase):
   """
   A target that takes the connection and never answers is reported, and the process exits with the

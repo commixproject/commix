@@ -159,17 +159,19 @@ def curl_command(url, http_request_method, vuln_parameter, payload):
       if value and name != header_name:
         headers.append(name + ": " + value)
 
+    # The length of the body that was captured, and an encoding curl would print the page in.
+    left_out = [settings.CONTENT_LENGTH.lower(), settings.ACCEPT_ENCODING.lower()]
     if menu.options.headers:
       # The four above are sent as their options say, whatever a captured request carried for them.
       named = [_.split(":", 1)[0].lower() for _ in headers]
       sent_above = [_.lower() for _ in (settings.COOKIE, settings.USER_AGENT, settings.REFERER, settings.HOST) if _.lower() in named]
       for header in menu.options.headers.split(settings.END_LINE.ESCAPED_LF):
-        # Nor the length of the body that was captured, which is not the one written here.
-        if header.split(":", 1)[0].strip().lower() in sent_above + [settings.CONTENT_LENGTH.lower()]:
+        # Nor what does not belong to the request written here.
+        if header.split(":", 1)[0].strip().lower() in sent_above + left_out:
           continue
         if header.strip() and header.strip() not in headers:
           headers.append(header.strip().replace(":", ": ", 1).replace(":  ", ": "))
-    elif menu.options.header and menu.options.header.strip() and menu.options.header.split(":", 1)[0].strip().lower() != settings.CONTENT_LENGTH.lower():
+    elif menu.options.header and menu.options.header.strip() and menu.options.header.split(":", 1)[0].strip().lower() not in left_out:
       headers.append(menu.options.header.strip())
 
     command = ["curl", "-i", "-s"]

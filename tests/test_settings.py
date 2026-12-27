@@ -322,6 +322,40 @@ class TheHostAndRefererAreTheNextTargetsOwn(unittest.TestCase):
     settings.reset_target_state(options)
     self.assertEqual("virtual.example", options.host)
 
+class WhatOneTargetLedToIsNotAskedOfTheNext(TheHostAndRefererAreTheNextTargetsOwn):
+  """
+  Code injection accepted for one target, a body framed for its protection and a proxy left out for
+  an address of this computer were kept, and every later target was tested that way.
+  """
+  class Options(object):
+    eval_sink = None
+    ignore_proxy = None
+    chunked = None
+    agent = settings.DEFAULT_USER_AGENT
+
+  CHANGED = {"eval_sink": "python", "ignore_proxy": True, "chunked": True, "agent": "Mozilla/5.0"}
+
+  def test_both_are_listed_among_the_options_a_target_can_change(self):
+    for name in self.CHANGED:
+      self.assertIn(name, settings.RESTORED_OPTIONS)
+
+  def _after_a_target(self, options):
+    settings.reset_target_state(options)
+    for name, value in self.CHANGED.items():
+      setattr(options, name, value)
+    settings.reset_target_state(options)
+    return dict((name, getattr(options, name)) for name in self.CHANGED)
+
+  def test_what_the_last_target_settled_is_not_carried_to_the_next(self):
+    self.assertEqual({"eval_sink": None, "ignore_proxy": None, "chunked": None, "agent": settings.DEFAULT_USER_AGENT}, self._after_a_target(self.Options()))
+
+  def test_one_the_user_gave_is_kept(self):
+    given = {"eval_sink": "php", "ignore_proxy": True, "chunked": True, "agent": "mine"}
+    options = self.Options()
+    for name, value in given.items():
+      setattr(options, name, value)
+    self.assertEqual(given, self._after_a_target(options))
+
 class WhatTheLastTargetTimedIsNotTheNextTargets(unittest.TestCase):
   """
   The delay one target needed, and the answers given about its lagging, are restored for the next.

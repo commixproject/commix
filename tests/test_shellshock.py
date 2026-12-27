@@ -13,6 +13,7 @@ the Free Software Foundation, either version 3 of the License, or
 For more see the file 'readme/COPYING' for copying permission.
 """
 
+import os
 import re
 import shutil
 import tempfile
@@ -24,6 +25,7 @@ from src.utils import settings
 from src.core.parse import cmdline as menu
 from src.core.controller import checks
 from src.core.requests import headers
+from src.core.modules import modules_handler
 from src.core.modules.shellshock import shellshock
 from src.thirdparty.six.moves import urllib as _urllib
 from tests.test_synthetic import Server, reply, run_commix
@@ -434,3 +436,88 @@ if __name__ == '__main__':
   unittest.main()
 
 # eof
+
+  def test_what_one_target_was_sent_does_not_reach_the_next(self):
+    row = "=" * 54
+    with Server(self._page(FIRST)) as first, Server(self._page(FIRST)) as second:
+      log = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
+      try:
+        for server, own in ((first, "User-Agent: first\nCookie: sess=first\n"), (second, "")):
+          log.write(row + "\n10:20:30  " + server.url("") + "  [127.0.0.1]\n" + row + "\nGET /cgi-bin/status.cgi HTTP/1.1\nHost: 127.0.0.1:" + str(server.port) + "\n" + own + "\n" + row + "\n\n\n")
+        log.close()
+        said = run_commix(["-l", log.name, "--module=shellshock", "--os-cmd=echo hi"], timeout=120)
+      finally:
+        os.unlink(log.name)
+    self.assertEqual(2, said.count("Execution output: 'hi'"), said)
+    self.assertTrue([_ for _ in first.requests if _["headers"].get("cookie") == "sess=first"])
+    self.assertFalse([_["headers"] for _ in second.requests if "first" in str(_["headers"])])
+
+
+class ASuggestedSweepDoesNotTakeThePlaceOfTheParameters(unittest.TestCase):
+  """
+  At the address of a known CGI script the module is suggested, and the run ended with it: a parameter was never tested.
+  """
+  def _run(self, *arguments, **kwargs):
+    path = kwargs.get("path", "/cgi-bin/status.cgi?x=1")
+    with Server(kwargs.get("page") or (lambda h, n: reply(h, "page"))) as server:
+      said = run_commix(["-u", server.url(path), "--technique=r", "--skip-heuristics", "--skip-waf", "--os=unix"] + list(arguments), timeout=120)
+    headers = [name for name in ("cookie", "user-agent", "referer") if any(_["headers"].get(name, "").startswith("() {") for _ in server.requests)]
+    return said, headers, any("x=1" in _["path"] and _["path"] != path for _ in server.requests)
+
+  def test_the_parameters_are_tested_after_it(self):
+    said, headers, parameter = self._run()
+    self.assertEqual((["cookie", "user-agent", "referer"], True), (headers, parameter))
+    self.assertIn("[warning] All tested HTTP headers appear to be not vulnerable to Shellshock.", said)
+    self.assertIn("All tested parameters do not appear to be injectable.", said)
+
+  def test_nothing_is_suggested_where_something_else_was_named(self):
+    for given in (("-p", "x"), ("--skip=cookie,user-agent,referer",)):
+      with self.subTest(given=given):
+        said, headers, parameter = self._run(*given)
+        self.assertEqual(([], True), (headers, parameter))
+        self.assertNotIn("Shellshock", said)
+    said, headers, parameter = self._run(path="/cgi-bin/status.cgi?x=1*")
+    self.assertEqual([], headers)
+    self.assertNotIn("Shellshock", said)
+
+  def test_a_header_named_beside_a_parameter(self):
+    self.assertEqual((["referer"], True), self._run("-p", "x,referer")[1:])
+
+  def test_one_asked_for_by_name_is_all_that_is_tested(self):
+    said, headers, parameter = self._run("--module=shellshock")
+    self.assertEqual((["cookie", "user-agent", "referer"], False), (headers, parameter))
+    self.assertIn("[critical] All tested HTTP headers appear to be not injectable.", said)
+
+  def test_a_sweep_that_was_cut_short(self):
+    kept = settings.SHELLSHOCK_SUGGESTED, menu.options.shellshock
+    try:
+      for suggested in (True, False):
+        settings.SHELLSHOCK_SUGGESTED, menu.options.shellshock = suggested, True
+        with mock.patch.object(shellshock, "shellshock_handler", return_value=None) as sweep:
+          if suggested:
+            modules_handler.load_modules("http://target.invalid/", "GET", "log")
+          else:
+            self.assertRaises(SystemExit, modules_handler.load_modules, "http://target.invalid/", "GET", "log")
+        self.assertEqual(1, sweep.call_count)
+        self.assertEqual(not suggested, menu.options.shellshock)
+    finally:
+      settings.SHELLSHOCK_SUGGESTED, menu.options.shellshock = kept
+
+  def test_a_finding_ends_the_run(self):
+    said, headers, parameter = self._run("--os-cmd=echo hi", page=TheWholeSweepAgainstAPage()._page(FIRST))
+    self.assertIn("Execution output: 'hi'", said)
+    self.assertFalse(parameter)
+
+  def test_a_marker(self):
+    names = ("CUSTOM_INJECTION_MARKER", "USER_AGENT_INJECTION", "REFERER_INJECTION", "HOST_INJECTION")
+    kept = [getattr(settings, _) for _ in names] + [settings.INJECTION_MARKER_LOCATION.COOKIE]
+    try:
+      for place, wanted in (("USER_AGENT_INJECTION", True), ("REFERER_INJECTION", True), ("HOST_INJECTION", False), (None, True)):
+        for name in names:
+          setattr(settings, name, name in ("CUSTOM_INJECTION_MARKER", place))
+        settings.INJECTION_MARKER_LOCATION.COOKIE = place is None
+        self.assertEqual(wanted, checks.shellshock_headers_wanted(), place)
+    finally:
+      for name, value in zip(names, kept):
+        setattr(settings, name, value)
+      settings.INJECTION_MARKER_LOCATION.COOKIE = kept[-1]

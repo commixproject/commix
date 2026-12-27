@@ -318,6 +318,16 @@ class TheCommandThatRepeatsAFindingNamesAHeaderOnce(_GivenBesideAFile):
     self.assertEqual([1] * 5, [command.lower().count("-h '" + name + ":") for name in ("cookie", "user-agent", "referer", "host", "x-a")], command)
     self.assertIn("Cookie: c=opt", command)
 
+  def test_what_does_not_belong_to_the_request_written(self):
+    from src.core.requests import reproduce
+    self._sent("requestfile", "GET /p?a=1 HTTP/1.1\nHost: file.test\nAccept-Encoding: gzip, br\nX-A: 1\n\n")
+    for headers, header in ((settings.RAW_HTTP_HEADERS, None), ("accept-encoding: gzip\\nX-A: 1", None), (None, "Accept-Encoding:gzip"), (None, "X-A: 1")):
+      menu.options.headers, menu.options.header = headers, header
+      command = reproduce.curl_command("http://file.test/p?a=1", "GET", "a", "1;id")
+      self.assertTrue(command.startswith("curl "))
+      self.assertNotIn("accept-encoding", command.lower())
+      self.assertEqual("X-A" in (headers or header), "-H 'X-A: 1'" in command)
+
 class ACookieCapturedOverSeveralHeaders(_GivenBesideAFile):
   """
   HTTP/2 lets a cookie be split over headers of the same name, and only the last of them was sent.

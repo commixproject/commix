@@ -2929,6 +2929,16 @@ def ps_check_failed():
       pass
 
 """
+Whether what '-p', '--skip' or a marker names leaves any of the headers the 'shellshock' module tests.
+"""
+def shellshock_headers_wanted():
+  if settings.CUSTOM_INJECTION_MARKER:
+    return bool(settings.INJECTION_MARKER_LOCATION.COOKIE or settings.USER_AGENT_INJECTION or settings.REFERER_INJECTION)
+  if settings.TESTABLE_PARAMETERS_LIST:
+    return any(header_named(_, settings.TESTABLE_PARAMETERS_LIST) for _ in settings.SHELLSHOCK_HTTP_HEADERS)
+  return not all(header_named(_, settings.SKIP_PARAMETERS_LIST) for _ in settings.SHELLSHOCK_HTTP_HEADERS)
+
+"""
 Perform basic heuristic checks for CGI scripts potentially vulnerable to Shellshock.
 """
 def check_CGI_scripts(url):
@@ -2936,6 +2946,11 @@ def check_CGI_scripts(url):
   # below is what commix knows of, not what the target serves, so a path missing from it is no
   # reason to drop what '--module' asked for.
   if "shellshock" in settings.USER_APPLIED_MODULE:
+    return
+
+  # Something else was named to be tested, and the module would take its place.
+  if not shellshock_headers_wanted():
+    menu.options.shellshock = False
     return
 
   if settings.VERBOSITY_LEVEL != 0:
@@ -2950,7 +2965,7 @@ def check_CGI_scripts(url):
       from src.utils import session_handler
       if session_handler.has_stored_shellshock(url):
         # Already confirmed - the resumed summary says so.
-        menu.options.shellshock = True
+        menu.options.shellshock = settings.SHELLSHOCK_SUGGESTED = True
         return
 
       info_msg = "Heuristic (basic) test shows that target URL might be vulnerable to Shellshock "
@@ -2962,7 +2977,7 @@ def check_CGI_scripts(url):
         message = "Do you want to test for the Shellshock vulnerability, using the 'shellshock' module? [Y/n] "
         shellshock_check = common.read_input(message, default="Y", check_batch=True)
         if shellshock_check in settings.CHOICE_YES:
-          menu.options.shellshock = True
+          menu.options.shellshock = settings.SHELLSHOCK_SUGGESTED = True
           return
         elif shellshock_check in settings.CHOICE_NO:
           menu.options.shellshock = False

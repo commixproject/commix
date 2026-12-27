@@ -544,7 +544,7 @@ A header read from a captured request goes out as the bytes it was captured with
 """
 class captured_headers(_urllib.request.BaseHandler):
   def http_request(self, request):
-    if menu.options.requestfile or menu.options.logfile:
+    if menu.options.requestfile or menu.options.logfile or settings.in_side_request("safe_request") or settings.in_side_request("second_order"):
       for headers in (request.headers, request.unredirected_hdrs):
         for name, value in headers.items():
           if isinstance(value, str) and not value.isascii():

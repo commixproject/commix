@@ -396,6 +396,10 @@ def shellshock_handler(url, http_request_method, filename):
     elif no_result is True:
       if settings.VERBOSITY_LEVEL == 0:
         settings.print_data_to_stdout(settings.SINGLE_WHITESPACE)
+      if settings.SHELLSHOCK_SUGGESTED:
+        warn_msg = "All tested HTTP headers appear to be not vulnerable to Shellshock."
+        settings.print_data_to_stdout(settings.print_warning_msg(warn_msg))
+        return
       err_msg = "All tested HTTP headers appear to be not " + ("vulnerable to Shellshock." if run_anyway else "injectable.")
       settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
       raise SystemExit(settings.EXIT_FAILURE)

@@ -32,6 +32,10 @@ def load_modules(url, http_request_method, filename):
       try:
         module = __import__(module_path, fromlist=[handler_name])
         getattr(module, handler_name)(url, http_request_method, filename)
+        # Suggested rather than asked for, a module that found nothing leaves the parameters still to be tested.
+        if name == "shellshock" and settings.SHELLSHOCK_SUGGESTED:
+          menu.options.shellshock = False
+          continue
       except ImportError as err_msg:
         settings.print_data_to_stdout(settings.END_LINE.LF + settings.print_critical_msg(err_msg))
         raise SystemExit(settings.EXIT_FAILURE)

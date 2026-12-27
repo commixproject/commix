@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "12"
+REVISION = "13"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1723,6 +1723,9 @@ OOB_EAGER_POLLS = 3
 SHELLSHOCK_TECHNIQUE = "shellshock module"
 
 SHELLSHOCK_OOB = False
+
+# Whether the 'shellshock' module was suggested by the target's path, rather than named with '--module'.
+SHELLSHOCK_SUGGESTED = False
 
 # Set where the module is confirmed but the target hands nothing back, so the output is read off the
 # page the way the boolean-based technique reads it - a false answer stops the script before it runs.
@@ -3516,10 +3519,11 @@ RUN_WIDE_STATE = frozenset((
 
 """
 Options a target's own testing can change - a stored session replaces them, a technique settles a
-directory - and which the next target is entitled to see as the user left them.
+directory, an offer is accepted - and which the next target is entitled to see as the user left them.
 """
 RESTORED_OPTIONS = ("cookie", "data", "tamper", "os", "web_root", "tmp_path", "timesec",
-                    "auth_cred", "auth_type", "level", "tech", "host", "referer")
+                    "auth_cred", "auth_type", "level", "tech", "host", "referer", "eval_sink",
+                    "ignore_proxy", "chunked", "agent")
 
 _TARGET_STATE_BASELINE = {}
 _OPTIONS_BASELINE = {}
