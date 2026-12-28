@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "15"
+REVISION = "16"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1401,6 +1401,9 @@ LAST_LOG_GROUP = "header"
 # Said once per target, so a token carried on every request is not announced on every one of them.
 JWT_CHECKED = False
 
+# The cookie whose token names a 'kid' to test, where the level given leaves cookies out.
+JWT_KID_COOKIE = None
+
 # Put where a token would be, to find out whether the target gates on one at all. Deliberately not a
 # well-formed token - a token that is merely signed wrong is the thing being tested, not the ruler.
 JWT_NON_TOKEN = "not-a-token"
@@ -2067,6 +2070,9 @@ ENCODING_PLAUSIBILITY_RATIO = 0.85
 # How the parameter under test carries its value, where it carries it written in something: the
 # codec, the alphabet and the padding it arrived with, so that it is sent back written the same way.
 VALUE_ENCODING = None
+
+# The cookies given with '--cookie', kept beside those a cookies file holds.
+USER_COOKIE = None
 
 # The encodings a value can be said to be carried in, and what was said with '--param-encoding':
 # a name for each parameter that carries one, or one name standing for every parameter tested.

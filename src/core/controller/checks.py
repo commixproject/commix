@@ -5087,7 +5087,8 @@ TAMPER_LANGUAGE_SPAN = r"""(`(?:[^`\\]|\\.)*`|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*
 def _tamper_outside_language_strings(payload, transform):
   def rewritten(span):
     if not span.startswith("`") or not hasattr(settings.EVAL_GRAMMAR, "backtick_command"):
-      return span
+      # The language itself reads its own escape back as the space, so a filter on the character does not see one.
+      return span if span.startswith("'") else span.replace(settings.SINGLE_WHITESPACE, getattr(settings.EVAL_GRAMMAR, "ESCAPED_SPACE", settings.SINGLE_WHITESPACE))
     text = span[1:-1]
     command = settings.EVAL_GRAMMAR.backtick_command(text)
     if settings.EVAL_GRAMMAR.backticked(command) != text:
@@ -6024,6 +6025,7 @@ is written out - otherwise the command the target runs is full of '%20' where it
 def apply_value_encoding(payload):
   if not settings.VALUE_ENCODING:
     return payload
+  warn_decoded_sequences(payload)
   return apply_encoding(_urllib.parse.unquote(payload), settings.VALUE_ENCODING)
 
 """
@@ -7987,7 +7989,7 @@ The page the target answers with when the token is this one, or None where the r
 back. The carrier is put back exactly as it was either way - every other check reads it afterwards.
 """
 def _jwt_page(url, http_request_method, option, token, replacement):
-  from src.core.requests import requests
+  from src.core.requests import headers
   restore = getattr(menu.options, option) if option else None
   try:
     if option:
@@ -7995,10 +7997,15 @@ def _jwt_page(url, http_request_method, option, token, replacement):
       target = url
     else:
       target = url.replace(token, replacement)
-    response = requests.crawler_request(target, http_request_method)
-    if response is None or isinstance(response, bool):
-      return None
-    return decode_page_body(response.read(), response)
+    data = settings.USER_DEFINED_POST_DATA.replace(token, replacement) if settings.USER_DEFINED_POST_DATA else None
+    request = _urllib.request.Request(target, data.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER) if data else None, method=http_request_method)
+    headers.do_check(request)
+    try:
+      response = headers.send_raw(request)
+    except _urllib.error.HTTPError as err:
+      # A refusal is the answer being asked for, status and page both.
+      response = err
+    return str(response.getcode()) + settings.END_LINE.LF + decode_page_body(response.read(), response)
   except Exception:
     return None
   finally:
@@ -8111,8 +8118,11 @@ def scan_jwts(url, filename, http_request_method=settings.HTTPMETHOD.GET):
   up by hand - the parameter carrying the token is marked as carrying its 'kid', so every technique
   the run would use goes at that field with the rest of the token kept as it arrived.
   """
-  if "kid" in data["header"] and parameter and not named_encoding(parameter, token):
+  if "kid" in data["header"] and parameter and is_parameter_testable(parameter) and not named_encoding(parameter, token):
     settings.PARAMETER_ENCODINGS[parameter] = settings.ENCODING_JWT_KID
+    # Cookies wait for a higher level, so the one carrying the token is named to be tested at this one.
+    if option == "cookie" and settings.INJECTION_LEVEL < settings.COOKIE_INJECTION_LEVEL and not settings.CUSTOM_INJECTION_MARKER:
+      settings.JWT_KID_COOKIE = parameter
     info_msg = "Testing the '" + parameter + "' parameter as the token's 'kid' from here on."
     settings.print_data_to_stdout(settings.print_info_msg(info_msg))
 

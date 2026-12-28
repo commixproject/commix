@@ -59,6 +59,21 @@ class APercentSequenceInATypedCommandIsSaidNotChanged(unittest.TestCase):
     self.assertIn("'%02' in the command 'printf '%02d' 5' as an encoded byte", said)
     self.assertIn("Write '%2502' to send the text itself.", said)
 
+  def test_one_in_a_value_carried_in_an_encoding_is_said_too(self):
+    said, state = [], settings.VALUE_ENCODING
+    settings.USER_TYPED_CMD = "printf '%02d' 5"
+    try:
+      for encoding, times in (({"codec": "base64", "urlsafe": False, "padded": True}, 1), (None, 0)):
+        settings.VALUE_ENCODING = encoding
+        settings._PRINTED_ONCE_MESSAGES.clear()
+        del said[:]
+        with mock.patch.object(settings, "print_data_to_stdout", side_effect=said.append):
+          checks.apply_value_encoding(";printf '%02d' 5")
+        self.assertEqual(times, len(said))
+        self.assertEqual(times, "".join(said).count("'%02' in the command 'printf '%02d' 5' as an encoded byte"))
+    finally:
+      settings.VALUE_ENCODING = state
+
   def test_a_windows_variable_that_reads_as_hex_is_said(self):
     said = self._encoded("echo %CD% %DATE%", "&echo %CD% %DATE%")[1]
     self.assertIn("'%CD', '%DA'", said)
@@ -4080,7 +4095,7 @@ class AFileReadBackThroughThePageIsNotConfirmedOnAnEcho(_SettingsSnapshot):
 
   def _channel(self, render):
     page = lambda payload: _page(render(payload[0], payload[1]))
-    self.bb.page_of = lambda payload, prefix, suffix, *args: (page(payload), 200, "p", prefix, suffix, payload)
+    self.bb.page_of = lambda payload, prefix, suffix, *args: (page(payload), 200, "p", prefix, suffix, payload, None)
     self.bb.answer = lambda payload, *args: (checks.boolean_oracle(page(payload), 200), "p")
     return self.tfb._calibrate_file_oracle(";", "", "", " ", "GET", "http://t/", "p", "/tmp/f", "TAGXYZ")[0]
 
@@ -4101,6 +4116,83 @@ class AFileReadBackThroughThePageIsNotConfirmedOnAnEcho(_SettingsSnapshot):
     self.assertEqual(40, len(self._calibrated(lambda tag, holds: _exit_answer(tag, holds) + _digest(tag, holds))))
     # And only the answer is read from then on, not the digest beside it.
     self.assertFalse([_ for _ in settings.BOOLEAN_TRUE_MARKERS + settings.BOOLEAN_FALSE_MARKERS if "h=" in _])
+
+class AnAnswerNamedInAHeaderConfirmsABoundary(_SettingsSnapshot):
+  """
+  What '--string', '--not-string' and '--regexp' name was looked for in the headers while output was read,
+  but only in the page while the boundary was confirmed, so an answer a header carries was never confirmed.
+  """
+  OPTIONS = ("string", "not_string", "regexp", "code", "titles", "text_only", "eval_sink")
+  NAMED = (("string", "X-State: good"), ("not_string", "X-State: bad"), ("regexp", "^x-state: good"))
+
+  def setUp(self):
+    from email.message import Message
+    from src.core.controller import handler
+    from src.core.requests import requests
+    from src.core.techniques.tempfile_based import tfb_handler
+    _SettingsSnapshot.setUp(self)
+    for name in self.OPTIONS:
+      setattr(menu.options, name, None)
+    settings.LOAD_SESSION, settings.REPLACE_VALUE, settings.REFLECTED_VALUE_MARKER, settings.DYNAMIC_MARKINGS = False, False, None, []
+    self.handler, self.tfb, self.answers = handler, tfb_handler, True
+    class _Answer(io.BytesIO):
+      def info(self):
+        return self.headers
+      def getcode(self):
+        return 200
+    class _Payloads(object):
+      def decision(self, separator, tag, length, holds=True):
+        return "true" if holds else "false"
+      def oracle_decision(self, separator, tag, length, output_file, holds=True):
+        return "true" if holds else "false"
+    def perform(prefix, suffix, whitespace, payload, *args):
+      answer = _Answer(_page("").encode())
+      answer.headers = Message()
+      answer.headers["Content-Type"] = "text/html"
+      answer.headers["X-State"] = "good" if payload == "true" and self.answers else "bad"
+      return answer, "p", payload, "", ""
+    for patch in (mock.patch.object(requests, "perform_injection", perform), mock.patch.object(checks, "boolean_based_payloads", lambda: _Payloads()),
+                  mock.patch.object(tfb_handler, "_oracle_payloads", lambda: _Payloads()), mock.patch.object(tfb_handler, "_oracle_shapes", lambda: (False,)),
+                  mock.patch.object(checks, "comparison_baseline", lambda *args: _page("")), mock.patch.object(checks, "sink_boundaries", lambda: ([""], [""], [";"])),
+                  mock.patch.object(checks, "chainable_separators", lambda separators: separators), mock.patch.object(checks, "prime_whitespace_tampers", lambda: None),
+                  mock.patch.object(checks, "unexploitable_point", lambda *args, **kwargs: None), mock.patch.object(checks, "injection_process", lambda *args, **kwargs: None),
+                  mock.patch.object(checks, "confirm_boundary", self._confirm), mock.patch.object(settings, "print_data_to_stdout", lambda text: None),
+                  mock.patch.object(handler, "_announce_technique", lambda *args: None),
+                  mock.patch.object(handler, "_boundary_combinations", lambda *args, **kwargs: iter([(" ", "", "", ";")]))):
+      patch.start()
+      self.addCleanup(patch.stop)
+
+  class _Confirmed(Exception):
+    pass
+
+  def _confirm(self, *args):
+    raise self._Confirmed()
+
+  def _boolean(self):
+    try:
+      self.handler.do_boolean_based_process("http://t/?p=1", 1, "f", "GET", "blind", "boolean-based")
+    except self._Confirmed:
+      return True
+    return False
+
+  def _tempfile(self):
+    return self.tfb._calibrate_file_oracle(";", "", "", " ", "GET", "http://t/", "p", "/tmp/f", "TAGXYZ")[0] is not None
+
+  def test_it_is_confirmed_on_both_techniques(self):
+    for name, value in self.NAMED:
+      setattr(menu.options, name, value)
+      self.assertEqual((True, True), (self._boolean(), self._tempfile()), name)
+      setattr(menu.options, name, None)
+
+  def test_a_header_that_never_changes_is_not_an_answer(self):
+    self.answers = False
+    for name, value in self.NAMED:
+      setattr(menu.options, name, value)
+      self.assertEqual((False, False), (self._boolean(), self._tempfile()), name)
+      setattr(menu.options, name, None)
+
+  def test_nor_is_one_the_user_did_not_name(self):
+    self.assertEqual((False, False), (self._boolean(), self._tempfile()))
 
 class AnAnswerIsOnlyWhatSurvivesRewording(_SettingsSnapshot):
   """
@@ -4196,7 +4288,7 @@ class ABooleanFindingIsNotConfirmedOnADigestOfTheQuestion(_SettingsSnapshot):
       mock.patch.object(settings, "print_data_to_stdout", lambda text: None),
       mock.patch.object(handler, "_announce_technique", lambda *args: None),
       mock.patch.object(handler, "_boundary_combinations", lambda *args, **kwargs: iter([(" ", "", "", ";")])),
-      mock.patch.object(bb_injector, "page_of", lambda payload, prefix, suffix, *args: (page(payload), 200, "p", prefix, suffix, payload)),
+      mock.patch.object(bb_injector, "page_of", lambda payload, prefix, suffix, *args: (page(payload), 200, "p", prefix, suffix, payload, None)),
       mock.patch.object(bb_injector, "answer", lambda payload, *args: (checks.boolean_oracle(page(payload), 200), "p")),
     ]
     for patch in self._patches:
@@ -4491,7 +4583,7 @@ class AFalseAnswerLikeTheBaselineIsNoAnswerOnlyBehindTheValue(unittest.TestCase)
       mock.patch.object(checks, "injection_process", lambda *args, **kwargs: None),
       mock.patch.object(handler, "_announce_technique", lambda *args: None),
       mock.patch.object(handler, "_boundary_combinations", lambda *args, **kwargs: iter([(" ", "", "", ";")])),
-      mock.patch.object(bb_injector, "page_of", lambda payload, prefix, suffix, *args: ("the page as it arrived", 200, "p", prefix, suffix, payload)),
+      mock.patch.object(bb_injector, "page_of", lambda payload, prefix, suffix, *args: ("the page as it arrived", 200, "p", prefix, suffix, payload, None)),
     ]
     for patch in self._patches:
       patch.start()

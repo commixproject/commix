@@ -867,8 +867,8 @@ def do_boolean_based_process(url, timesec, filename, http_request_method, inject
     if not payload:
       return None
     vuln_parameter = ""
-    page_true, code_true, vuln_parameter, prefix, suffix, reported_payload = injector.page_of(payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
-    page_false, code_false, vuln_parameter, prefix, suffix, _ = injector.page_of(payloads.decision(separator, TAG, len(TAG), holds=False), prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
+    page_true, code_true, vuln_parameter, prefix, suffix, reported_payload, headers_true = injector.page_of(payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
+    page_false, code_false, vuln_parameter, prefix, suffix, _, headers_false = injector.page_of(payloads.decision(separator, TAG, len(TAG), holds=False), prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
     if not checks.boolean_oracle_given():
       # A false answer that reads exactly like the page the parameter's own value returns means the
       # payload changed nothing at all, whatever the two probes look like beside each other.
@@ -921,9 +921,9 @@ def do_boolean_based_process(url, timesec, filename, http_request_method, inject
       if not checks.calibrate_boolean_oracle(page_true, page_false, code_true, code_false):
         return None
     # Asked both ways round, because a page that says yes to anything is not answering the question.
-    if checks.boolean_oracle(page_true, code_true) is not True:
+    if checks.boolean_oracle(page_true, code_true, headers=headers_true) is not True:
       return None
-    if checks.boolean_oracle(page_false, code_false) is not False:
+    if checks.boolean_oracle(page_false, code_false, headers=headers_false) is not False:
       return None
     # A true answer that comes back blocked while the false one is served is the protection talking,
     # not the target - a real finding reproduces the page the parameter already returns.
@@ -957,11 +957,12 @@ def do_boolean_based_process(url, timesec, filename, http_request_method, inject
       fresh_payload = payloads.decision(separator, fresh_tag, len(fresh_tag), holds=holds)
       if not fresh_payload:
         break
-      fresh.append(injector.page_of(fresh_payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)[:2])
+      answered = injector.page_of(fresh_payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
+      fresh.append((answered[0], answered[1], answered[-1]))
     # Only what the reworded pair gives back the same way is read from here on.
     reworded = len(fresh) < 2 or checks.answers_survive_rewording(fresh[0][0], fresh[1][0])
-    for holds, (fresh_page, fresh_code) in zip((True, False), fresh):
-      if not reworded or checks.boolean_oracle(fresh_page, fresh_code) is not holds:
+    for holds, (fresh_page, fresh_code, fresh_headers) in zip((True, False), fresh):
+      if not reworded or checks.boolean_oracle(fresh_page, fresh_code, headers=fresh_headers) is not holds:
         # Said once for the sweep: on a page that echoes what it is given, every boundary is turned away for the same reason.
         if not echo_said:
           echo_said.append(True)

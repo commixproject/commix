@@ -66,8 +66,9 @@ Define HTTP User-Agent header.
 def defined_http_headers(url):
   # Note that headers of the user's own are going onto every request.
   def extra_headers():
-    if any((menu.options.header, menu.options.headers)):
-      settings.EXTRA_HTTP_HEADERS = True
+    # Said afresh for every target: one of an API description may carry headers and the next none.
+    settings.EXTRA_HTTP_HEADERS = any((menu.options.header, menu.options.headers))
+    if settings.EXTRA_HTTP_HEADERS:
       if settings.VERBOSITY_LEVEL != 0:
         debug_msg = "Setting extra HTTP headers."
         settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))  
@@ -214,7 +215,7 @@ def init_request(url, http_request_method):
   # for the others then went along to the first one - read again for the one in hand.
   if menu.options.load_cookies and not menu.options.live_cookies and \
      (settings.MULTI_TARGETS or settings.CRAWLING or menu.options.requestfile or menu.options.logfile):
-    menu.options.cookie = cookies.load_cookies(url, strict=False)
+    menu.options.cookie = cookies.merged(cookies.load_cookies(url, strict=False), settings.USER_COOKIE)
   defined_http_headers(url)
   # Before anything is sent to it: a name that does not resolve is said to be one, not a dropped connection.
   checks.check_connection(url)
@@ -455,6 +456,7 @@ def init_injection(url):
   settings.WRITABLE_DIR_ATTEMPT_SAID = False
   settings.WEB_ROOT_CATEGORY_LABEL = ""
   settings.JWT_CHECKED = False
+  settings.JWT_KID_COOKIE = None
   if not settings.USER_APPLIED_WEB_ROOT:
     menu.options.web_root = False
 

@@ -41,6 +41,24 @@ def _measuring_payload(separator, target_os):
   from src.core.techniques.time_based import tb_payloads
   return tb_payloads.get_length(separator, "id", 1, 5, "GET") or stage(separator, target_os=target_os)
 
+import copy
+
+from src.core.parse import cmdline as menu
+
+def _copied(value):
+  try:
+    return copy.deepcopy(value)
+  except TypeError:
+    return value
+
+def setUpModule():
+  global _KEPT
+  _KEPT = [(scope, dict((name, _copied(value)) for name, value in vars(scope).items() if scope is menu.options or name.lstrip("_").isupper())) for scope in (settings, menu.options)]
+
+def tearDownModule():
+  for scope, kept in _KEPT:
+    vars(scope).update(kept)
+
 class TamperSeparators(unittest.TestCase):
   # 'xforwardedfor' rewrites the request's headers, not the payload, so it takes no payload at all.
   NOT_A_PAYLOAD_REWRITE = ("xforwardedfor",)

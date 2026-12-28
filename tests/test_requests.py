@@ -394,6 +394,13 @@ class ACookiesFileIsReadForTheSiteItIsSentTo(unittest.TestCase):
     self.assertEqual("one=1", cookies._parse_netscape_format(content, "http://127.0.0.1:18091/x"))
     self.assertEqual("two=2", cookies._parse_netscape_format(content, "http://other.example/x"))
 
+  def test_two_sets_of_cookies_are_sent_as_one(self):
+    from src.core.requests import cookies
+    for given, winning, sent in (("lang=el", "sid=good; ", "lang=el; sid=good"), ("sid=old; lang=el", "sid=good", "lang=el; sid=good"),
+                                 (None, "sid=good; ", "sid=good"), ("lang=el", None, "lang=el"), (None, None, None), ("", "", None),
+                                 ("a=1=2; flag; b=", "c=x y", "a=1=2; flag; b=; c=x y"), ("SID=1", "sid=2", "SID=1; sid=2"), ("a=1; a=2", "b=3", "a=1; a=2; b=3")):
+      self.assertEqual(sent, cookies.merged(given, winning), (given, winning))
+
   def test_a_file_with_nothing_for_one_target_does_not_stop_the_run(self):
     import os, tempfile
     from src.core.requests import cookies
@@ -1868,6 +1875,12 @@ class ARequestSentAsideIsRecordedLikeAnyOther(unittest.TestCase):
     self.assertIn("HTTP request [#1]:", open(menu.options.traffic_file).read())
     self.assertEqual([("POST", 200)], [(entry["request"]["method"], entry["response"]["status"]) for entry in self.har.ENTRIES])
     self.assertTrue(menu.options.cookie.startswith("sess=ok"))
+
+  def test_the_cookies_of_the_user_go_along_with_the_ones_of_the_login(self):
+    menu.options.auth_url, menu.options.auth_data = self.base + "/login", "user=u&pass=p"
+    menu.options.cookie = "lang=el; sess=old"
+    self.authentication.authentication_process("GET").close()
+    self.assertEqual("lang=el; sess=ok", menu.options.cookie)
 
   def test_nothing_is_read_ahead_when_nothing_records(self):
     menu.options.traffic_file = menu.options.har = None

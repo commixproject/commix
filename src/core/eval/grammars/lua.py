@@ -184,4 +184,7 @@ COMPARISON = {"-le": "<=", "-ge": ">=", "-lt": "<", "-gt": ">", "-eq": "==", "-n
 # What ends a statement, where the boundary being tested can carry one.
 TERMINATOR = ";"
 
+# A space as one of this language's own strings can also spell it.
+ESCAPED_SPACE = "\\032"
+
 # eof

@@ -96,20 +96,22 @@ def _calibrate_file_oracle(separator, prefix, suffix, whitespace, http_request_m
       continue
     # Unresolved on the way in - like the delay-based confirmation this replaces, the parameter is
     # whatever the first request lands on, discovered rather than given.
-    page_true, code_true, vuln_parameter, prefix, suffix, reported_payload_true = bb_injector.page_of(payload_true, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
-    page_false, code_false, vuln_parameter, prefix, suffix, _ = bb_injector.page_of(payload_false, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
+    page_true, code_true, vuln_parameter, prefix, suffix, reported_payload_true, headers_true = bb_injector.page_of(payload_true, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
+    page_false, code_false, vuln_parameter, prefix, suffix, _, headers_false = bb_injector.page_of(payload_false, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
     # A false answer that reads exactly like the unmodified page means the payload changed nothing
     # at all - but only where nothing is ever printed either way (the bare test). The shape that
     # prints a marker on a true answer is built so the false answer looks like that same baseline
     # on purpose, so this would throw away the one signal it is there for.
-    if not settings.BOOLEAN_PRINTED_STATE and checks.comparable_page(page_false or "") == checks.comparable_page(checks.comparison_baseline(url, http_request_method)):
-      continue
-    if not checks.calibrate_boolean_oracle(page_true, page_false, code_true, code_false):
-      continue
+    # An answer the user named is read as named, and may stand where the two pages are the same.
+    if not checks.boolean_oracle_given():
+      if not settings.BOOLEAN_PRINTED_STATE and checks.comparable_page(page_false or "") == checks.comparable_page(checks.comparison_baseline(url, http_request_method)):
+        continue
+      if not checks.calibrate_boolean_oracle(page_true, page_false, code_true, code_false):
+        continue
     # Asked both ways round, because a page that says yes to anything is not answering the question.
-    if checks.boolean_oracle(page_true, code_true) is not True:
+    if checks.boolean_oracle(page_true, code_true, headers=headers_true) is not True:
       continue
-    if checks.boolean_oracle(page_false, code_false) is not False:
+    if checks.boolean_oracle(page_false, code_false, headers=headers_false) is not False:
       continue
     # Asked once more, because a page that moves on its own can answer either way by itself - this
     # is what tells a real branch apart from noise the diff ratio alone cannot.
@@ -121,12 +123,12 @@ def _calibrate_file_oracle(separator, prefix, suffix, whitespace, http_request_m
     fresh = []
     for holds in (True, False):
       fresh_payload = _oracle_payloads().oracle_decision(separator, fresh_tag, len(fresh_tag), OUTPUT_TEXTFILE, holds=holds)
-      fresh_page, fresh_code, vuln_parameter, prefix, suffix, _ = bb_injector.page_of(fresh_payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
-      fresh.append((fresh_page, fresh_code))
+      fresh_page, fresh_code, vuln_parameter, prefix, suffix, _, fresh_headers = bb_injector.page_of(fresh_payload, prefix, suffix, whitespace, http_request_method, url, vuln_parameter)
+      fresh.append((fresh_page, fresh_code, fresh_headers))
     # Only what the reworded pair gives back the same way is read from here on.
     if not checks.answers_survive_rewording(fresh[0][0], fresh[1][0]):
       continue
-    if checks.boolean_oracle(fresh[0][0], fresh[0][1]) is not True or checks.boolean_oracle(fresh[1][0], fresh[1][1]) is not False:
+    if checks.boolean_oracle(fresh[0][0], fresh[0][1], headers=fresh[0][2]) is not True or checks.boolean_oracle(fresh[1][0], fresh[1][1], headers=fresh[1][2]) is not False:
       continue
     return bb_handler.Channel(separator, prefix, suffix, whitespace, http_request_method, url, vuln_parameter), vuln_parameter, reported_payload_true
 

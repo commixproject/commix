@@ -17,6 +17,7 @@ import doctest
 import importlib
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from urllib.parse import unquote
@@ -243,17 +244,38 @@ class ASpaceInsideQuotesStaysOne(_State):
     self._patch(settings, "EVAL_BASED_STATE", False)
     self.assertEqual("x=\"a b $(echo\tc\t'd e') `echo\tf`\"", self._rewritten("x=\"a b $(echo c 'd e') `echo f`\""))
 
+  # How a language that has a spelling of its own for the space writes one inside a double-quoted string.
+  ESCAPED = {"python": "\\x20", "perl": "\\x20", "lua": "\\032"}
+
   def test_in_a_string_of_the_language(self):
     for language in self.LANGUAGES:
       grammar = self._in(language)
       for cmd, _ in self.COMMANDS:
         payload = grammar.run(cmd)
-        self.assertEqual(payload, self._rewritten(payload), language)
+        self.assertEqual(payload, self._rewritten(payload).replace(self.ESCAPED.get(language, " "), " "), language)
+
+  def test_a_string_read_with_its_escapes_carries_no_space(self):
+    for language, escaped in self.ESCAPED.items():
+      self._in(language)
+      self.assertEqual("f(\"a" + escaped + "b\")\t.\t'c d'", self._rewritten("f(\"a b\") . 'c d'"), language)
+
+  def test_the_language_reads_the_escape_back_as_the_space(self):
+    for language, written in (("python", "import sys; sys.stdout.write(%s)"), ("perl", "print %s"), ("lua", "io.write(%s)")):
+      program = shutil.which("python3" if language == "python" else language)
+      if not program:
+        continue
+      self._in(language)
+      for text in ("a b  c", " a ", "1 23 4"):
+        payload = self._rewritten("\"" + text + "\"")
+        self.assertNotIn(" ", payload)
+        ran = subprocess.run([program, "-c" if language == "python" else "-e", written % payload], stdout=subprocess.PIPE)
+        self.assertEqual(text, ran.stdout.decode(), language)
 
   def test_a_gap_of_the_language_is_still_rewritten(self):
     for language in self.LANGUAGES:
       self._in(language)
-      self.assertEqual("1\tand\t'a b'\tor\t\"c \\\" d\"\t!", self._rewritten("1 and 'a b' or \"c \\\" d\" !"))
+      blank = self.ESCAPED.get(language, " ")
+      self.assertEqual("1\tand\t'a b'\tor\t\"c" + blank + "\\\"" + blank + "d\"\t!", self._rewritten("1 and 'a b' or \"c \\\" d\" !"))
 
   def test_python_runs_the_command_that_was_given(self):
     grammar = self._in("python")
@@ -281,7 +303,7 @@ class ASpaceInsideQuotesStaysOne(_State):
     for language in self.LANGUAGES:
       grammar = self._in(language)
       payload = grammar.run(cmd)
-      self.assertEqual(payload, self._rewritten(payload), language)
+      self.assertEqual(payload, self._rewritten(payload).replace(self.ESCAPED.get(language, " "), " "), language)
     for language in ("php", "ruby"):
       grammar = self._in(language, with_script=True)
       self._run("/bin/sh", grammar.backtick_command(self._rewritten(grammar.run(cmd))[1:-1]))

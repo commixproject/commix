@@ -25,6 +25,7 @@ from src.core.parse import cmdline as menu
 from src.utils import settings
 from src.utils import session_handler
 from src.core.requests import headers
+from src.core.requests import cookies as cookies_file
 from src.core.requests import redirection
 from src.core.requests import proxy
 from src.utils import common
@@ -74,7 +75,8 @@ def authentication_process(http_request_method):
         cookie_values = cookie.name + "=" + cookie.value + "; "
         cookies += cookie_values
     if len(cookies) != 0 :
-      menu.options.cookie = cookies.rstrip()
+      # The user's own cookies stay beside the ones the login set, which win where both name one.
+      menu.options.cookie = cookies_file.merged(menu.options.cookie, cookies)
       if settings.VERBOSITY_LEVEL != 0:
         info_msg = "The received cookie is "
         info_msg += str(menu.options.cookie) + Style.RESET_ALL + "."

@@ -524,7 +524,8 @@ def validate():
 
   # The file keeps being read as it changes, so what it holds now would only be overwritten.
   if menu.options.load_cookies and not menu.options.live_cookies:
-    menu.options.cookie = cookies.load_cookies()
+    settings.USER_COOKIE = menu.options.cookie
+    menu.options.cookie = cookies.merged(cookies.load_cookies(), settings.USER_COOKIE)
 
   if menu.options.scope:
     try:

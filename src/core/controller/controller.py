@@ -1878,6 +1878,8 @@ def cookie_injection(url, http_request_method, filename, timesec):
       cookie_parameters_list = []
       cookie_parameters_list.append(cookie_parameters)
       cookie_parameters = cookie_parameters_list
+    if settings.JWT_KID_COOKIE:
+      cookie_parameters = [_ for _ in cookie_parameters if parameters.specify_cookie_parameter(_) == settings.JWT_KID_COOKIE]
     do_injection(cookie_parameters, settings.COOKIE, url, http_request_method, filename, timesec)
 
   if settings.COOKIE_INJECTION:
@@ -2085,6 +2087,20 @@ def cookies_checks(url, http_request_method, filename, timesec):
       cookie_injection(url, http_request_method, filename, timesec)
 
 """
+Perform checks over the one cookie carrying a token with a 'kid', with the boundaries every cookie is tested with.
+"""
+def token_cookie_checks(url, http_request_method, filename, timesec):
+  level = settings.INJECTION_LEVEL
+  settings.INJECTION_LEVEL = settings.COOKIE_INJECTION_LEVEL
+  settings.apply_injection_level()
+  settings.COOKIE_INJECTION = True
+  try:
+    cookies_checks(url, http_request_method, filename, timesec)
+  finally:
+    settings.INJECTION_LEVEL = level
+    settings.apply_injection_level()
+
+"""
 Perform checks over HTTP Headers parameters.
 """
 def headers_checks(url, http_request_method, filename, timesec):
@@ -2232,6 +2248,8 @@ def perform_checks(url, http_request_method, filename):
       if cookie_check:
         settings.COOKIE_INJECTION = True
         cookies_checks(url, http_request_method, filename, timesec)
+      elif settings.JWT_KID_COOKIE:
+        token_cookie_checks(url, http_request_method, filename, timesec)
 
       # Whether a standard header was asked for by name, under any of the names it answers to.
       header_found = checks.any_header_named(settings.TESTABLE_PARAMETERS_LIST)

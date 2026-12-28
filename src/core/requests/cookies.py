@@ -64,6 +64,15 @@ def _parse_netscape_format(content, url=None):
   return (settings.COOKIE_PARAM_DELIMITER + settings.SINGLE_WHITESPACE).join(cookies)
 
 """
+Two sets of cookies as one header, the second one's value standing where both name the same cookie.
+"""
+def merged(cookie, winning):
+  pairs = lambda value: [_.strip() for _ in (value or "").split(settings.COOKIE_PARAM_DELIMITER) if _.strip()]
+  name = lambda pair: pair.split("=", 1)[0].strip()
+  named = [name(pair) for pair in pairs(winning)]
+  return (settings.COOKIE_PARAM_DELIMITER + settings.SINGLE_WHITESPACE).join([_ for _ in pairs(cookie) if name(_) not in named] + pairs(winning)) or None
+
+"""
 Load the cookies of a Netscape/wget file, as given with the '--load-cookies' option.
 """
 def load_cookies(url=None, strict=True):
@@ -126,7 +135,7 @@ def cookie_under_test(name):
     level = max(settings.INJECTION_LEVEL, int(menu.options.level or 0))
   except (TypeError, ValueError):
     level = settings.INJECTION_LEVEL
-  return bool(checks.parameter_named(name, settings.TESTABLE_PARAMETERS_LIST) or settings.COOKIE_INJECTION or
+  return bool(checks.parameter_named(name, settings.TESTABLE_PARAMETERS_LIST) or settings.COOKIE_INJECTION or name == settings.JWT_KID_COOKIE or
               settings.INJECTION_MARKER_LOCATION.COOKIE or level >= settings.COOKIE_INJECTION_LEVEL)
 
 """

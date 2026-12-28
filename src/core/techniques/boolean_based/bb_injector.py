@@ -118,14 +118,14 @@ def page_of(payload, prefix, suffix, whitespace, http_request_method, url, vuln_
     # The status goes back either way, for calibration to say what told the two answers apart; the
     # answer is read by it only under '--code'.
     code = getattr(stability.last_http_error(), "code", None)
-    return ("" if _answered_with_error() is not None else None), code, vuln_parameter, prefix, suffix, sent_payload
+    return ("" if _answered_with_error() is not None else None), code, vuln_parameter, prefix, suffix, sent_payload, None
   try:
     # The payload's own text is taken back out of the answer: a page that echoes what it was given
     # differs between two questions because of the questions, not because of what ran.
     page = checks.remove_reflected_values(checks.decode_page_body(response.read(), response), payload)
-    return page, response.getcode(), vuln_parameter, prefix, suffix, sent_payload
+    return page, response.getcode(), vuln_parameter, prefix, suffix, sent_payload, response.info()
   except Exception:
-    return None, None, vuln_parameter, prefix, suffix, sent_payload
+    return None, None, vuln_parameter, prefix, suffix, sent_payload, None
 
 """
 Run a command and hand back what it printed, read a byte at a time off the page.

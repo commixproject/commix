@@ -33,7 +33,7 @@ SPEC = {"swagger": "2.0", "info": {"title": "t", "version": "1"}, "host": "h", "
         "paths": {"/ping": {"get": {"parameters": [{"name": "addr", "in": "query", "type": "string"}]}},
                   "/other": {"get": {"parameters": [{"name": "q", "in": "query", "type": "string"}]}}}}
 OPTIONS_STATE = ("openapi", "openapi_base", "openapi_tags", "scope", "method", "proxy", "ignore_proxy", "tor",
-                 "cookie", "agent", "header", "headers", "auth_type", "auth_cred", "random_agent", "mobile", "har")
+                 "cookie", "agent", "header", "headers", "host", "referer", "auth_type", "auth_cred", "random_agent", "mobile", "har")
 SETTINGS_STATE = ("SKIPPED_OUT_OF_SCOPE", "MULTI_REQUEST_TARGETS", "PROXY_SCHEME", "EXTRA_HTTP_HEADERS",
                   "USER_AGENT_SETTLED", "BROWSER_LIKE_HEADERS", "REDIRECT_CODE")
 
@@ -275,6 +275,23 @@ class ARedirectedSpecificationIsFollowedAsTheRunsOwnRequests(_ASpecification):
   def test_the_first_target_is_not_taken_for_redirected(self):
     openapi._read_specification()
     self.assertEqual("", settings.REDIRECT_CODE)
+
+class TheHeadersOfOneOperationAreNotLookedForInTheNext(_ASpecification):
+  """
+  An operation without headers or a body, coming after one that has them, ended with an error instead of
+  being tested: the run went on expecting the headers of the one before it.
+  """
+  def test_each_target_says_afresh_whether_it_carries_any(self):
+    from src.core import main
+    from src.thirdparty.six.moves import urllib as _urllib
+    menu.options.host = menu.options.referer = None
+    for given in ({"header": "X-Name: a"}, {}, {"headers": "X-Name: b\\nX-Other: c"}, {}, {}):
+      menu.options.header, menu.options.headers = given.get("header"), given.get("headers")
+      main.defined_http_headers("http://h/api")
+      self.assertEqual(bool(given), settings.EXTRA_HTTP_HEADERS)
+      sent = _urllib.request.Request("http://h/api")
+      headers.do_check(sent)
+      self.assertEqual("".join(given.values())[8:9] or None, sent.get_header("X-name"))
 
 class RelativeServersHangOffWhereTheDocumentWasFound(ARedirectedSpecificationIsFollowedAsTheRunsOwnRequests):
   """
