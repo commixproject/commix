@@ -1429,8 +1429,6 @@ A 'Cookie', 'User-Agent', 'Referer' or 'Host' given as an extra header is what t
 name would have sent, so it is sent as that option - the option itself, if given too, wins.
 """
 def carry_named_headers(options):
-  # Whether the option itself was given, read once so that a later header of the same name still
-  # replaces an earlier one, as it does among the extra headers that have no option of their own.
   given = {}
   for extra_header in (options.headers or options.header or "").split(settings.END_LINE.ESCAPED_LF):
     name, _, value = extra_header.partition(":")
