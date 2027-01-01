@@ -427,6 +427,21 @@ class ACookiesFileIsReadForTheSiteItIsSentTo(unittest.TestCase):
     content = self._file((".example", "TRUE", "/", "FALSE", "0", "sid", "z"))
     self.assertEqual("sid=z", cookies._parse_netscape_format(content))
 
+  def test_a_host_only_cookie_is_not_sent_to_a_subdomain(self):
+    from src.core.requests import cookies
+    content = self._file(("example.com", "FALSE", "/", "FALSE", "0", "hostonly", "h"),
+                         ("example.com", "TRUE", "/", "FALSE", "0", "domainwide", "d"))
+    self.assertEqual("domainwide=d", cookies._parse_netscape_format(content, "http://www.example.com/x"))
+    self.assertEqual("hostonly=h; domainwide=d", cookies._parse_netscape_format(content, "http://example.com/x"))
+
+  def test_a_cookie_path_matches_whole_folders_only(self):
+    from src.core.requests import cookies
+    content = self._file(("127.0.0.1", "FALSE", "/admin", "FALSE", "0", "admin", "a"))
+    self.assertEqual("admin=a", cookies._parse_netscape_format(content, "http://127.0.0.1/admin"))
+    self.assertEqual("admin=a", cookies._parse_netscape_format(content, "http://127.0.0.1/admin/panel"))
+    self.assertEqual("", cookies._parse_netscape_format(content, "http://127.0.0.1/administrator"))
+    self.assertEqual("", cookies._parse_netscape_format(content, "http://127.0.0.1/admin2"))
+
 class AScriptIsMinedOnlyFromTheSiteItIsOn(unittest.TestCase):
   def test_an_address_that_merely_contains_the_site_s_name_is_not_the_site(self):
     from src.core.requests import mining

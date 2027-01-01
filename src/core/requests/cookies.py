@@ -54,10 +54,15 @@ def _parse_netscape_format(content, url=None):
       if fields[4].isdigit() and 0 < int(fields[4]) < time.time():
         continue
       domain = fields[0].lstrip(".").lower()
-      if hosts and domain and not any(_ == domain or _.endswith("." + domain) for _ in hosts):
+      subdomains = fields[1].strip().upper() == "TRUE"
+      if hosts and domain and not any(_ == domain or (subdomains and _.endswith("." + domain)) for _ in hosts):
         continue
-      if hosts and fields[2] and not (target.path or "/").startswith(fields[2]):
-        continue
+      cookie_path = fields[2]
+      if hosts and cookie_path:
+        request_path = target.path or "/"
+        if request_path != cookie_path and not (request_path.startswith(cookie_path) and
+                                                (cookie_path.endswith("/") or request_path[len(cookie_path):len(cookie_path) + 1] == "/")):
+          continue
       if hosts and fields[3].upper() == "TRUE" and target.scheme != "https":
         continue
       cookies.append(fields[5] + "=" + fields[6])
