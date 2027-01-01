@@ -1131,6 +1131,8 @@ def injection_process(url, check_parameter, http_request_method, filename, times
         carried = getattr(menu.options, option, None)
         if carried and settings.TESTABLE_VALUE in str(carried):
           setattr(menu.options, option, str(carried).replace(settings.TESTABLE_VALUE, decoded))
+      if settings.CUSTOM_HEADER_INJECTION:
+        settings.CUSTOM_HEADER_VALUE = settings.CUSTOM_HEADER_VALUE.replace(settings.TESTABLE_VALUE, decoded)
       url = url.replace(settings.TESTABLE_VALUE, decoded)
       settings.TESTABLE_VALUE = decoded
 
@@ -2101,6 +2103,23 @@ def token_cookie_checks(url, http_request_method, filename, timesec):
     settings.apply_injection_level()
 
 """
+Perform checks over the one extra header carrying a token with a 'kid', with the boundaries a cookie is tested with.
+"""
+def token_header_checks(url, http_request_method, filename, timesec):
+  level = settings.INJECTION_LEVEL
+  settings.INJECTION_LEVEL = settings.COOKIE_INJECTION_LEVEL
+  settings.apply_injection_level()
+  settings.CUSTOM_HEADERS_NAMES = [settings.JWT_KID_HEADER]
+  kept = (menu.options.header, menu.options.headers, menu.options.auth_cred)
+  try:
+    custom_headers_checks(url, http_request_method, filename, timesec)
+  finally:
+    settings.CUSTOM_HEADERS_NAMES = []
+    menu.options.header, menu.options.headers, menu.options.auth_cred = kept
+    settings.INJECTION_LEVEL = level
+    settings.apply_injection_level()
+
+"""
 Perform checks over HTTP Headers parameters.
 """
 def headers_checks(url, http_request_method, filename, timesec):
@@ -2115,12 +2134,12 @@ Perform checks over custom HTTP Headers parameters.
 """
 def custom_headers_checks(url, http_request_method, filename, timesec): 
   for name in range(len(settings.CUSTOM_HEADERS_NAMES)):
-    if settings.ASTERISK_MARKER in settings.CUSTOM_HEADERS_NAMES[name].split(": ")[1] and not settings.CUSTOM_INJECTION_MARKER:
+    if settings.ASTERISK_MARKER in settings.CUSTOM_HEADERS_NAMES[name].split(": ", 1)[1] and not settings.CUSTOM_INJECTION_MARKER:
       settings.CUSTOM_HEADER_INJECTION = False
     else:
-      settings.CUSTOM_HEADER_NAME = settings.CUSTOM_HEADERS_NAMES[name].split(": ")[0]
+      settings.CUSTOM_HEADER_NAME = settings.CUSTOM_HEADERS_NAMES[name].split(": ", 1)[0]
       # A value with more than one marker is one place per marker, each tested in a pass of its own.
-      for value in parameters.header_injection_points(settings.CUSTOM_HEADERS_NAMES[name].split(": ")[1].replace(settings.ASTERISK_MARKER, settings.INJECT_TAG)):
+      for value in parameters.header_injection_points(settings.CUSTOM_HEADERS_NAMES[name].split(": ", 1)[1].replace(settings.ASTERISK_MARKER, settings.INJECT_TAG)):
         header_name = parameters.header_point_name(settings.CUSTOM_HEADER_NAME.lower(), value)
         if checks.another_point_named(header_name, ignore_case=True) or checks.point_skipped(header_name, ignore_case=True):
           continue
@@ -2128,6 +2147,9 @@ def custom_headers_checks(url, http_request_method, filename, timesec):
         settings.HTTP_HEADER = check_parameter = header_name
         settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST.append(check_parameter) if check_parameter not in settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST else settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST
         settings.CUSTOM_HEADER_VALUE = value
+        # Read here, so what the value is written in is recognised before it is tested.
+        if settings.INJECT_TAG not in value or settings.PARAMETER_ENCODINGS.get(header_name) == settings.ENCODING_JWT_KID:
+          parameters.specify_custom_header_parameter(value)
         url, check_parameter = check_for_stored_sessions(url, check_parameter, http_request_method, settings.CUSTOM_HEADER_PLACE)
         try:
           if check_parameter != header_name or not injection_process(url, check_parameter, http_request_method, filename, timesec, settings.CUSTOM_HEADER_PLACE):
@@ -2250,6 +2272,8 @@ def perform_checks(url, http_request_method, filename):
         cookies_checks(url, http_request_method, filename, timesec)
       elif settings.JWT_KID_COOKIE:
         token_cookie_checks(url, http_request_method, filename, timesec)
+      if settings.JWT_KID_HEADER:
+        token_header_checks(url, http_request_method, filename, timesec)
 
       # Whether a standard header was asked for by name, under any of the names it answers to.
       header_found = checks.any_header_named(settings.TESTABLE_PARAMETERS_LIST)

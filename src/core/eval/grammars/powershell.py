@@ -267,4 +267,13 @@ COMPARISON = {"-le": " -le ", "-ge": " -ge ", "-lt": " -lt ", "-gt": " -gt ", "-
 # What ends a statement, where the boundary being tested can carry one.
 TERMINATOR = ";"
 
+# A string of this language, a doubled quote being one of its own characters.
+STRING_SPAN = r"""((?:'[^']*')+|"[^"]*")"""
+
+# The same string with no space written in it: single quotes have no escape for one, so it is joined in as the character.
+def without_spaces(span):
+  if not span.startswith("'") or " " not in span:
+    return span
+  return "(" + "+[char]32+".join("'" + run + "'" for run in span[1:-1].split(" ")) + ")"
+
 # eof

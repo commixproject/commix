@@ -20,9 +20,16 @@ import threading
 import unittest
 from unittest import mock
 
-from tests._testutils import stage
+from tests._testutils import kept_state, stage
 from src.utils import settings
 from src.core.controller import checks
+
+def setUpModule():
+  global _RESTORE
+  _RESTORE = kept_state()
+
+def tearDownModule():
+  _RESTORE()
 from src.core.parse import cmdline as menu
 
 class APercentSequenceInATypedCommandIsSaidNotChanged(unittest.TestCase):
@@ -478,6 +485,9 @@ class TamperDependencies(unittest.TestCase):
   """
   Why a script cannot be applied to the target at hand, or nothing where it can.
   """
+  def setUp(self):
+    self.addCleanup(setattr, settings, "TARGET_OS", settings.TARGET_OS)
+
   def test_a_shell_gate_answers_for_the_settled_operating_system(self):
     settings.TARGET_OS = settings.OS.UNIX
     self.assertIsNone(checks.tamper_dep_unix_only("x"))

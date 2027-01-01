@@ -457,6 +457,7 @@ def init_injection(url):
   settings.WEB_ROOT_CATEGORY_LABEL = ""
   settings.JWT_CHECKED = False
   settings.JWT_KID_COOKIE = None
+  settings.JWT_KID_HEADER = None
   if not settings.USER_APPLIED_WEB_ROOT:
     menu.options.web_root = False
 

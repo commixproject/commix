@@ -171,7 +171,7 @@ class AHeaderValueIsSentAsUtf8AndWithoutLineBreaks(unittest.TestCase):
     value = "curl" + chr(0xff07) + "x"
     requests.user_agent_injection("http://t/a.php", value, settings.HTTPMETHOD.GET)
     self.assertEqual(1, len(self.sent))
-    self.assertEqual(value.encode("utf-8"), self.sent[0].get_header(settings.USER_AGENT.capitalize()).encode("latin-1"))
+    self.assertEqual(value.encode("utf-8"), self.sent[0].get_header(settings.USER_AGENT.capitalize()).encode("utf-8"))
 
   def test_a_latin_1_value_is_sent_as_it_was(self):
     requests.user_agent_injection("http://t/a.php", "curl;id", settings.HTTPMETHOD.GET)
@@ -1248,6 +1248,9 @@ class AProxyOfTheListIsGivenOnlyItsOwnCredentials(unittest.TestCase):
     menu.options.retries, settings.MULTI_TARGETS = 5, False
     settings.PROXY_LIST[:] = [("http", "alice:a1", "127.0.0.1", "18401"), ("http", "bob:b2", "127.0.0.1", "18402"),
                               ("http", None, "127.0.0.1", "18403")]
+    # Counted from here, whatever the tests before it sent.
+    self.addCleanup(setattr, proxy.stability._thread_state, "attempts", proxy.stability.attempts_made())
+    proxy.stability._thread_state.attempts = 0
     settings.PROXY_LIST_INDEX, settings.PROXY_LIST_CRED = 0, None
     proxy.apply_proxy_from_list()
 

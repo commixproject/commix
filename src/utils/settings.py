@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "17"
+REVISION = "18"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1403,6 +1403,9 @@ JWT_CHECKED = False
 
 # The cookie whose token names a 'kid' to test, where the level given leaves cookies out.
 JWT_KID_COOKIE = None
+
+# The extra header whose token names a 'kid' to test, as 'name: value'.
+JWT_KID_HEADER = None
 
 # Put where a token would be, to find out whether the target gates on one at all. Deliberately not a
 # well-formed token - a token that is merely signed wrong is the thing being tested, not the ruler.

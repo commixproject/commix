@@ -14,6 +14,7 @@ For more see the file 'readme/COPYING' for copying permission.
 """
 
 import os
+import re
 import sys
 import glob
 from src.utils import settings
@@ -1414,6 +1415,14 @@ Several headers are one list, whichever of '-H' and '--headers' gave them. A nam
 with the last value, so what a profile adds goes before what the command line says.
 """
 def merge_extra_headers(options, from_config=()):
+  # Headers may be written one to a line too.
+  for dest in ("header", "headers"):
+    if getattr(options, dest):
+      setattr(options, dest, re.sub(r"[\r\n]+", lambda _: settings.END_LINE.ESCAPED_LF, getattr(options, dest).strip("\r\n")))
+  # A line break cannot be part of these, and one is easily left behind by a file or a paste.
+  for dest in ("cookie", "agent", "referer", "host"):
+    if getattr(options, dest):
+      setattr(options, dest, re.sub(r"[\r\n]", "", getattr(options, dest)))
   if options.header and (options.headers or settings.END_LINE.ESCAPED_LF in options.header):
     given = [options.headers, options.header]
     if "header" in from_config and "headers" not in from_config:

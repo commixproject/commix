@@ -236,6 +236,7 @@ def do_GET_check(url, http_request_method):
       if len(settings.TESTABLE_PARAMETERS_LIST) != 0 or \
          len(settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST) != 0 or \
          settings.JWT_KID_COOKIE or \
+         settings.JWT_KID_HEADER or \
          settings.INJECTION_LEVEL == settings.HTTP_HEADER_INJECTION_LEVEL or \
          (settings.INJECTION_LEVEL == settings.COOKIE_INJECTION_LEVEL and menu.options.cookie) or \
          settings.USER_DEFINED_POST_DATA and not settings.IGNORE_USER_DEFINED_POST_DATA:
@@ -850,6 +851,7 @@ def other_places_to_test():
          len(settings.TESTABLE_PARAMETERS_LIST) != 0 or \
          len(settings.CUSTOM_INJECTION_MARKER_PARAMETERS_LIST) != 0 or \
          bool(settings.JWT_KID_COOKIE) or \
+         bool(settings.JWT_KID_HEADER) or \
          settings.INJECTION_LEVEL == settings.HTTP_HEADER_INJECTION_LEVEL or \
          (settings.INJECTION_LEVEL == settings.COOKIE_INJECTION_LEVEL and bool(menu.options.cookie))
 

@@ -671,7 +671,9 @@ def process_custom_injection_data(data, header_list=False):
       if not line.startswith(settings.ACCEPT) and settings.CUSTOM_INJECTION_MARKER_CHAR in line:
         if menu.options.test_parameter is not None and settings.CUSTOM_INJECTION_MARKER is False:
           line = remove_tags(line)
-        line = outside_uploaded_files(line, lambda text: text.replace(settings.CUSTOM_INJECTION_MARKER_CHAR, settings.ASTERISK_MARKER))
+        # In a header, a media range or a quality value is not a marker.
+        kept = settings.PROBLEMATIC_CUSTOM_INJECTION_PATTERNS + "|" if header_list else ""
+        line = outside_uploaded_files(line, lambda text: re.sub(kept + re.escape(settings.CUSTOM_INJECTION_MARKER_CHAR), lambda match: settings.ASTERISK_MARKER if match.group(0) == settings.CUSTOM_INJECTION_MARKER_CHAR else match.group(0), text))
       lines.append(line)
     if not header_list:
       return lines[0]
@@ -5086,6 +5088,8 @@ TAMPER_LANGUAGE_SPAN = r"""(`(?:[^`\\]|\\.)*`|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*
 # The strings are left as they are; a command in PHP's or Ruby's backticks is read out of them, and only its own gaps are rewritten.
 def _tamper_outside_language_strings(payload, transform):
   def rewritten(span):
+    if hasattr(settings.EVAL_GRAMMAR, "without_spaces"):
+      return settings.EVAL_GRAMMAR.without_spaces(span)
     if not span.startswith("`") or not hasattr(settings.EVAL_GRAMMAR, "backtick_command"):
       # The language itself reads its own escape back as the space, so a filter on the character does not see one.
       return span if span.startswith("'") else span.replace(settings.SINGLE_WHITESPACE, getattr(settings.EVAL_GRAMMAR, "ESCAPED_SPACE", settings.SINGLE_WHITESPACE))
@@ -5094,7 +5098,7 @@ def _tamper_outside_language_strings(payload, transform):
     if settings.EVAL_GRAMMAR.backticked(command) != text:
       return "`" + _tamper_outside_shell_quotes(text, transform) + "`"
     return "`" + settings.EVAL_GRAMMAR.backticked(_tamper_outside_shell_quotes(command, transform)) + "`"
-  parts = re.split(TAMPER_LANGUAGE_SPAN, payload)
+  parts = re.split(getattr(settings.EVAL_GRAMMAR, "STRING_SPAN", TAMPER_LANGUAGE_SPAN), payload)
   return "".join(rewritten(part) if index % 2 else transform(part) for index, part in enumerate(parts))
 
 def _tamper_outside_shell_quotes(payload, transform):
@@ -5931,11 +5935,13 @@ def encoding_from_name(name, value):
   name = (name or "").strip().lower()
   value = value or ""
   if name == settings.ENCODING_JWT_KID:
-    data = jwt_audit.parse(value)
+    token = (jwt_audit.find(value) or [value])[0]
+    data = jwt_audit.parse(token)
     # Only a token that names a 'kid' carries anything here - the rest of it is kept as it arrived.
     if not data or "kid" not in data["header"]:
       return None
-    return {"codec": "jwt-kid", "header": data["header"], "token": value}
+    before, _, after = value.partition(token)
+    return {"codec": "jwt-kid", "header": data["header"], "token": token, "before": before, "after": after}
   if name == settings.ENCODING_HEX:
     body = value[2:] if value[:2].lower() == "0x" else value
     return {"codec": "hex", "upper": body.upper() == body and body.lower() != body,
@@ -6035,7 +6041,7 @@ def apply_encoding(value, description):
   if not description:
     return value
   if description.get("codec") == "jwt-kid":
-    return jwt_audit.rewrite_kid(description.get("token") or "", value)
+    return description.get("before", "") + jwt_audit.rewrite_kid(description.get("token") or "", value) + description.get("after", "")
   if description.get("codec") == "hex":
     body = value.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER).hex()
     if description.get("upper"):
@@ -6051,7 +6057,7 @@ def strip_encoding(value, description):
   if not description:
     return value
   if description.get("codec") == "jwt-kid":
-    data = jwt_audit.parse(value)
+    data = jwt_audit.parse((jwt_audit.find(value) or [value])[0])
     return str(data["header"].get("kid", "")) if data else value
   if description.get("codec") == "hex":
     body = value[2:] if description.get("prefixed") else value
@@ -7985,6 +7991,33 @@ def _locate_jwt(url):
   return None, None, None, None
 
 """
+The extra header carrying this token, as 'name: value'.
+"""
+def _jwt_header(option, token):
+  if option == "auth_cred":
+    lines = [settings.AUTHORIZATION + ": Bearer " + menu.options.auth_cred] if str(menu.options.auth_type).lower() == settings.AUTH_TYPE.BEARER else []
+  elif option in ("header", "headers"):
+    lines = getattr(menu.options, option).split(settings.END_LINE.ESCAPED_LF)
+  else:
+    lines = []
+  for line in lines:
+    name, _, value = line.partition(":")
+    if token in value:
+      return name.strip() + ": " + value.strip()
+  return None
+
+"""
+Whether the place carrying the token is one this run tests: not where a marker names another, and not where an option leaves it out.
+"""
+def _jwt_place_tested(place, parameter, option, token):
+  carried = getattr(menu.options, option) if option else ""
+  if settings.CUSTOM_INJECTION_MARKER and token + settings.CUSTOM_INJECTION_MARKER_CHAR not in str(carried):
+    return False
+  if settings.PARAM_FILTER_PLACES and place.upper() not in settings.PARAM_FILTER_PLACES:
+    return False
+  return not (menu.options.param_exclude and any(re.search(menu.options.param_exclude, _, re.I) for _ in (parameter, place)))
+
+"""
 The page the target answers with when the token is this one, or None where the request did not come
 back. The carrier is put back exactly as it was either way - every other check reads it afterwards.
 """
@@ -8118,11 +8151,17 @@ def scan_jwts(url, filename, http_request_method=settings.HTTPMETHOD.GET):
   up by hand - the parameter carrying the token is marked as carrying its 'kid', so every technique
   the run would use goes at that field with the rest of the token kept as it arrived.
   """
-  if "kid" in data["header"] and parameter and is_parameter_testable(parameter) and not named_encoding(parameter, token):
+  header = None if parameter else _jwt_header(option, token)
+  place = settings.CUSTOM_HEADER_PLACE if header else where.split(settings.SINGLE_WHITESPACE)[0]
+  parameter = header.split(":", 1)[0].lower() if header else parameter
+  if "kid" in data["header"] and parameter and is_parameter_testable(parameter) and not named_encoding(parameter, token) and _jwt_place_tested(place, parameter, option, token):
     settings.PARAMETER_ENCODINGS[parameter] = settings.ENCODING_JWT_KID
     # Cookies wait for a higher level, so the one carrying the token is named to be tested at this one.
     if option == "cookie" and settings.INJECTION_LEVEL < settings.COOKIE_INJECTION_LEVEL and not settings.CUSTOM_INJECTION_MARKER:
       settings.JWT_KID_COOKIE = parameter
+    # So does a header, unless the user marked it.
+    elif header and not settings.CUSTOM_INJECTION_MARKER:
+      settings.JWT_KID_HEADER = header
     info_msg = "Testing the '" + parameter + "' parameter as the token's 'kid' from here on."
     settings.print_data_to_stdout(settings.print_info_msg(info_msg))
 

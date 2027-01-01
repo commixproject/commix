@@ -245,7 +245,7 @@ class ASpaceInsideQuotesStaysOne(_State):
     self.assertEqual("x=\"a b $(echo\tc\t'd e') `echo\tf`\"", self._rewritten("x=\"a b $(echo c 'd e') `echo f`\""))
 
   # How a language that has a spelling of its own for the space writes one inside a double-quoted string.
-  ESCAPED = {"python": "\\x20", "perl": "\\x20", "lua": "\\032"}
+  ESCAPED = {"python": "\\x20", "perl": "\\x20", "lua": "\\032", "javascript": "\\x20"}
 
   def test_in_a_string_of_the_language(self):
     for language in self.LANGUAGES:
@@ -260,16 +260,36 @@ class ASpaceInsideQuotesStaysOne(_State):
       self.assertEqual("f(\"a" + escaped + "b\")\t.\t'c d'", self._rewritten("f(\"a b\") . 'c d'"), language)
 
   def test_the_language_reads_the_escape_back_as_the_space(self):
-    for language, written in (("python", "import sys; sys.stdout.write(%s)"), ("perl", "print %s"), ("lua", "io.write(%s)")):
+    for language, written in (("python", "import sys; sys.stdout.write(%s)"), ("perl", "print %s"), ("lua", "io.write(%s)"), ("node", "process.stdout.write(%s)")):
       program = shutil.which("python3" if language == "python" else language)
       if not program:
         continue
-      self._in(language)
+      self._in("javascript" if language == "node" else language)
       for text in ("a b  c", " a ", "1 23 4"):
         payload = self._rewritten("\"" + text + "\"")
         self.assertNotIn(" ", payload)
         ran = subprocess.run([program, "-c" if language == "python" else "-e", written % payload], stdout=subprocess.PIPE)
         self.assertEqual(text, ran.stdout.decode(), language)
+
+  # Single quotes have no escape for the space here, so the string is joined out of the pieces around it.
+  def test_a_string_of_powershell_is_joined(self):
+    grammar = self._in("powershell")
+    space = "'+[char]32+'"
+    for given, written in (("f('a b')", "f(('a" + space + "b'))"), ("'it''s a' 'b'", "('it''s" + space + "a')\t'b'"), ("' '", "('" + space + "')"), ("\"a b\" 'c'", "\"a b\"\t'c'")):
+      self.assertEqual(written, self._rewritten(given))
+    for cmd, _ in self.COMMANDS:
+      payload = self._rewritten(grammar.run(cmd))
+      self.assertNotIn(" ", payload)
+      self.assertEqual(grammar.run(cmd).count(" "), payload.count("[char]32") + payload.count("\t"), cmd)
+
+  def test_powershell_reads_the_pieces_back_as_the_string(self):
+    program = shutil.which("pwsh")
+    if not program:
+      self.skipTest("no PowerShell here")
+    self._in("powershell")
+    for text in ("a b  c", " a ", "it's a"):
+      ran = subprocess.run([program, "-NoProfile", "-Command", "[Console]::Write(" + self._rewritten("'" + text.replace("'", "''") + "'") + ")"], stdout=subprocess.PIPE)
+      self.assertEqual(text, ran.stdout.decode())
 
   def test_a_gap_of_the_language_is_still_rewritten(self):
     for language in self.LANGUAGES:

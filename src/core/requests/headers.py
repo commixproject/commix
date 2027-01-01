@@ -540,15 +540,14 @@ def from_requested_host(request, response):
     return True
 
 """
-A header read from a captured request goes out as the bytes it was captured with, which need not be text.
+A header goes out as UTF-8, or as the bytes it was captured with, which need not be text.
 """
 class captured_headers(_urllib.request.BaseHandler):
   def http_request(self, request):
-    if menu.options.requestfile or menu.options.logfile or settings.in_side_request("safe_request") or settings.in_side_request("second_order"):
-      for headers in (request.headers, request.unredirected_hdrs):
-        for name, value in headers.items():
-          if isinstance(value, str) and not value.isascii():
-            headers[name] = value.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
+    for headers in (request.headers, request.unredirected_hdrs):
+      for name, value in headers.items():
+        if isinstance(value, str) and not value.isascii():
+          headers[name] = value.encode(settings.DEFAULT_CODEC, errors=settings.RAW_BYTE_HANDLER)
     return request
 
   https_request = http_request
@@ -1138,7 +1137,9 @@ def do_check(request, safe=False):
       err_msg = "HTTP authentication type value must be Basic, Digest, Bearer or PKI."
       settings.print_data_to_stdout(settings.print_critical_msg(err_msg))
       raise SystemExit(settings.EXIT_FAILURE)
-    if menu.options.auth_type.lower() == settings.AUTH_TYPE.BEARER:
+    if settings.CUSTOM_HEADER_INJECTION and settings.CUSTOM_HEADER_NAME.lower() == settings.AUTHORIZATION.lower():
+      pass
+    elif menu.options.auth_type.lower() == settings.AUTH_TYPE.BEARER:
       request.add_header(settings.AUTHORIZATION, "Bearer " + menu.options.auth_cred.strip())
     elif menu.options.auth_type.lower() == settings.AUTH_TYPE.BASIC:
       b64_string = encodebytes(menu.options.auth_cred.encode(settings.DEFAULT_CODEC)).decode().replace(settings.END_LINE.LF, '')
@@ -1165,7 +1166,7 @@ def do_check(request, safe=False):
     if settings.END_LINE.ESCAPED_LF in extra_headers:
       extra_headers = extra_headers.split(settings.END_LINE.ESCAPED_LF)
       # Remove empty strings and "Content-Length"
-      extra_headers = [x for x in extra_headers if settings.CONTENT_LENGTH not in x]
+      extra_headers = [x for x in extra_headers if x.split(":", 1)[0].strip().lower() != settings.CONTENT_LENGTH.lower()]
     else:
       tmp_extra_header = []
       tmp_extra_header.append(extra_headers)

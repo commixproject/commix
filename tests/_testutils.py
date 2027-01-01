@@ -13,6 +13,7 @@ the Free Software Foundation, either version 3 of the License, or
 For more see the file 'readme/COPYING' for copying permission.
 """
 
+import copy
 import os
 import sys
 import glob
@@ -23,6 +24,22 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.argv = ["commix.py"]
 
 from src.utils import settings
+
+"""
+What the settings and the options were, to be put back once the tests that change them are done.
+"""
+def kept_state():
+  from src.core.parse import cmdline as menu
+  def copied(value):
+    try:
+      return copy.deepcopy(value)
+    except TypeError:
+      return value
+  kept = [(scope, dict((name, copied(value)) for name, value in vars(scope).items() if scope is menu.options or name.lstrip("_").isupper())) for scope in (settings, menu.options)]
+  def restore():
+    for scope, values in kept:
+      vars(scope).update((name, copied(value)) for name, value in values.items())
+  return restore
 
 # Every separator a payload can be built on, and the ones awk reads between its own statements.
 SEPARATORS = (";", "&", "&&", settings.END_LINE.LF)

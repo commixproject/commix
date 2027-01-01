@@ -22,7 +22,7 @@ import inspect
 import importlib
 import unittest
 
-from tests._testutils import SEPARATORS, stage, tamper_modules, separators_in
+from tests._testutils import SEPARATORS, stage, tamper_modules, separators_in, kept_state
 from src.utils import settings
 
 # The scripts that cannot write their rewrite without an operator of their own, and why.
@@ -41,25 +41,20 @@ def _measuring_payload(separator, target_os):
   from src.core.techniques.time_based import tb_payloads
   return tb_payloads.get_length(separator, "id", 1, 5, "GET") or stage(separator, target_os=target_os)
 
-import copy
-
-from src.core.parse import cmdline as menu
-
-def _copied(value):
-  try:
-    return copy.deepcopy(value)
-  except TypeError:
-    return value
-
 def setUpModule():
-  global _KEPT
-  _KEPT = [(scope, dict((name, _copied(value)) for name, value in vars(scope).items() if scope is menu.options or name.lstrip("_").isupper())) for scope in (settings, menu.options)]
+  global _RESTORE
+  _RESTORE = kept_state()
 
 def tearDownModule():
-  for scope, kept in _KEPT:
-    vars(scope).update(kept)
+  _RESTORE()
 
-class TamperSeparators(unittest.TestCase):
+# Every test starts from the same settings, whichever ran before it.
+class _FromTheSameState(unittest.TestCase):
+  def run(self, result=None):
+    _RESTORE()
+    return super(_FromTheSameState, self).run(result)
+
+class TamperSeparators(_FromTheSameState):
   # 'xforwardedfor' rewrites the request's headers, not the payload, so it takes no payload at all.
   NOT_A_PAYLOAD_REWRITE = ("xforwardedfor",)
 
@@ -168,7 +163,7 @@ class TamperSeparators(unittest.TestCase):
       before, after = separators_in(payload), separators_in(tampered)
       self.assertEqual(before, after, "randomcase changed the separator count under " + repr(separator))
 
-class EvalTamperSeparators(unittest.TestCase):
+class EvalTamperSeparators(_FromTheSameState):
   """
   A script that rewrites evaluated code is inert against a shell payload, so the sweep above never
   reaches one - which is how an '&&' sat in the PHP rewrite unnoticed. Each is run here against a
@@ -217,7 +212,7 @@ class EvalTamperSeparators(unittest.TestCase):
           offenders.append(language + "/" + name + " adds " + ",".join(added))
     self.assertEqual([], offenders)
 
-class TamperOperatingSystem(unittest.TestCase):
+class TamperOperatingSystem(_FromTheSameState):
   """
   A script declared for one shell must answer for the other, since the operating system can settle
   after it was accepted - a target that sends no banner is not fingerprinted until a payload lands.
@@ -246,7 +241,7 @@ class TamperOperatingSystem(unittest.TestCase):
           unguarded.append(filename)
     self.assertEqual([], unguarded)
 
-class TamperCommandIntegrity(unittest.TestCase):
+class TamperCommandIntegrity(_FromTheSameState):
   """
   What the user asked to run is what has to run: a rewrite may hide the command, never change it.
   """
@@ -276,7 +271,7 @@ class TamperCommandIntegrity(unittest.TestCase):
       payload = stage(";", command="echo Hello", target_os=target_os)
       self.assertIn("Hello", randomcase.tamper(payload))
 
-class TamperFormSelection(unittest.TestCase):
+class TamperFormSelection(_FromTheSameState):
   """
   Where a rewrite needs an operator, the one it is given is the separator under test.
   """
@@ -298,7 +293,7 @@ class TamperFormSelection(unittest.TestCase):
 if __name__ == "__main__":
   unittest.main()
 
-class Printf2Echo(unittest.TestCase):
+class Printf2Echo(_FromTheSameState):
   """
   The script stands in for the reading an ordinal is taken with, so it has to go on matching the
   shape that reading is written in - it once went on being selected, and accepted, long after the
@@ -403,7 +398,7 @@ class Printf2Echo(unittest.TestCase):
 
 # eof
 
-class DeclaredBeforeTheFirstPayload(unittest.TestCase):
+class DeclaredBeforeTheFirstPayload(_FromTheSameState):
   """
   A script that changes how a payload is put together, rather than how it reads, has to say so
   before any payload is built. Said when it first rewrites one, the choice arrives a payload late:
@@ -476,7 +471,7 @@ class DeclaredBeforeTheFirstPayload(unittest.TestCase):
 
 # eof
 
-class BackticksStayExpressible(unittest.TestCase):
+class BackticksStayExpressible(_FromTheSameState):
   """
   A backtick cannot hold another backtick, so a payload written with them has to carry none nested.
   Where the substitution would have to nest, the builders keep a form that does not - and the parts
@@ -559,7 +554,7 @@ class BackticksStayExpressible(unittest.TestCase):
 
 # eof
 
-class NashornParsesWhatItIsSent(unittest.TestCase):
+class NashornParsesWhatItIsSent(_FromTheSameState):
   """
   The engine behind '--tamper=nashornexec' stops at the ECMAScript version before arrow functions,
   so anything the grammar writes that postdates it has to be rewritten on the way out. A construct
@@ -615,7 +610,7 @@ class NashornParsesWhatItIsSent(unittest.TestCase):
     self.assertIn(".stdout.toString()", settings.EVAL_GRAMMAR.run("id"))
     self.assertIn("spawnSync:function(c){return{stdout:", nashornexec._SHIM)
 
-class TheOperatorHandsOnTheCommandItWasGiven(unittest.TestCase):
+class TheOperatorHandsOnTheCommandItWasGiven(_FromTheSameState):
   """
   Where a tamper script is in effect, the PHP and Ruby grammars run a command through the backtick
   operator, because every script rewriting such a payload is written around it. The operator reads
@@ -664,7 +659,7 @@ class TheOperatorHandsOnTheCommandItWasGiven(unittest.TestCase):
       self.assertIn("printf \\'\\\\141\\\\045\\' $HOME `id`", tampered,
                     name + " did not hand on the command as it was written")
 
-class AReplacementStringCarriesWhatItWasGiven(unittest.TestCase):
+class AReplacementStringCarriesWhatItWasGiven(_FromTheSameState):
   """
   A sink evaluated by preg_replace()'s "e" modifier fills in the backreferences its replacement is
   read as naming before it evaluates anything, and a pattern that captured nothing fills them in
@@ -702,7 +697,7 @@ class AReplacementStringCarriesWhatItWasGiven(unittest.TestCase):
     for payload in ("print(`echo ABCDEF`)", "id", "echo $((1+2))"):
       self.assertEqual(payload, self._tamper(payload))
 
-class DashlessByteReading(unittest.TestCase):
+class DashlessByteReading(_FromTheSameState):
   """
   The reading 'dashlesstest' writes in place of 'tail -c'/'head -c'/'od' hands back the byte those
   three would have, a line break among them: a command's output carries one of those per line, and a
@@ -731,7 +726,7 @@ class DashlessByteReading(unittest.TestCase):
                        "byte " + str(at) + " of " + repr(self.OUTPUT) + " read as " + repr(written))
       self.assertEqual(expected.strip(), written.strip(), "byte " + str(at))
 
-class DashlessReadingsOfAnAwkwardOutput(unittest.TestCase):
+class DashlessReadingsOfAnAwkwardOutput(_FromTheSameState):
   """
   What the script measures and indexes is a command's own output, which a run is free to find
   anything in. An output that is one of 'expr's own words is read as that word rather than as the
@@ -773,7 +768,7 @@ class DashlessReadingsOfAnAwkwardOutput(unittest.TestCase):
       self.assertIn(settings.BYTE_LOCALE + " expr", written)
       self.assertNotIn("-", written)
 
-class AWhitespaceSubstituteDoesNotDisarmAScript(unittest.TestCase):
+class AWhitespaceSubstituteDoesNotDisarmAScript(_FromTheSameState):
   """
   The substitute is written in before any script runs - the request puts it there, and by then every
   space outside a quoted literal is gone - so a script that looks for a space finds none of what it
@@ -884,7 +879,7 @@ class AWhitespaceSubstituteDoesNotDisarmAScript(unittest.TestCase):
                            "a '-' left under " + repr(blank) + " " + repr(separator) +
                            (" with echo" if printer else " with printf"))
 
-class TheDashlessScriptReadsBeforeWhatRewritesWhatItReads(unittest.TestCase):
+class TheDashlessScriptReadsBeforeWhatRewritesWhatItReads(_FromTheSameState):
   """
   What it matches is the shape a payload builder wrote - a comparison, a count, a byte taken down a
   pipe. A script that breaks those up, a quote or a backslash or a letter at a time, leaves nothing
@@ -935,7 +930,7 @@ class TheDashlessScriptReadsBeforeWhatRewritesWhatItReads(unittest.TestCase):
           left.append(other + " on " + repr(separator))
     self.assertEqual([], left, "a '-' left in the payload beside: " + ", ".join(left))
 
-class ASlashIsSaidWhateverThePathHolds(unittest.TestCase):
+class ASlashIsSaidWhateverThePathHolds(_FromTheSameState):
   """
   Read out of 'PATH', the slash was one only where the first 'u' of it followed the root: with '/bin' or '/opt'
   ahead of '/usr' the expansion was a longer path, and the command named a file that does not exist.
@@ -990,7 +985,7 @@ class ASlashIsSaidWhateverThePathHolds(unittest.TestCase):
         self.assertEqual(module.tamper("cat ${PATH%%u*}etc").count("PATH%%u*"),
                          module.tamper("cat " + settings.SLASH_EXPANSION + "etc").count(settings.SLASH_EXPANSION[2:-1]))
 
-class AScriptDoesNotReachBackPastTheOnesBeforeIt(unittest.TestCase):
+class AScriptDoesNotReachBackPastTheOnesBeforeIt(_FromTheSameState):
   """
   The scripts run in order, each handed what the one before it wrote. One that cannot find the
   command in what it was handed - because the script before it hid the command, which is what that
@@ -1009,6 +1004,7 @@ class AScriptDoesNotReachBackPastTheOnesBeforeIt(unittest.TestCase):
     from src.core.techniques.time_based import tb_payloads
     modules = tamper_modules()
     stage(";", command="id")
+    settings.TAMPER_SCRIPTS.update((name, True) for name in modules)
     settings.MULTI_ENCODED_PAYLOAD = ["cmd2wildcard", "randomcase"]
     settings.EXPLOITATION_PHASE = True
     payload = tb_payloads.get_length(";", "id", 5, 5, "GET")
@@ -1019,7 +1015,7 @@ class AScriptDoesNotReachBackPastTheOnesBeforeIt(unittest.TestCase):
     self.assertIn(":-", modules["randomcase"].tamper(hidden),
                   "the rewrite before it was thrown away")
 
-class ListedDescriptions(unittest.TestCase):
+class ListedDescriptions(_FromTheSameState):
   """
   Whatever '--list-tampers' prints for a script has to be the whole sentence the script opens with,
   however many lines it was written over - a description listed cut off mid-sentence reads as a
@@ -1043,7 +1039,7 @@ class ListedDescriptions(unittest.TestCase):
     self.assertEqual([], unfinished,
                      "listed description is not a whole sentence: " + ", ".join(unfinished))
 
-class IfsIsNotASeparatorInEvaluatedCode(unittest.TestCase):
+class IfsIsNotASeparatorInEvaluatedCode(_FromTheSameState):
   """
   '${IFS}' splits words only for a shell; written into the code a code injection evaluates, it is a
   syntax error or an empty variable - so the script is refused while code injection is in play, and
@@ -1085,7 +1081,7 @@ class IfsIsNotASeparatorInEvaluatedCode(unittest.TestCase):
     self.assertFalse(space2ifs.dependencies())
 
 
-class IfsIsNotWrittenIntoAnInterpretersProgram(unittest.TestCase):
+class IfsIsNotWrittenIntoAnInterpretersProgram(_FromTheSameState):
   """
   With '--interpreter' the spaces inside the interpreter's own program were rewritten as '${IFS}' too:
   detection passed and every read failed. The script is refused before the first request, the way the
@@ -1129,7 +1125,7 @@ class IfsIsNotWrittenIntoAnInterpretersProgram(unittest.TestCase):
     self.assertFalse(space2ifs.dependencies())
 
 
-class ADelayWrittenWithTimeoutEndsAsSleepDid(unittest.TestCase):
+class ADelayWrittenWithTimeoutEndsAsSleepDid(_FromTheSameState):
   """
   A delay of none became a bare 'timeout', a usage error that stopped the chain before the delay was
   ever reached; and 'timeout' ends every wait it cuts short with 124, which skipped what a '&&' chained
@@ -1200,7 +1196,7 @@ class ADelayWrittenWithTimeoutEndsAsSleepDid(unittest.TestCase):
       self.assertEqual(["97", "98", "99"], handle.read().split())
 
 
-class AScriptThatCannotBeImportedEndsTheRun(unittest.TestCase):
+class AScriptThatCannotBeImportedEndsTheRun(_FromTheSameState):
   """
   A script announced as loaded and then left out, because it failed to import, tests the target
   without it while the run says otherwise.
@@ -1231,7 +1227,7 @@ class AScriptThatCannotBeImportedEndsTheRun(unittest.TestCase):
     self.assertRaises(SystemExit, checks.tamper_scripts, False)
     self.assertIn("'space2ifs'", "".join(self._printed))
 
-class TheTamperOrderIsAskedOnlyOfWhatTheUserNamed(unittest.TestCase):
+class TheTamperOrderIsAskedOnlyOfWhatTheUserNamed(_FromTheSameState):
   """
   The retry passes adopt their scripts one at a time, each behind the last, and the order that
   leaves is the run's own to settle - asking about it put a question to the user about scripts they
@@ -1288,7 +1284,7 @@ class TheTamperOrderIsAskedOnlyOfWhatTheUserNamed(unittest.TestCase):
     self.assertEqual(["backticks", "space2htab"], settings.MULTI_ENCODED_PAYLOAD)
 
 
-class ACommandWithNoLettersIsReadBackByPhpAsItWas(unittest.TestCase):
+class ACommandWithNoLettersIsReadBackByPhpAsItWas(_FromTheSameState):
   """
   The letters of a backtick-run command were written as octal escapes and then escaped again for the
   operator, so PHP read each escape as a backslash and three digits and the shell ran digits: no
@@ -1328,7 +1324,7 @@ class ACommandWithNoLettersIsReadBackByPhpAsItWas(unittest.TestCase):
     self.assertTrue(tampered.endswith("`)][1]]"), tampered)
 
 
-class ThePrintIsEndedOnlyWhereAStatementCanBe(unittest.TestCase):
+class ThePrintIsEndedOnlyWhereAStatementCanBe(_FromTheSameState):
   """
   The rebuilt print ended with ';' everywhere, which is a statement's end - inside an expression that
   end came before the expression was finished, and PHP refused the whole payload.

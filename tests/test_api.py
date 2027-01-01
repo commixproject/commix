@@ -13,6 +13,7 @@ the Free Software Foundation, either version 3 of the License, or
 For more see the file 'readme/COPYING' for copying permission.
 """
 
+import io
 import os
 import sys
 import json
@@ -248,6 +249,30 @@ class TokenCheck(unittest.TestCase):
     self.assertFalse(self._permitted("0123456789abcdeF"))
     api.Store.token = "t\xe9"
     self.assertTrue(self._permitted("t\xe9"))
+
+class ABodyThatIsNoSetOfOptionsIsRefused(unittest.TestCase):
+  """
+  One that could not be read was taken for none at all, and the scan started without the options it held.
+  """
+  def _body(self, sent, length=None):
+    return api.Handler._body(types.SimpleNamespace(headers={"Content-Length": str(length or len(sent))}, rfile=io.BytesIO(sent)))
+
+  def test_what_is_not_an_object(self):
+    for sent in (b'{"url": "http://t/"', b"url=http://t/", b"[1]", b'"x"', b"null", b'{"cookie": "\xe9"}'):
+      with self.assertRaises(ValueError) as said:
+        self._body(sent)
+      self.assertEqual("The body is not a JSON object.", str(said.exception), sent)
+
+  def test_one_cut_short_or_too_large(self):
+    for length, message in ((99, "The body is shorter than its Content-Length says."), (api.MAX_BODY + 1, "The body is larger than " + str(api.MAX_BODY) + " bytes.")):
+      with self.assertRaises(ValueError) as said:
+        self._body(b'{"url": "http://t/"}', length)
+      self.assertEqual(message, str(said.exception))
+
+  def test_an_object_and_no_body_are_read_as_before(self):
+    self.assertEqual({"url": "http://t/"}, self._body(b'{"url": "http://t/"}'))
+    self.assertEqual({}, self._body(b"{}"))
+    self.assertIsNone(self._body(b""))
 
 """
 A scan of the server's own, stood in for by a process that says so when asked to stop.

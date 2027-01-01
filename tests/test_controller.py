@@ -1248,6 +1248,15 @@ class AHeaderValueWithSeveralMarkersIsOnePlacePerMarker(unittest.TestCase):
     self.assertEqual([("x-foo#1", "x-foo#1", "zqz<P>x"), ("x-foo#2", "x-foo#2", "zqzx<P>")], self.tested)
     self.assertEqual(["x-foo#1", "x-foo#2"], self.named)
 
+  def test_a_marked_value_is_kept_whole_past_a_colon(self):
+    import io, contextlib
+    marker = settings.ASTERISK_MARKER
+    for value, tested in (('{"a": "1' + marker + '"}', '{"a": "1<P>"}'), ("a: b: c" + marker, "a: b: c<P>")):
+      self.tested, settings.CUSTOM_HEADERS_NAMES = [], ["X-Foo: " + value]
+      with contextlib.redirect_stdout(io.StringIO()):
+        controller.custom_headers_checks("http://t/a.php", settings.HTTPMETHOD.GET, "f", 1)
+      self.assertEqual([("x-foo", "x-foo", tested)], self.tested)
+
   def test_the_heuristic_request_goes_under_the_header_s_own_name(self):
     from src.core.requests import headers
     sent, calls = [], (self.requests.get_request_response, headers.do_check)

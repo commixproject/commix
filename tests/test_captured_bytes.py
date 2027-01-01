@@ -268,8 +268,8 @@ class AHeaderIsSentAsTheBytesItHolds(_Captured):
     seen = self._open("/", {"X-A": u"h\udcff", "Cookie": u"c=€", "Referer": "http://r/"})[0]
     self.assertEqual((b"h\xff", u"c=€".encode("utf-8"), b"http://r/"), (seen["x-a"], seen["cookie"], seen["referer"]))
 
-  def test_one_typed_without_a_captured_request_is_left_as_it_was(self):
-    self.assertEqual(b"caf\xe9", self._open("/", {"X-A": u"café"})[0]["x-a"])
+  def test_one_typed_without_a_captured_request_goes_as_utf_8(self):
+    self.assertEqual(u"café".encode("utf-8"), self._open("/", {"X-A": u"café"})[0]["x-a"])
 
   def test_a_redirect_that_sets_a_cookie_keeps_the_one_sent(self):
     menu.options.requestfile = "captured"

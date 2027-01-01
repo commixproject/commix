@@ -624,7 +624,11 @@ class Handler(BaseHTTPRequestHandler):
       if name != "version" and not self._permitted():
         return self._answer(*_no("Wrong or missing API token.", code=401))
       try:
-        code, answer = getattr(self.api, name)(body=self._body(), query=_urlparse.parse_qs(parsed.query),
+        body = self._body()
+      except ValueError as err_msg:
+        return self._answer(*_no(str(err_msg)))
+      try:
+        code, answer = getattr(self.api, name)(body=body, query=_urlparse.parse_qs(parsed.query),
                                                **match.groupdict())
       except Exception as err_msg:
         code, answer = _no(str(err_msg), code=500)
@@ -647,19 +651,25 @@ class Handler(BaseHTTPRequestHandler):
       length = int(self.headers.get("Content-Length") or 0)
     except ValueError:
       return None
-    if length <= 0 or length > MAX_BODY:
+    if length <= 0:
       return None
+    # Said rather than taken for no options at all, which would start a scan without the ones it was asked with.
+    if length > MAX_BODY:
+      raise ValueError("The body is larger than " + str(MAX_BODY) + " bytes.")
     try:
       body = self.rfile.read(length)
     except (socket.timeout, OSError):
       # Promised more than was sent. The connection is given up on rather than waited on.
-      return None
+      body = b""
     if len(body) != length:
-      return None
+      raise ValueError("The body is shorter than its Content-Length says.")
     try:
-      return json.loads(body.decode(settings.DEFAULT_CODEC))
+      sent = json.loads(body.decode(settings.DEFAULT_CODEC))
     except (ValueError, UnicodeDecodeError):
-      return None
+      sent = None
+    if not isinstance(sent, dict):
+      raise ValueError("The body is not a JSON object.")
+    return sent
 
   def _answer(self, code, answer):
     if isinstance(answer, _Download):

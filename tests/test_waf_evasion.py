@@ -230,6 +230,20 @@ class ADifferentlyCasedExtraHeaderIsStillTheOneItNames(_AFreshRun):
     self.assertFalse(settings.INJECTION_MARKER_LOCATION.CUSTOM_HTTP_HEADERS)
     self.assertFalse(any(name.lower().startswith("accept:") for name in settings.CUSTOM_HEADERS_NAMES))
 
+  def test_a_value_naming_the_length_is_still_sent(self):
+    menu.options.header, menu.options.headers = None, "X-A: a Content-Length b\\ncontent-length: 7\\nX-B: 2"
+    request = _urllib.request.Request("http://t/a.php?addr=1", method="GET")
+    headers.do_check(request)
+    sent = dict((name.lower(), value) for name, value in request.header_items())
+    self.assertEqual(("a Content-Length b", "2", None), (sent.get("x-a"), sent.get("x-b"), sent.get("content-length")))
+
+  def test_a_media_range_is_no_marker(self):
+    marker = settings.ASTERISK_MARKER
+    settings.CUSTOM_INJECTION_MARKER = True
+    for given, kept in (("X-T: */*", "X-T: */*"), ("X-T: text/html, */*;q=0.8", "X-T: text/html, */*;q=0.8"), ("X-T: a*", "X-T: a" + marker), ("X-T: */* a*", "X-T: */* a" + marker)):
+      self.assertEqual(kept, checks.process_custom_injection_data(given, header_list=True), given)
+    self.assertEqual(marker + "/" + marker, checks.process_custom_injection_data("*/*"))
+
 """
 The browser User-Agent values switch '--random-agent' draws from.
 """

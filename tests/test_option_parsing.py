@@ -295,6 +295,17 @@ class EveryExtraHeaderGivenIsKept(_ACommandLine):
     self.assertEqual("X-A: 1\\nX-A: 2", self._merged(*argv, from_config={"header"})[1])
     self.assertEqual("X-A: 2\\nX-A: 1", self._merged(*argv, from_config={"headers"})[1])
 
+  def test_headers_written_one_to_a_line_are_as_many(self):
+    for line_break in ("\n", "\r\n", "\n\n"):
+      self.assertEqual((None, "X-A: 1\\nX-B: 2"), self._merged("--headers=X-A: 1" + line_break + "X-B: 2" + line_break))
+      self.assertEqual((None, "X-A: 1\\nX-B: 2"), self._merged("--header=X-A: 1" + line_break + "X-B: 2"))
+    self.assertEqual(("X-A: 1", None), self._merged("--header=X-A: 1\n"))
+    self.assertEqual(("X-A: a\x85b\x0bc", None), self._merged("--header=X-A: a\x85b\x0bc"))
+
+  def test_a_line_break_is_no_part_of_the_others(self):
+    options = menu.merge_extra_headers(self._parsed("--cookie=a=1\n", "--user-agent=foo\r\n", "--referer=http://r/\n", "--host=h\n"))
+    self.assertEqual(("a=1", "foo", "http://r/", "h"), (options.cookie, options.agent, options.referer, options.host))
+
   def test_one_command_line_says_nothing_about_the_next(self):
     self._merged("-H", "X-A: 1", "-H", "X-B: 2")
     self.assertEqual(("X-C: 3", None), self._merged("-H", "X-C: 3"))

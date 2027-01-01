@@ -1,4 +1,5 @@
 ## Version 4.3 (WIP)
+* Fixed: Code injection on targets that filter spaces, token checks (`--jwt`), HTTP header handling (e.g. `--header`), and REST API input validation.
 * Fixed: API description scanning (`--openapi`), detection by response headers, token checks (`--jwt`), cookie handling, and code injection on targets that filter spaces.
 * Fixed: Command execution in blind techniques, file writing (`--file-write`), and handling of special characters and comments in commands.
 * Improved: Detection reliability on HTTP error responses, command output processing, XML injection support, and tamper isolation across targets.

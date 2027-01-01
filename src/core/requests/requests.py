@@ -1157,17 +1157,6 @@ def header_injection(url, payload, http_request_method, set_header):
     request = _urllib.request.Request(url, data, method=http_request_method)
     payload = checks.normalize_newlines(payload)
     set_header(request, payload)
-    # A value latin-1 cannot carry goes out as its UTF-8 bytes, which http.client writes byte for byte.
-    for name, value in list(request.headers.items()):
-      # One read from a captured request is written as its own bytes when it is sent.
-      if menu.options.requestfile or menu.options.logfile:
-        break
-      try:
-        value.encode("latin-1")
-      except UnicodeEncodeError:
-        request.headers[name] = value.encode(settings.DEFAULT_CODEC).decode("latin-1")
-      except AttributeError:
-        pass
     try:
       return with_retry_on(request, headers.send_request(request))
     except ValueError:
