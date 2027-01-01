@@ -1438,6 +1438,7 @@ A 'Cookie', 'User-Agent', 'Referer' or 'Host' given as an extra header is what t
 name would have sent, so it is sent as that option - the option itself, if given too, wins.
 """
 def carry_named_headers(options):
+  given = {}
   for extra_header in (options.headers or options.header or "").split(settings.END_LINE.ESCAPED_LF):
     name, _, value = extra_header.partition(":")
     dest = {"cookie": "cookie", "user-agent": "agent", "referer": "referer", "host": "host"}.get(name.strip().lower())
@@ -1447,10 +1448,12 @@ def carry_named_headers(options):
       # Beside a captured request it replaces the one captured, and no switch draws another over it.
       if options.requestfile or options.logfile:
         options.random_agent = options.mobile = False
-      given = options.agent not in (None, settings.DEFAULT_USER_AGENT) or options.random_agent or options.mobile
-    else:
-      given = getattr(options, dest) is not None
-    if not given:
+    if dest not in given:
+      if dest == "agent":
+        given[dest] = options.agent not in (None, settings.DEFAULT_USER_AGENT) or options.random_agent or options.mobile
+      else:
+        given[dest] = getattr(options, dest) is not None
+    if not given[dest]:
       setattr(options, dest, value.strip())
   return options
 

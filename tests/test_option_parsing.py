@@ -267,6 +267,18 @@ class AHeaderThatHasAnOptionIsSentAsThatOption(_ACommandLine):
     for switch in ("--random-agent", "--mobile"):
       self.assertEqual(settings.DEFAULT_USER_AGENT, self._carried("-H", "User-Agent: HUA", switch).agent, switch)
 
+  def test_of_several_of_the_same_the_last_is_sent(self):
+    options = self._carried("-H", "Cookie: first=1", "-H", "Cookie: last=2",
+                            "-H", "User-Agent: firstua", "-H", "User-Agent: lastua",
+                            "-H", "Referer: http://first/", "-H", "Referer: http://last/",
+                            "-H", "Host: first.test", "-H", "Host: last.test")
+    self.assertEqual(("last=2", "lastua", "http://last/", "last.test"), (options.cookie, options.agent, options.referer, options.host))
+
+  def test_a_profile_header_comes_before_the_one_from_the_command_line(self):
+    options = menu.carry_named_headers(menu.merge_extra_headers(
+        self._parsed("-u", "http://t.test/?a=1", "-H", "Cookie: saved=1", "--headers=Cookie: typed=2"), from_config={"header"}))
+    self.assertEqual("typed=2", options.cookie)
+
   def test_other_headers_and_empty_values_change_nothing(self):
     options = self._carried("--headers=X-Forwarded-For: 1.2.3.4\\nCookie: \\nAccept: */*")
     self.assertEqual((None, settings.DEFAULT_USER_AGENT, None, None), (options.cookie, options.agent, options.referer, options.host))
