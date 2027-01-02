@@ -47,7 +47,7 @@ def _prioritize(candidates, confirmed_value):
 """
 Every (whitespace, prefix, suffix, separator) combination to try, in order.
 """
-def _boundary_combinations(whitespaces, prefixes, suffixes, separators, keep_output=False, grammar_separators=None):
+def _boundary_combinations(whitespaces, prefixes, suffixes, separators, keep_output=False, grammar_separators=None, wrappers=()):
   """
   Each boundary worth sending, once.
 
@@ -87,6 +87,13 @@ def _boundary_combinations(whitespaces, prefixes, suffixes, separators, keep_out
           # the two options: '--technique' already chooses between techniques.
           if not checks.test_selected(whitespace, effective, suffix, separator):
             continue
+          yield whitespace, prefix, suffix, separator
+  # Behind all the others, so a sweep that stops early still sends what it did.
+  for whitespace in whitespaces:
+    for prefix, suffix in wrappers:
+      for separator in separators:
+        if separator in settings.WRAPPER_SEPARATORS and not (header_place and separator == "\n") and \
+           checks.test_selected(whitespace, prefix, suffix, separator):
           yield whitespace, prefix, suffix, separator
 
 """
@@ -658,7 +665,7 @@ def do_oob_process(url, timesec, filename, http_request_method, injection_type, 
 def _oob_sweep(is_eval, injection_type, prefixes, suffixes, separators, url, timesec, filename, http_request_method, technique, channel, payloads, _exploit):
 
   checks.prime_whitespace_tampers()
-  whitespaces = settings.WHITESPACES
+  whitespaces = checks.whitespaces_left(technique)
   prefixes, suffixes, separators, whitespaces = _prioritize_confirmed_boundary(prefixes, suffixes, separators, whitespaces)
 
   transports = payloads.transports()
@@ -854,7 +861,7 @@ def do_boolean_based_process(url, timesec, filename, http_request_method, inject
     prefixes, suffixes, separators = checks.sink_boundaries()
     separators = checks.chainable_separators(separators)
   checks.prime_whitespace_tampers()
-  whitespaces = settings.WHITESPACES
+  whitespaces = checks.whitespaces_left(technique)
   prefixes, suffixes, separators, whitespaces = _prioritize_confirmed_boundary(prefixes, suffixes, separators, whitespaces)
 
   TAG = ''.join(random.choice(string.ascii_uppercase) for _ in range(6))
@@ -1271,11 +1278,11 @@ def do_time_related_process(url, timesec, filename, http_request_method, url_tim
   prefixes, suffixes, separators = checks.sink_boundaries()
   separators = checks.chainable_separators(separators)
   checks.prime_whitespace_tampers()
-  whitespaces = settings.WHITESPACES
+  whitespaces = checks.whitespaces_left(technique)
 
   prefixes, suffixes, separators, whitespaces = _prioritize_confirmed_boundary(prefixes, suffixes, separators, whitespaces)
 
-  combinations = list(_boundary_combinations(whitespaces, prefixes, suffixes, separators, grammar_separators=checks.grammar_separators()))
+  combinations = list(_boundary_combinations(whitespaces, prefixes, suffixes, separators, grammar_separators=checks.grammar_separators(), wrappers=checks.substitution_boundaries()))
   i = 0
   total = len(combinations)
   for whitespace, prefix, suffix, separator in combinations:
@@ -1656,13 +1663,13 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
       tmp_path = checks.check_tmp_path(url, timesec, filename, http_request_method, url_time_response)
 
   checks.prime_whitespace_tampers()
-  whitespaces = settings.WHITESPACES
+  whitespaces = checks.whitespaces_left(technique)
 
   prefixes, suffixes, separators, whitespaces = _prioritize_confirmed_boundary(prefixes, suffixes, separators, whitespaces)
 
   TAG = ''.join(random.choice(string.ascii_uppercase) for i in range(6))
   # Only the classic technique leaves its pipe payloads open, to read the result off the response.
-  combinations = list(_boundary_combinations(whitespaces, prefixes, suffixes, separators, keep_output=technique == settings.INJECTION_TECHNIQUE.RESULTS_BASED, grammar_separators=checks.grammar_separators()))
+  combinations = list(_boundary_combinations(whitespaces, prefixes, suffixes, separators, keep_output=technique == settings.INJECTION_TECHNIQUE.RESULTS_BASED, grammar_separators=checks.grammar_separators(), wrappers=checks.substitution_boundaries() if technique == settings.INJECTION_TECHNIQUE.FILE_BASED else ()))
   i = 0
   total = len(combinations)
   """
@@ -1679,6 +1686,7 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
     failed_tries = min(total, settings.MAX_FAILED_TRIES)
   else:
     failed_tries = int(menu.options.failed_tries)
+  temp_folder_tried = False
   for whitespace, prefix, suffix, separator in combinations:
     bare_prefix = prefix
     bare_suffix = suffix
@@ -1841,8 +1849,12 @@ def do_results_based_process(url, timesec, filename, http_request_method, inject
                 # there are fewer of those than '--failed-tries' allows, every one of them is
                 # still tried, and the temporary directory is what follows them failing.
                 # Truthy means the tempfile-based fallback already handled it - stop here.
-                if checks.use_temp_folder(no_result, url, timesec, filename, http_request_method, url_time_response):
-                  return True
+                # Once per sweep, and the directory under test is put back for what is left of it.
+                if not temp_folder_tried:
+                  temp_folder_tried, web_root = True, settings.WEB_ROOT
+                  if checks.use_temp_folder(no_result, url, timesec, filename, http_request_method, url_time_response):
+                    return True
+                  settings.WEB_ROOT = web_root
                 if i == total:
                   if checks.finalize(exit_loops, no_result, i, total, injection_type, technique, shell):
                     continue

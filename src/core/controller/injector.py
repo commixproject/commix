@@ -1516,13 +1516,14 @@ def select_output_filename(technique, tmp_path, TAG, prompt=True):
 
   # If a custom filename is already set, handle tmp_path prefix depending on technique
   if settings.CUSTOM_FILENAME:
-    if technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED:
-      if not settings.CUSTOM_FILENAME.startswith(tmp_path):
-        settings.CUSTOM_FILENAME = tmp_path + settings.CUSTOM_FILENAME
-    else:
-      # Remove tmp_path prefix if present but technique is different
-      if settings.CUSTOM_FILENAME.startswith(tmp_path):
-        settings.CUSTOM_FILENAME = settings.CUSTOM_FILENAME[len(tmp_path):]
+    name = settings.CUSTOM_FILENAME
+    # Taken off as it was put on: the folder of an earlier pass may be another system's.
+    for folder in (settings.FILENAME_DIR, tmp_path):
+      if folder and name.startswith(folder):
+        name = name[len(folder):]
+        break
+    settings.FILENAME_DIR = tmp_path if technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED else ""
+    settings.CUSTOM_FILENAME = settings.FILENAME_DIR + name
     return settings.CUSTOM_FILENAME
 
   # Generate default filename
@@ -1553,8 +1554,8 @@ def select_output_filename(technique, tmp_path, TAG, prompt=True):
       common.invalid_option(procced_option)
 
   # Prepend tmp_path if needed
-  if technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED:
-    OUTPUT_TEXTFILE = tmp_path + OUTPUT_TEXTFILE
+  settings.FILENAME_DIR = tmp_path if technique == settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED else ""
+  OUTPUT_TEXTFILE = settings.FILENAME_DIR + OUTPUT_TEXTFILE
 
   settings.CUSTOM_FILENAME = OUTPUT_TEXTFILE
   return OUTPUT_TEXTFILE

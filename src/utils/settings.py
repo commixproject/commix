@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "19"
+REVISION = "20"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -1223,6 +1223,10 @@ BOUNDARY_ORDER_CACHE = {}
 # Bad combination of prefix and separator
 JUNK_COMBINATION = [SEPARATORS_LVL1[i] + SEPARATORS_LVL1[j] for i in range(len(SEPARATORS_LVL1)) for j in range(len(SEPARATORS_LVL1))]
 
+# A substitution around the whole payload, and the separators a list of commands is written with in one.
+WRAPPERS = (("$(:", ")"),)
+WRAPPER_SEPARATORS = (";", "\n")
+
 # Execution functions, and the boundaries that break into an evaluated string and close it again -
 # all of them the language's own, and so read from its module rather than written out here.
 EXECUTION_FUNCTIONS = []
@@ -1345,6 +1349,8 @@ WEB_ROOT = ""
 DEFAULT_WEB_ROOT = ""
 CUSTOM_WEB_ROOT = False
 CUSTOM_FILENAME = ""
+# The temporary directory written in front of that name, where one is.
+FILENAME_DIR = ""
 
 # Whether '--web-root' was explicitly supplied on the CLI
 USER_APPLIED_WEB_ROOT = False
@@ -2714,6 +2720,9 @@ RETRY_ON_EXHAUSTED = False
 # Failed writes to the web root, at most, before the temporary directory is offered instead. A
 # smaller set of boundaries than this is gone through in full first, rather than stopped one short.
 MAX_FAILED_TRIES = 50
+
+# What each whitespace has already been swept with, per parameter and technique.
+SWEPT_WHITESPACES = set()
 
 # Consecutive connection errors tolerated before giving up.
 CONNECTION_ERROR_RETRIES = 0

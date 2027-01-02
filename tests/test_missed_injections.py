@@ -1,0 +1,270 @@
+#!/usr/bin/env python
+# encoding: UTF-8
+
+"""
+This file is part of Commix Project (https://commixproject.com).
+Copyright (c) 2014-2027 Anastasios Stasinopoulos (@ancst).
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+For more see the file 'readme/COPYING' for copying permission.
+
+Injection points a run has to find: values only a substitution runs in, a command whose own error
+reads like a language's, an output file named for the right folder, and a page in lower case.
+"""
+
+import os
+import re
+import sys
+import shutil
+import tempfile
+import threading
+import subprocess
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit, parse_qsl
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.argv = ["commix.py"]
+
+from tests._testutils import kept_state
+from src.utils import settings
+from src.core.parse import cmdline as menu
+from src.core.controller import checks
+from src.core.controller import controller
+from src.core.controller import handler
+from src.core.controller import injector
+
+FILE_BASED = settings.INJECTION_TECHNIQUE.FILE_BASED
+TEMP_FILE_BASED = settings.INJECTION_TECHNIQUE.TEMP_FILE_BASED
+TIME_BASED = settings.INJECTION_TECHNIQUE.TIME_BASED
+WRAPPER = settings.WRAPPERS[0]
+
+
+"""
+A page that runs 'command(value)' in a shell and answers with 'shown(output)'. What it writes to
+its web root is served back.
+"""
+class Page(object):
+  def __init__(self, command, shown=lambda output: ""):
+    self.values = []
+    self.root, self.cwd = os.path.realpath(tempfile.mkdtemp()), tempfile.mkdtemp()
+    page = self
+
+    class Handler(BaseHTTPRequestHandler):
+      protocol_version = "HTTP/1.1"
+
+      def log_message(self, *args):
+        pass
+
+      def do_GET(self):
+        target, code = urlsplit(self.path), 200
+        served = os.path.join(page.root, os.path.basename(target.path))
+        if target.path == "/":
+          value = dict(parse_qsl(target.query, keep_blank_values=True)).get("x", "1")
+          page.values.append(value)
+          line, output = command(value), ""
+          if line is not None:
+            try:
+              output = subprocess.run(["/bin/sh", "-c", line], cwd=page.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, timeout=30).stdout.decode("utf-8", "replace")
+            except subprocess.TimeoutExpired:
+              pass
+          body = ("<html><p>A page of its own.</p>" + shown(output) + "</html>").encode("utf-8")
+        elif os.path.isfile(served):
+          with open(served, "rb") as handle:
+            body = handle.read()
+        else:
+          code, body = 404, b"not found"
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    self.server.daemon_threads = True
+    threading.Thread(target=self.server.serve_forever, daemon=True).start()
+    self.url = "http://127.0.0.1:" + str(self.server.server_address[1]) + "/?x=1"
+
+  def close(self):
+    self.server.shutdown()
+    self.server.server_close()
+    shutil.rmtree(self.root, ignore_errors=True)
+    shutil.rmtree(self.cwd, ignore_errors=True)
+
+
+@unittest.skipIf(os.name == "nt", "the pages run a POSIX shell")
+class _Run(unittest.TestCase):
+  def page(self, command, shown=lambda output: ""):
+    page = Page(command, shown)
+    self.addCleanup(page.close)
+    return page
+
+  def commix(self, page, *options):
+    output_dir = tempfile.mkdtemp()
+    self.addCleanup(shutil.rmtree, output_dir, True)
+    environment = dict((name, value) for name, value in os.environ.items() if "proxy" not in name.lower())
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    command = [sys.executable, os.path.join(ROOT, "commix.py"), "-u", page.url, "--batch", "--offline", "--output-dir=" + output_dir]
+    answer = subprocess.run(command + list(options), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240)
+    return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", answer.stdout.decode("utf-8", "replace"))
+
+
+# Silenced, so that only the file it writes can show that a payload ran.
+NO_DELAY = "sleep(){ :; }; "
+
+
+class AValueOnlyASubstitutionRunsInIsFound(_Run):
+  def test_through_a_file_within_double_quotes_that_cannot_be_closed(self):
+    page = self.page(lambda value: NO_DELAY + "echo \"" + value.replace("\"", "") + "\"")
+    self.assertIn("Execution output: '7'", self.commix(page, "--technique=f", "--web-root=" + page.root, "--os-cmd=echo 7"))
+
+  def test_through_a_file_within_a_heredoc(self):
+    page = self.page(lambda value: NO_DELAY + "cat <<EOF\nhello " + value + "\nEOF\n")
+    self.assertIn("Execution output: '7'", self.commix(page, "--technique=f", "--web-root=" + page.root, "--os-cmd=echo 7"))
+
+  @unittest.skipUnless(os.environ.get("COMMIX_SLOW_TESTS"), "set COMMIX_SLOW_TESTS=1 to run this one")
+  def test_through_a_delay(self):
+    page = self.page(lambda value: "echo \"" + value.replace("\"", "") + "\"")
+    self.assertIn("Execution output: '7'", self.commix(page, "--technique=t", "--time-sec=1", "--os-cmd=echo 7"))
+
+
+class TheSubstitutionBoundary(unittest.TestCase):
+  def setUp(self):
+    self.addCleanup(kept_state())
+    settings.TARGET_OS, settings.CHECKING_PARAMETER, settings.CONFIRMED_BOUNDARY = settings.OS.UNIX, "x", {}
+    menu.options.eval_sink = menu.options.prefix = menu.options.suffix = None
+
+  def _boundaries(self, whitespaces=(" ",)):
+    return list(handler._boundary_combinations(list(whitespaces), settings.PREFIXES_LVL1, settings.SUFFIXES_LVL1, settings.SEPARATORS_LVL1,
+                                               wrappers=checks.substitution_boundaries()))
+
+  def test_comes_behind_every_other_one(self):
+    plain = list(handler._boundary_combinations([" ", "\t"], settings.PREFIXES_LVL1, settings.SUFFIXES_LVL1, settings.SEPARATORS_LVL1))
+    boundaries = self._boundaries((" ", "\t"))
+    self.assertEqual(plain, boundaries[:len(plain)])
+    self.assertEqual([(blank,) + WRAPPER + (separator,) for blank in (" ", "\t") for separator in (";", "\n")], boundaries[len(plain):])
+
+  def test_is_written_on_one_line_in_a_header(self):
+    settings.USER_AGENT_INJECTION = True
+    self.assertEqual([";"], [separator for _, prefix, suffix, separator in self._boundaries() if (prefix, suffix) == WRAPPER])
+
+  def test_is_not_for_every_target(self):
+    self.assertEqual(settings.WRAPPERS, checks.substitution_boundaries())
+    for scope, name, value in ((settings, "TARGET_OS", settings.OS.WINDOWS), (menu.options, "eval_sink", "php"), (menu.options, "prefix", "'"), (menu.options, "suffix", "#")):
+      held = getattr(scope, name)
+      setattr(scope, name, value)
+      self.assertEqual((), checks.substitution_boundaries(), name)
+      setattr(scope, name, held)
+
+  def test_is_left_out_once_another_boundary_is_confirmed(self):
+    settings.CONFIRMED_BOUNDARY = {"x": ("'", "'", ";", " ")}
+    self.assertEqual((), checks.substitution_boundaries())
+    settings.CONFIRMED_BOUNDARY = {"x": WRAPPER + (";", " ")}
+    self.assertEqual(settings.WRAPPERS, checks.substitution_boundaries())
+
+
+class ACommandsOwnErrorDoesNotHideIt(_Run):
+  AWK = staticmethod(lambda value: "echo a | awk '{print \"" + value + "\"}'")
+
+  def test_a_command_is_tested_as_one_where_the_language_was_a_guess(self):
+    output = self.commix(self.page(self.AWK, lambda output: output), "--technique=r", "--os-cmd=echo 7")
+    self.assertIn("identified evaluated language", output)
+    self.assertIn("testing for command injection as well", output)
+    self.assertIn("Execution output: '7'", output)
+
+  def test_the_language_the_user_named_is_kept(self):
+    output = self.commix(self.page(self.AWK, lambda output: output), "--technique=r", "--eval=perl", "--answers=instead=N")
+    self.assertNotIn("testing for command injection as well", output)
+
+
+class TheOutputFileIsWrittenWhereItShouldBe(_Run):
+  def test_the_web_root_is_kept_after_the_temporary_directory_is_tried(self):
+    page = self.page(lambda value: None if re.search(r"[ $]", value) else NO_DELAY + "echo \"" + value + "\"")
+    self.assertIn("Execution output: '7'", self.commix(page, "--technique=f", "--web-root=" + page.root, "--os-cmd=echo 7"))
+
+  def test_every_payload_names_a_folder(self):
+    page = self.page(lambda value: None)
+    self.commix(page, "--technique=f", "--web-root=" + page.root)
+    self.assertTrue([value for value in page.values if ">" + page.root + "/" in value])
+    self.assertEqual([], [value for value in page.values if re.search(r">\s*[A-Z]{6}\.txt", value)])
+
+  def test_a_windows_path_holds_no_folder_of_another_system(self):
+    page = self.page(lambda value: None)
+    self.commix(page, "--technique=f", "--web-root=C:\\inetpub\\wwwroot", "--tamper=space2htab")
+    written = [path for value in page.values for path in re.findall(r"Set-Content\s+(\S+)", value)]
+    self.assertTrue(any(path.startswith("%temp%\\") for path in written) and any(path.startswith("C:\\inetpub\\wwwroot\\") for path in written))
+    self.assertEqual([], [path for path in written if "/" in path])
+
+
+class TheFolderOfTheOutputFile(unittest.TestCase):
+  def setUp(self):
+    self.addCleanup(kept_state())
+    settings.TARGET_OS, settings.CUSTOM_FILENAME, settings.FILENAME_DIR = settings.OS.UNIX, "", ""
+
+  def _name(self, technique, folder):
+    return injector.select_output_filename(technique, folder, "ABCDEF", prompt=False)
+
+  def test_follows_the_technique_and_the_system(self):
+    name = "ABCDEF" + settings.OUTPUT_FILE_EXT
+    self.assertEqual(name, self._name(FILE_BASED, "/tmp/"))
+    self.assertEqual("/tmp/" + name, self._name(TEMP_FILE_BASED, "/tmp/"))
+    settings.TARGET_OS = settings.OS.WINDOWS
+    self.assertEqual("%temp%\\" + name, self._name(TEMP_FILE_BASED, "%temp%\\"))
+    self.assertEqual(name, self._name(FILE_BASED, "%temp%\\"))
+
+  def test_one_the_user_typed_is_kept(self):
+    settings.CUSTOM_FILENAME = "out/a.txt"
+    self.assertEqual("out/a.txt", self._name(FILE_BASED, "/tmp/"))
+    self.assertEqual("/tmp/out/a.txt", self._name(TEMP_FILE_BASED, "/tmp/"))
+    self.assertEqual("out/a.txt", self._name(FILE_BASED, "/tmp/"))
+
+
+class ABlankIsSweptOnce(unittest.TestCase):
+  def setUp(self):
+    self.addCleanup(kept_state())
+    settings.CHECKING_PARAMETER, settings.MULTI_ENCODED_PAYLOAD, settings.SWEPT_WHITESPACES = "x", [], set()
+
+  def _left(self, whitespaces, technique=TIME_BASED):
+    settings.WHITESPACES = whitespaces
+    return checks.whitespaces_left(technique)
+
+  def test_with_everything_else_the_same(self):
+    self.assertEqual(["${IFS}"], self._left(["${IFS}"]))
+    settings.MULTI_ENCODED_PAYLOAD = ["space2ifs", "space2htab"]
+    self.assertEqual(["\t"], self._left(["${IFS}", "\t"]))
+    self.assertEqual(["${IFS}", "\t"], self._left(["${IFS}", "\t"]))
+
+  def test_and_again_where_anything_else_changed(self):
+    for name, value in (("REPLACE_VALUE", True), ("PRINT_WITH_ECHO", True), ("CMD_SUB_PREFIX", "`"), ("TARGET_OS", settings.OS.WINDOWS), ("WEB_ROOT", "/srv/"),
+                        ("TESTABLE_VALUE", "abc"), ("INJECTION_PLACE", "Cookie"), ("CHECKING_PARAMETER", "y"), ("SEPARATORS", ["|"]), ("MULTI_ENCODED_PAYLOAD", ["dashlesstest"])):
+      settings.SWEPT_WHITESPACES = set()
+      self._left(["${IFS}"])
+      held = getattr(settings, name)
+      self.assertNotEqual(held, value, name)
+      setattr(settings, name, value)
+      self.assertEqual(["${IFS}", "\t"], self._left(["${IFS}", "\t"]), name)
+      setattr(settings, name, held)
+    settings.SWEPT_WHITESPACES = set()
+    self._left(["${IFS}"])
+    self.assertEqual(["${IFS}", "\t"], self._left(["${IFS}", "\t"], FILE_BASED))
+
+  def test_and_again_for_the_next_parameter(self):
+    self._left(["${IFS}"])
+    controller.reset_parameter_state()
+    self.assertEqual(set(), settings.SWEPT_WHITESPACES)
+
+
+class APageInLowerCaseIsRead(_Run):
+  def test_the_marker_is_recognised(self):
+    page = self.page(lambda value: "echo " + value, lambda output: output.lower())
+    self.assertIn("Execution output: 'a7'", self.commix(page, "--technique=r", "--os-cmd=echo A7"))
+
+
+if __name__ == "__main__":
+  unittest.main()

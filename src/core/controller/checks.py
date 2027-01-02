@@ -954,6 +954,18 @@ def sink_boundaries():
   return settings.PREFIXES, suffixes, settings.SEPARATORS
 
 """
+The boundaries that write the whole payload inside a substitution, for a value whose separators are only
+text - within double quotes that cannot be closed, for one - where the shell still runs what '$( )' holds.
+"""
+def substitution_boundaries():
+  if menu.options.eval_sink or menu.options.prefix or menu.options.suffix or settings.TARGET_OS == settings.OS.WINDOWS:
+    return ()
+  confirmed = settings.CONFIRMED_BOUNDARY.get(settings.CHECKING_PARAMETER)
+  if confirmed and tuple(confirmed[:2]) not in settings.WRAPPERS:
+    return ()
+  return settings.WRAPPERS
+
+"""
 What the grammar in hand calls a separator, which is not what this target can chain on - the latter
 is what 'chainable_separators()' narrows the list to, and a suffix is dead against a payload that
 closed itself whether or not this target happens to chain on it.
@@ -2103,7 +2115,11 @@ def process_page_content(response, action, guard=None):
   # Read as text the one way every page is read: decompressed, in the charset the page and its
   # header agree on, with what a browser would resolve already resolved.
   if action != "encode":
-    return decode_page_body(page, response, percent_decode=not settings.CRAWLING, guard=guard)
+    page = decode_page_body(page, response, percent_decode=not settings.CRAWLING, guard=guard)
+    # A page that writes everything in lower case writes the marker that way too.
+    if guard and page and guard not in page and guard.lower() in page:
+      page = page.replace(guard.lower(), guard)
+    return page
 
   page = decompress_page(page, content_encoding)
 
@@ -5600,7 +5616,7 @@ PLACE_STATE_OPTIONS = ("data", "cookie", "agent", "referer", "host", "header", "
 PLACE_STATE_SETTINGS = ("INJECTION_PLACE", "HTTP_HEADER", "CHECKING_PARAMETER", "COOKIE_INJECTION", "USER_AGENT_INJECTION",
                         "REFERER_INJECTION", "HOST_INJECTION", "CUSTOM_HEADER_INJECTION", "CUSTOM_HEADER_NAME", "CUSTOM_HEADER_VALUE",
                         "USER_DEFINED_POST_DATA", "IGNORE_USER_DEFINED_POST_DATA", "TESTABLE_VALUE", "VALUE_ENCODING", "REPLACE_VALUE",
-                        "WEB_ROOT", "CUSTOM_WEB_ROOT", "DEFINED_WEBROOT", "RECHECK_FILE_FOR_EXTRACTION", "CUSTOM_FILENAME")
+                        "WEB_ROOT", "CUSTOM_WEB_ROOT", "DEFINED_WEBROOT", "RECHECK_FILE_FOR_EXTRACTION", "CUSTOM_FILENAME", "FILENAME_DIR")
 
 # Taken when an action is held back, since every parameter tested after it rewrites these.
 def place_state():
@@ -6322,6 +6338,21 @@ def prime_whitespace_tampers():
   if settings.MULTI_ENCODED_PAYLOAD:
     perform_payload_modification(settings.SINGLE_WHITESPACE)
 
+
+"""
+The whitespaces a pass still has to try: a retry adds its own behind the ones already swept, and those
+would only send the same payloads again.
+"""
+def whitespaces_left(technique):
+  whitespaces = settings.WHITESPACES
+  # Everything else a payload is written with: a pass that changes any of it is sent in full.
+  scripts = tuple(_ for _ in settings.MULTI_ENCODED_PAYLOAD if not _.startswith("space2"))
+  way = (settings.CHECKING_PARAMETER, settings.INJECTION_PLACE, technique, settings.WEB_ROOT, scripts, settings.CMD_SUB_PREFIX,
+         settings.PRINT_WITH_ECHO, settings.REPLACE_VALUE, tuple(settings.SEPARATORS), settings.TARGET_OS, settings.TESTABLE_VALUE)
+  left = [_ for _ in whitespaces if way + (_,) not in settings.SWEPT_WHITESPACES]
+  settings.SWEPT_WHITESPACES.update(way + (_,) for _ in whitespaces)
+  # Swept with every one of them already, the same pass was asked for again.
+  return left or whitespaces
 
 """
 Skip parameters when the provided value is empty.

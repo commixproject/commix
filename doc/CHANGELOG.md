@@ -1,4 +1,5 @@
 ## Version 4.3 (WIP)
+* Fixed: Injections missed in quoted values, `awk` commands and lower-case pages, and output file paths of the file-based technique (e.g. `--web-root`).
 * Fixed: Wildcards in commands, and commands altered or left unhidden by tamper scripts (e.g. `singlequotes`, `space2ifs`, `rev`).
 * Fixed: Code injection on targets that filter spaces, token checks (`--jwt`), HTTP header handling (e.g. `--header`), and REST API input validation.
 * Fixed: API description scanning (`--openapi`), detection by response headers, token checks (`--jwt`), cookie handling, and code injection on targets that filter spaces.

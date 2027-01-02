@@ -155,6 +155,7 @@ def reset_parameter_state():
   settings.TEMPFILE_BASED_STATE = False
   # Nor the output file the last parameter wrote: this one writes, stores and deletes a file of its own.
   settings.CUSTOM_FILENAME = ""
+  settings.SWEPT_WHITESPACES = set()
   # How one parameter carried its value says nothing about how the next one carries its own.
   settings.VALUE_ENCODING = None
   # Nor what was answered about a lagging target for it: each parameter is asked for itself.
@@ -1512,6 +1513,24 @@ def injection_process(url, check_parameter, http_request_method, filename, times
       # A finding on a pipe is set aside for the pass below only where that pass is going to be made.
       retry_pipes = checks.may_retry_pipes()
       end_detection = _run_and_verify(retry_pipes)
+      # A complaint that reads like a language's may be a command's own, so command injection still gets a pass.
+      if not end_detection and checks.injection_techniques_status() is False and settings.IDENTIFIED_WARNINGS and \
+         not settings.IDENTIFIED_EVAL_PROBE and menu.options.eval_sink and not given_eval_sink() and not settings.EVAL_SINK_RESUMED:
+        language = menu.options.eval_sink
+        info_msg = "No code injection was found, so testing for command injection as well."
+        settings.print_data_to_stdout(settings.print_info_msg(info_msg))
+        menu.options.eval_sink = False
+        settings.SKIP_COMMAND_INJECTIONS, settings.SKIP_CODE_INJECTIONS = None, True
+        if menu.options.tamper:
+          checks.tamper_scripts(stored_tamper_scripts=True)
+        _reset_web_root_detection()
+        end_detection = _run_and_verify(retry_pipes)
+        if not end_detection and checks.injection_techniques_status() is False:
+          menu.options.eval_sink = language
+          settings.SKIP_COMMAND_INJECTIONS, settings.SKIP_CODE_INJECTIONS = True, None
+          if menu.options.tamper:
+            checks.tamper_scripts(stored_tamper_scripts=True)
+          _reset_web_root_detection()
       # Nothing got through while a protection is in the way, so reach for a heavier evasion and
       # give the techniques another go - being blocked throughout is the answer this waits for.
       while not end_detection and checks.injection_techniques_status() is False and \
