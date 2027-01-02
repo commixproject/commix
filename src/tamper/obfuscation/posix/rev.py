@@ -41,6 +41,9 @@ def dependencies():
 if not settings.TAMPER_SCRIPTS[__tamper__]:
   settings.TAMPER_SCRIPTS[__tamper__] = True
 
+# What only a shell reading the command itself would act on.
+SHELL_SYNTAX = r"[^\w\s./:,@%+-]"
+
 # Hand the command over reversed, for the target to read back from its end.
 def tamper(payload):
   # A target settled as Windows after this script was accepted: 'cmd.exe' has no command substitution to reverse the command back through.
@@ -56,6 +59,12 @@ def tamper(payload):
     # past it would throw away. Where the command is no longer there to find, there is nothing here to
     # do - which is the answer, not a reason to start again from the original.
     source = payload
+    # What the substitution hands back is split into words and run, never read as shell code again.
+    if re.search(SHELL_SYNTAX, settings.USER_APPLIED_CMD):
+      warn_msg = "The '" + __tamper__ + ".py' tamper script carries only plain words, not the '"
+      warn_msg += settings.USER_APPLIED_CMD + "' command. Skipping tamper script."
+      settings.print_once(warn_msg)
+      return payload
     if checks.command_in(source):
       # 'rev' reads its input through a pipe and awk reads its own program through a ';' or a
       # newline, so the form handed over is the one whose operator is the separator under test.

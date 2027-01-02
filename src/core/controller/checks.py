@@ -5131,15 +5131,19 @@ TAMPER_PARSED_BLANK = "\t"
 # its own, so a value reaching into one is not this - what follows it is split as usual.
 TAMPER_ASSIGNMENTS = re.compile(r"(?:\A|[;&|`\n(])(?:\s*[A-Za-z_]\w*=[^\s;&|`\n()]*)+\Z")
 
+# A redirection, with or without the file it names.
+TAMPER_BLANK_AFTER = r"[<>][&|]?\s*[^\s;&|<>()]*\Z"
+
 def tamper_blank_allowed(blank, part, start, end):
   """
   Whether a whitespace substitute written where this one is would be read as the gap it stands for.
 
   A separator character of its own always is. An expansion is one only where the shell splits what
-  it expanded, and there are three places it does not: beside a keyword, which is settled off the
+  it expanded, and there are places it does not: beside a keyword, which is settled off the
   word as written and so is no keyword at all once something expands next to it; after a command's
-  own assignments, whose words are not split; and, for '$IFS$9', in front of a digit, which the
-  shell reads together with the '$9' as one longer - and equally empty - parameter.
+  own assignments, whose words are not split; beside a redirection or a bracket, which are read
+  before anything expands; and, for '$IFS$9', in front of a digit, which the shell reads together
+  with the '$9' as one longer - and equally empty - parameter.
   """
   if not blank.startswith(TAMPER_EXPANDED_BLANK):
     return True
@@ -5148,6 +5152,15 @@ def tamper_blank_allowed(blank, part, start, end):
   if (before and before.group(1) in settings.SHELL_KEYWORDS) or \
      (after and after.group(1) in settings.SHELL_KEYWORDS):
     return False
+  # A bracket, an assignment and a redirection with its file are settled off the line as written as well.
+  if re.search(TAMPER_BLANK_AFTER, part[:start]) or re.match(r"\s*\d+[<>]", part[end:]) or \
+     (re.match(r"\s*(?:\(|[A-Za-z_]\w*\+?=)", part[end:]) and re.search(r"[;&|\n(!<>]\s*\Z", part[:start])) or \
+     (re.search(r"\)\s*\Z", part[:start]) and re.match(r"\s*[;&|\n)<>]", part[end:])) or \
+     re.match(r"\s*\(\s*\)", part[end:]):
+    return False
+  # The braces of a group are keywords as well.
+  if re.search(r"(?:\A|[\s;&|()])[{}]\s*\Z", part[:start]) or re.match(r"\s*[{}](?:[\s;&|)<>]|\Z)", part[end:]):
+    return False
   # The '!' that negates a pipeline is a keyword too, read only where a command begins.
   if re.search(r"(?:\A|[;&|`\n(])!\Z", part[:start]):
     return False
@@ -5155,12 +5168,25 @@ def tamper_blank_allowed(blank, part, start, end):
     return False
   return not (blank.endswith("$9") and after and after.group(1)[:1].isdigit())
 
-# Every space in one span of shell code written as the substitute, bar where that one would not be
-# read as the gap it stands for and a tab is written instead.
+# Whether the shell tells the two sides of a gap apart without one: an operator ends a word by itself.
+def tamper_blank_needless(part, start, end):
+  before, after = part[:start].rstrip(settings.SINGLE_WHITESPACE), part[end:].lstrip(settings.SINGLE_WHITESPACE)
+  if re.search(r"[<>][&|]?\Z", before):
+    return not re.match(r"[<>(&]", after)
+  if re.search(r"[;&|\n]\Z", before):
+    return True
+  # Two brackets in a row would open an arithmetic of their own.
+  return bool(re.match(r"[;&|\n)]", after)) or (before.endswith("(") and bool(re.match(r"\w", after))) or \
+         (before.endswith(")") and bool(re.match(r"[<>]", after)))
+
+# Every space in one span of shell code written as the substitute. Where that one would not be read as
+# the gap it stands for the gap is left out, or is a tab where the shell cannot do without.
 def tamper_blanks(part, blank):
-  return re.sub(re.escape(settings.SINGLE_WHITESPACE),
-                lambda match: blank if tamper_blank_allowed(blank, part, match.start(), match.end())
-                              else TAMPER_PARSED_BLANK, part)
+  def written(match):
+    if tamper_blank_allowed(blank, part, match.start(), match.end()):
+      return blank
+    return "" if tamper_blank_needless(part, match.start(), match.end()) else TAMPER_PARSED_BLANK
+  return re.sub(re.escape(settings.SINGLE_WHITESPACE), written, part)
 
 """
 What a gap is spelled with in the payload a tamper script is handed, as a pattern.
@@ -5177,9 +5203,16 @@ def tamper_blank_pattern():
     return r"[ \t]"
   return "(?:" + re.escape(blank) + "|" + re.escape(TAMPER_PARSED_BLANK) + r"| )"
 
-# A shape written out with spaces, as a pattern that finds it however this run spells a gap.
+# A shape written out with spaces, as a pattern that finds it however this run spells a gap - or
+# leaves it out, which it may do beside an operator.
 def blank_tolerant(shape):
-  return re.escape(shape).replace(re.escape(settings.SINGLE_WHITESPACE), tamper_blank_pattern())
+  gap, expanded = tamper_blank_pattern(), current_whitespace().startswith(TAMPER_EXPANDED_BLANK)
+  def spelled(match):
+    if match.group(0) != settings.SINGLE_WHITESPACE:
+      return re.escape(match.group(0))
+    beside = shape[:match.start()].rstrip()[-1:] + shape[match.end():].lstrip()[:1]
+    return gap + ("?" if expanded and re.search(r"[;&|<>()]", beside) else "")
+  return re.sub(r"(?s).", spelled, shape)
 
 """
 Interleave obf_char before each tamper-modification-letter match (Unix-only) - the shared logic behind backslashes/dollaratsigns/singlequotes.
@@ -5187,8 +5220,12 @@ Interleave obf_char before each tamper-modification-letter match (Unix-only) - t
 def interleave_char_tamper(payload, obf_char):
   if settings.TARGET_OS == settings.OS.WINDOWS:
     return payload
-  payload = tamper_outside_single_quotes(payload, lambda part: re.sub(settings.TAMPER_MODIFICATION_LETTERS, lambda x: obf_char + x[0], part))
+  letters = re.compile(TAMPER_SHELL_NAME + "|" + settings.TAMPER_MODIFICATION_LETTERS)
+  payload = tamper_outside_quoted_text(payload, lambda part: letters.sub(lambda x: obf_char + x[0] if x.group(1) else x[0], part))
   return tamper_restore_ignored_words(payload, obf_char)
+
+# A variable where it is read or given its value: a name the shell knows only as it is written.
+TAMPER_SHELL_NAME = r"\$\(\((?:[^()]|\([^()]*\))*\)\)|\$\{[^}]*\}|\$[A-Za-z_]\w*|(?<![\w-])[A-Za-z_]\w*(?=\+?=)"
 
 # Spans a shell-span transformation must not reach into, held aside while the payload is rewritten.
 SHELL_SPAN_HELD = "\x00%d\x00"
@@ -5306,10 +5343,15 @@ def tamper_shell_spans(payload, transform, nested=False, literal=False):
       parts.append(SHELL_SPAN_HELD % len(held))
       held.append("$(" + tamper_shell_spans(payload[index + 2:end - 1], transform, nested=True) + ")")
       index = end
-    elif payload[index] in ("`", "'", "\""):
+    # Inside double quotes a single one is a character like any other.
+    elif payload[index] in ("`", "\"") or (payload[index] == "'" and not literal):
       quote = payload[index]
       end = payload.find(quote, index + 1)
-      end = len(payload) if end == -1 else end
+      # One that nothing closes opens no span of its own.
+      if end == -1:
+        parts.append(quote)
+        index += 1
+        continue
       inner = payload[index + 1:end]
       # Double quotes do not stop a substitution being code of its own, so the walk goes on inside
       # them - but the text around it is a literal, and is left to itself. Single quotes stop both.

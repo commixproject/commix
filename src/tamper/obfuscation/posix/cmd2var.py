@@ -56,9 +56,13 @@ def _split_name(name):
 # A name already carrying a glob is left whole - splitting it would cut a bracket in two.
 GLOBBED_NAME = r"[*?\[\]]"
 
+# The name a command starts with, where it starts with one: no assignment, bracket or quote.
+COMMAND_NAME = r"[\w./+-]+(?![\w./+='\"\\$`-])"
+
 # The command with its name carried in pieces, for the target's shell to put back together.
 def rewrite_command(command):
-  name = command.split(settings.SINGLE_WHITESPACE)[0]
+  name = re.match(COMMAND_NAME, command)
+  name = name.group(0) if name else ""
   # A name of one character cannot be split, a keyword stops being one once it is written any
   # other way, and a glob has already hidden the name it was made from.
   if len(name) < 2 or checks.tamper_word_kept(name) or re.search(GLOBBED_NAME, name):

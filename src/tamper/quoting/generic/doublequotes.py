@@ -49,16 +49,12 @@ WINDOWS_PROGRAMS = ("cmd", "powershell", "nslookup", "certutil", "curl", "wget",
 
 # Put empty double quotes between the characters, which the shell drops.
 def tamper(payload):
-  # The quotes themselves, added only where they are not inside a quoted word already.
-  def obfuscate(text):
-    return re.sub(settings.TAMPER_MODIFICATION_LETTERS, obf_char + r"\1", text)
-
   if settings.TARGET_OS == settings.OS.WINDOWS:
     # The first letter is left alone: a name already inside quotes would otherwise start on three
     # of them, which cmd.exe reads as a quote of its own rather than as nothing.
     def obfuscate_program(match):
       name = match.group(0)
-      return name[:1] + obfuscate(name[1:])
+      return name[:1] + re.sub(settings.TAMPER_MODIFICATION_LETTERS, obf_char + r"\1", name[1:])
 
     for program in WINDOWS_PROGRAMS:
       # Bounded on letters only, since a payload's own separator ('%26') runs into the name. The
@@ -67,6 +63,6 @@ def tamper(payload):
                        payload, flags=re.IGNORECASE)
     return payload
 
-  return checks.tamper_restore_ignored_words(obfuscate(payload), obf_char)
+  return checks.interleave_char_tamper(payload, obf_char)
 
 # eof

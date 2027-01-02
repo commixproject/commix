@@ -51,9 +51,9 @@ Where the payload itself begins is command position only inside a substitution. 
 that is the parameter's own value, still carrying whatever the target expects there, and a run
 started on it would take that value into the command name.
 """
-BRACE_RUN = r"(?P<lead>%s[ ]*)(?P<run>[^\s;&|`\n<>]+(?:[ ][^\s;&|`\n<>]+)+)(?P<gap>[ ]*)(?=$|[;&|`\n<>])"
-BRACE_RUN_LEAD = r"[;&|`\n]"
-BRACE_RUN_LEAD_NESTED = r"(?:^|[;&|`\n])"
+BRACE_RUN = r"(?P<lead>%s[ ]*)(?P<run>[^\s;&|`\n<>()]+(?:[ ][^\s;&|`\n<>()]+)+)(?P<gap>[ ]*)(?=$|[;&|`\n<>()])"
+BRACE_RUN_LEAD = r"[;&|`\n(]"
+BRACE_RUN_LEAD_NESTED = r"(?:^|[;&|`\n(])"
 
 if not settings.TAMPER_SCRIPTS[__tamper__]:
   settings.TAMPER_SCRIPTS[__tamper__] = True
@@ -69,8 +69,13 @@ def _brace_run(match):
   words = match.group("run").split(settings.SINGLE_WHITESPACE)
   if len(words) < 2 or not all(re.match(BRACE_SAFE_WORD, word) for word in words):
     return match.group(0)
-  if any(checks.tamper_word_kept(word) for word in words):
+  if any(checks.tamper_word_kept(word) for word in words) or re.match(r"\w+\+?=", words[0]):
     return match.group(0)
+  # The number of a redirected stream stays outside, behind a gap of its own.
+  if words[-1].isdigit() and not match.group("gap") and match.string[match.end():match.end() + 1] in ("<", ">"):
+    if len(words) < 3:
+      return match.group(0)
+    return match.group("lead") + "{" + ",".join(words[:-1]) + "}" + checks.TAMPER_PARSED_BLANK + words[-1]
   return match.group("lead") + "{" + ",".join(words) + "}"
 
 # Every command in one span of shell code, written as a brace expansion.

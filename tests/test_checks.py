@@ -314,7 +314,7 @@ class AScriptThatLeansOnTheTargetsOwnBinSaysSo(unittest.TestCase):
   def test_the_glob_script_names_what_it_leans_on(self):
     said = self._asked("noletters")
     self.assertTrue(said, "nothing said")
-    self.assertIn("one file of the name's length", said[0])
+    self.assertIn("a single file of the name's length", said[0])
 
   def test_a_script_that_leans_on_nothing_of_the_sort_is_left_unsaid(self):
     for name in ("cmd2wildcard", "backslashes", "dashlesstest"):

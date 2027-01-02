@@ -1359,3 +1359,164 @@ class ThePrintIsEndedOnlyWhereAStatementCanBe(_FromTheSameState):
     from src.core.eval.payloads import classic
     tampered = phpnoletters.tamper(classic.cmd_execution(";", "TAGX", "echo HI"))
     self.assertTrue(tampered.endswith("][1];;"), tampered)
+
+class TheCommandComesOutAsTheShellWouldRunIt(_FromTheSameState):
+  """
+  A script may hide the command and never change what it does. Each payload is run by a real shell,
+  beside the command itself, over the shell syntax a user's command may hold.
+  """
+  TAG = "TMPTAG"
+  COMMANDS = ("echo $HOME", 'echo "it is $HOME"', "x=tea; echo $x ${x}s", "echo one two | awk '{print $2}'",
+              "A=1 sh -c 'echo $A'", "if [ -d /etc ]; then echo yes; else echo no; fi", "echo end >/dev/null 2>&1; echo $?",
+              "echo b;echo c", "(echo a; echo b)", "echo $((6*7)); y=3; echo $((y*2))",
+              'for f in one two; do echo "$f-x"; done | sort -r', "printf '%s|' \"it's\" fine",
+              'grep -c "root" /etc/passwd 2>/dev/null', "cat < /etc/shells | head -1")
+  SCRIPTS = ("singlequotes", "doublequotes", "backslashes", "dollaratsigns", "dollarstars", "uninitializedvariable",
+             "cmd2var", "cmd2wildcard", "rev", "ansiquote", "ansiquoteoctal", "printfoctal", "space2brace")
+
+  def setUp(self):
+    self._printed, settings.print_data_to_stdout = settings.print_data_to_stdout, lambda text: None
+
+  def tearDown(self):
+    settings.print_data_to_stdout = self._printed
+
+  def _answer(self, shell, command, rewrite, name=None):
+    from src.core.techniques.results_based import rb_payloads
+    stage(";", command=command, rev=name == "rev")
+    settings.TAMPER_SCRIPTS.update((_, _ == name) for _ in settings.TAMPER_SCRIPTS)
+    settings.RESULTS_BASED_EXACT_OUTPUT = False
+    payload = rb_payloads.cmd_execution(";", self.TAG, command)
+    settings.RAW_PAYLOAD = payload
+    written = rewrite(payload)
+    out = subprocess.run([shell, "-c", "echo x" + written], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL, timeout=10).stdout.decode()
+    found = re.search(self.TAG * 2 + "(.*?)" + self.TAG * 2, out, re.S)
+    return payload, written, found and " ".join(found.group(1).split())
+
+  def _expected(self, shell, command):
+    return " ".join(subprocess.run([shell, "-c", command], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().split())
+
+  @unittest.skipUnless(os.path.exists("/bin/bash"), "needs bash")
+  def test_every_script_leaves_what_the_command_prints(self):
+    modules = tamper_modules()
+    for name in self.SCRIPTS:
+      for command in self.COMMANDS:
+        with self.subTest(script=name, command=command):
+          self.assertEqual(self._expected("/bin/bash", command), self._answer("/bin/bash", command, modules[name].tamper, name)[2])
+
+  # A payload left as it was passes the test above and hides nothing.
+  def test_a_plain_command_is_still_hidden(self):
+    modules = tamper_modules()
+    for name in self.SCRIPTS:
+      with self.subTest(script=name):
+        payload, written, _ = self._answer("/bin/sh", "cat /etc/shells", modules[name].tamper, name)
+        self.assertNotEqual(payload, written)
+        self.assertNotIn("cat /etc/shells", written)
+
+  def test_a_word_beside_a_variable_is_still_hidden(self):
+    modules = tamper_modules()
+    for name in ("singlequotes", "doublequotes", "backslashes", "dollaratsigns", "dollarstars", "uninitializedvariable"):
+      with self.subTest(script=name):
+        written = self._answer("/bin/sh", "x=1; printf $x", modules[name].tamper, name)[1]
+        self.assertIn("$x", written)
+        self.assertNotIn("printf $x", written)
+
+  # Two single quotes inside double ones are characters, and what stands between them is code.
+  def test_a_substitution_between_two_apostrophes_is_still_hidden(self):
+    from src.tamper.quoting.posix import ansiquote
+    written = self._answer("/bin/sh", "echo \"it's $(whoami) isn't\"", ansiquote.tamper, "ansiquote")[1]
+    self.assertNotIn("whoami", written)
+    self.assertIn("it's ", written)
+
+  def test_an_expanded_blank_is_a_gap_wherever_it_stands(self):
+    from src.core.controller import checks
+    for shell in [_ for _ in ("/bin/sh", "/bin/bash", "/bin/dash", "/bin/ksh") if os.path.exists(_)]:
+      for blank in ("${IFS}", "$IFS$9"):
+        rewrite = lambda payload: checks.tamper_outside_quoted_text(payload, lambda part: checks.tamper_blanks(part, blank))
+        for command in self.COMMANDS:
+          with self.subTest(shell=shell, blank=blank, command=command):
+            _, written, answer = self._answer(shell, command, rewrite)
+            self.assertEqual(self._expected(shell, command), answer)
+            self.assertIn(blank, written)
+
+  SHAPES = ("echo a > /dev/null; echo b", "cat < /etc/shells | head -1", "echo a; (echo b; echo c)", "(echo b; echo a) | sort",
+            "ls /nonexistent-x 2>&1 | wc -l", "< /etc/shells head -1", "echo a >&2; echo b", "echo $( (echo a) )", "cat << EOF\nhi\nEOF",
+            "true && y=5 && echo $y", "cat <  /etc/shells |  head -1", "echo $((3 > 2)) $((1 < 2 && 5)) $((2 * (1 + 2)))",
+            "env A=1 sh -c 'echo $A'", "{ echo b; echo a; } | sort", "f () { echo in; }; f", "(echo a) > /dev/null; echo b",
+            "for i in 2 1; do echo $i; done | sort", "while read x; do echo $x; done < /etc/shells", "case a in (a) echo hit ;; esac",
+            "echo a | (cat; echo b)", "true & (echo c)", "printf '%s ' \"a\" y=3 'b'", "echo a 2> /dev/null > /dev/null; echo b")
+
+  def test_every_shape_of_a_command_is_read_with_the_gap_that_stands_there(self):
+    from src.core.controller import checks
+    for shell in [_ for _ in ("/bin/sh", "/bin/bash", "/bin/dash", "/bin/ksh") if os.path.exists(_)]:
+      for blank in ("${IFS}", "$IFS$9"):
+        for command in self.SHAPES:
+          with self.subTest(shell=shell, blank=blank, command=command):
+            written = checks.tamper_outside_quoted_text(command, lambda part: checks.tamper_blanks(part, blank))
+            self.assertNotIn(" ", re.sub("'[^']*'", "", written))
+            self.assertEqual(self._expected(shell, command), self._expected(shell, written), written)
+
+  @unittest.skipUnless(os.path.exists("/bin/bash"), "needs bash")
+  def test_a_substitution_read_as_a_file_keeps_its_gap(self):
+    from src.core.controller import checks
+    for command in ("cat < <(echo a)", "echo a &> /dev/null; echo b"):
+      written = checks.tamper_blanks(command, "${IFS}")
+      self.assertEqual(self._expected("/bin/bash", command), self._expected("/bin/bash", written), written)
+
+  # A target that takes the space away often takes the tab as well: one goes in only where a gap has to.
+  def test_a_tab_is_written_only_where_nothing_else_does(self):
+    from src.core.controller import checks
+    for command in ("echo a > /dev/null; echo b", "cat < /etc/shells | head -1", "echo a; (echo b; echo c)", "(echo b; echo a) | sort",
+                    "echo $((6*7)); y=3; echo $((y*2))", "env A=1 sh -c 'echo $A'", "echo a >&2; echo b", "echo $((2 * (1 + 2)))",
+                    "true && y=5 && echo $y", "(echo a) > /dev/null; echo b", "tar cf /tmp/x of=y /etc"):
+      with self.subTest(command=command):
+        self.assertNotIn("\t", checks.tamper_blanks(command, "${IFS}"))
+    self.assertEqual("ls${IFS}/x\t2>&1|${IFS}wc${IFS}-l", checks.tamper_blanks("ls /x 2>&1 | wc -l", "${IFS}"))
+
+  # What rewrites the command finds it there with a gap left out.
+  def test_a_command_written_with_a_gap_left_out_is_still_found(self):
+    from src.core.controller import checks
+    settings.WHITESPACES = ["${IFS}"]
+    for command in ("echo a; y=3; echo $y", "cat < /etc/shells |  head -1", "(echo a) | sort"):
+      settings.USER_APPLIED_CMD = command
+      written = checks.tamper_blanks(command, "${IFS}")
+      self.assertEqual(written, checks.command_in("$(" + written + ")").group(0))
+    settings.USER_APPLIED_CMD = "echo a b"
+    self.assertIsNone(checks.command_in("$(echo${IFS}ab)"))
+
+  def test_a_command_it_cannot_carry_is_named(self):
+    from src.tamper.obfuscation.posix import cmd2var, rev
+    said = []
+    kept, settings.print_once = settings.print_once, said.append
+    try:
+      self._answer("/bin/sh", "x=1; echo $x", rev.tamper, "rev")
+      self._answer("/bin/sh", "x=1; echo $x", cmd2var.tamper, "cmd2var")
+    finally:
+      settings.print_once = kept
+    self.assertTrue(any("rev.py" in _ and "x=1; echo $x" in _ for _ in said), said)
+    self.assertTrue(any("cmd2var.py" in _ and "x=1; echo $x" in _ for _ in said), said)
+
+  # A shell that keeps to the standard looks up no wildcard in the name of a redirected file.
+  def test_the_file_of_a_redirection_is_left_as_written(self):
+    from src.tamper.obfuscation.posix import cmd2wildcard
+    written = self._answer("/bin/sh", "cat /etc/shells >/dev/null 2> /dev/null", cmd2wildcard.tamper, "cmd2wildcard")[1]
+    self.assertIn(">/dev/null 2> /dev/null", written)
+    self.assertNotIn("/etc/shells", written)
+
+class TheBooleanPayloadsNameTheirCommand(_FromTheSameState):
+  """
+  The scripts that rewrite the command look for the one a payload was built around. A payload that
+  does not say which one that is goes out with the command in the open.
+  """
+  def test_the_command_is_hidden_in_a_length_and_in_a_byte(self):
+    from src.core.techniques.boolean_based import bb_payloads
+    modules = tamper_modules()
+    for name in ("cmd2var", "cmd2wildcard", "rev"):
+      for build in (lambda: bb_payloads.get_length(";", "cat /etc/shells", 5), lambda: bb_payloads.get_char(";", "cat /etc/shells", 1, 65)):
+        with self.subTest(script=name):
+          stage(";", command="")
+          settings.TAMPER_SCRIPTS.update((_, _ == name) for _ in settings.TAMPER_SCRIPTS)
+          payload = build()
+          settings.RAW_PAYLOAD = payload
+          self.assertIn("cat /etc/shells", payload)
+          self.assertNotIn("cat /etc/shells", modules[name].tamper(payload))

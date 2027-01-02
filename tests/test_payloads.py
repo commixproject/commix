@@ -2969,6 +2969,40 @@ class APlainReadingDoesNotMatchTheOutputAgainstFiles(unittest.TestCase):
     settings.RESULTS_BASED_NOGLOB = False
     self.assertNotIn("set -f", rb_payloads.cmd_execution(";", self.TAG, "id"))
 
+  # Off for the output only: a wildcard of the command's own is for the shell to expand.
+  def test_a_wildcard_of_the_command_is_expanded_on_every_separator(self):
+    from src.core.techniques.results_based import rb_payloads
+    shells = [_ for _ in ("/bin/sh", "/bin/bash", "/bin/dash", "/bin/ksh") if os.path.exists(_)]
+    cases = (("echo f?", "f1 f2"), ("echo [ab]", "a b"), ("echo x*", "x1y"), ("for i in f*; do echo $i; done", "f1 f2"),
+             ("printf '%s ' '*' f?", "* f1 f2"))
+    for shell in shells:
+      for separator, sink in ((";", "echo x"), ("&", "echo x"), ("&&", "echo x"), ("|", "echo x"), ("||", "false"), ("\n", "echo x")):
+        for command, expected in cases:
+          with self.subTest(shell=shell, separator=separator, command=command):
+            out = subprocess.run([shell, "-c", sink + rb_payloads.cmd_execution(separator, self.TAG, command)], cwd=self.lab,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10).stdout.decode()
+            found = re.search(self.TAG * 2 + "(.*?)" + self.TAG * 2, out, re.S)
+            self.assertEqual(expected, found and found.group(1).strip())
+
+  def test_expansion_comes_back_only_where_the_command_needs_it(self):
+    from src.core.techniques.results_based import rb_payloads
+    self.assertNotIn("set +f", rb_payloads.cmd_execution(";", self.TAG, "id"))
+    self.assertIn("set +f", rb_payloads.cmd_execution(";", self.TAG, "ls *"))
+    # That script writes its wildcards in once the payload is built.
+    settings.TAMPER_SCRIPTS[settings.WILDCARD_TAMPER] = True
+    self.assertIn("set +f", rb_payloads.cmd_execution(";", self.TAG, "id"))
+    settings.RESULTS_BASED_NOGLOB = False
+    self.assertNotIn("set +f", rb_payloads.cmd_execution(";", self.TAG, "ls *"))
+
+  # Each separator is the only operator family the payload may bring in.
+  def test_it_is_joined_on_the_characters_of_the_separator(self):
+    from src.core.techniques.results_based import rb_payloads
+    for separator, written in ((";", "set +f;ls"), ("\n", "set +f\nls"), ("&", "set +f&&ls"), ("&&", "set +f&&ls"),
+                               ("|", "! set +f||ls"), ("||", "! set +f||ls")):
+      with self.subTest(separator=separator):
+        self.assertIn(written, rb_payloads.cmd_execution(separator, self.TAG, "ls *"))
+    self.assertNotIn("set +f", rb_payloads.cmd_execution("", self.TAG, "ls *"))
+
   # A target that does not answer the payload carrying it is read the way it was read before, for the rest of that target.
   def test_unanswered_it_is_left_out_for_the_rest_of_the_target(self):
     from src.core.controller import execution

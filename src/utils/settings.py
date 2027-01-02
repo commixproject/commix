@@ -512,7 +512,7 @@ The global variables.
 DESCRIPTION_FULL = "Automated All-in-One OS Command Injection Exploitation Tool"
 AUTHOR  = "Anastasios Stasinopoulos"
 VERSION_NUM = "4.3"
-REVISION = "18"
+REVISION = "19"
 
 # How long an install may go without being updated before the run says so at the end. Read off the
 # files on disk rather than asked of anyone, so a run that never reaches the network still knows.
@@ -2460,6 +2460,8 @@ COMMAND_REWRITERS = ("cmd2wildcard", "cmd2var", "cmd2redir")
 # The one script that trades the two printing commands for each other, named here so that what
 # follows its being in use does not spell it out a second time and drift from it.
 PRINTF_TO_ECHO_TAMPER = "printf2echo"
+# The one script that writes wildcards into the command, which the shell has to expand.
+WILDCARD_TAMPER = "cmd2wildcard"
 # The one script that works a filtered '-' out of the payloads, named here for the same reason.
 DASHLESS_TAMPER = "dashlesstest"
 # Said once a run, where what that script cannot reach is still going out.

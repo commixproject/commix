@@ -1,4 +1,5 @@
 ## Version 4.3 (WIP)
+* Fixed: Wildcards in commands, and commands altered or left unhidden by tamper scripts (e.g. `singlequotes`, `space2ifs`, `rev`).
 * Fixed: Code injection on targets that filter spaces, token checks (`--jwt`), HTTP header handling (e.g. `--header`), and REST API input validation.
 * Fixed: API description scanning (`--openapi`), detection by response headers, token checks (`--jwt`), cookie handling, and code injection on targets that filter spaces.
 * Fixed: Command execution in blind techniques, file writing (`--file-write`), and handling of special characters and comments in commands.

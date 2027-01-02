@@ -192,6 +192,7 @@ on its own, nothing is sent at all - a payload that reached for a second separat
 boundary the target was never shown to accept.
 """
 def get_length(separator, cmd, candidate_length, operator="-eq"):
+  settings.USER_APPLIED_CMD = cmd
   word = tb_payloads._output_word(cmd)
   var = settings.RANDOM_VAR_GENERATOR
   compare = _decide(separator, "${#" + var + "}" + settings.SINGLE_WHITESPACE + operator + settings.SINGLE_WHITESPACE + str(candidate_length))
@@ -226,6 +227,7 @@ def _asked_about(position, ascii_char, operator):
          else [ordinal for ordinal in pool if ordinal >= ascii_char]
 
 def get_char(separator, cmd, num_of_chars, ascii_char, operator="-le"):
+  settings.USER_APPLIED_CMD = cmd
   word = tb_payloads._output_word(cmd)
   qmarks = "?" * (num_of_chars - 1)
   var = settings.RANDOM_VAR_GENERATOR

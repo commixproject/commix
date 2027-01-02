@@ -63,7 +63,8 @@ def rewrite_command(command):
   # and the shell hands the word on spelled exactly as the glob left it.
   def _word(match):
     word = match.group(0)
-    if "://" in word:
+    # A redirection is not looked up either, by a shell that keeps to the standard.
+    if "://" in word or re.search(r"[<>]\s*\Z", match.string[:match.start()]) or re.match(r"\d*[<>]", word):
       return word
     return re.sub(WILDCARD_PATH, _wildcard_path, word)
   wildcard_cmd = re.sub(r"\S+", _word, command)

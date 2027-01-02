@@ -13,7 +13,6 @@ the Free Software Foundation, either version 3 of the License, or
 For more see the file 'readme/COPYING' for copying permission.
 """
 
-import re
 import random
 import string
 from src.utils import settings
@@ -42,28 +41,9 @@ if not settings.TAMPER_SCRIPTS[__tamper__]:
 
 # Put an unset variable between the characters, which the shell expands to nothing.
 def tamper(payload):
-  # The variables themselves, over the payload outside its quoted words.
-  def add_uninitialized_variable(payload):
-    # One variable inserted after a single character.
-    def obfuscate(text):
-      # Split into parts: already obfuscated (${XX}) and plain
-      parts = re.split(r'(\$\{[A-Z]+\})', text)
-      for i in range(len(parts)):
-        if not re.match(r'\$\{[A-Z]+\}', parts[i]):
-          parts[i] = re.sub(
-            settings.TAMPER_MODIFICATION_LETTERS,
-            lambda x: obf_char + x.group(0),
-            parts[i]
-          )
-      return ''.join(parts)
-
-    payload = checks.tamper_outside_single_quotes(payload, obfuscate)
-    return checks.tamper_restore_ignored_words(payload, obf_char)
-
-  # Only apply on non-Windows targets
-  if settings.TARGET_OS != settings.OS.WINDOWS:
-    return add_uninitialized_variable(payload)
-  else:
+  # A target settled as Windows after this script was accepted: 'cmd.exe' expands no variable written this way.
+  if settings.TARGET_OS == settings.OS.WINDOWS:
     return payload
+  return checks.interleave_char_tamper(payload, obf_char)
 
 # eof

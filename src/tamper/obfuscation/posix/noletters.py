@@ -36,8 +36,8 @@ __priority__ = settings.PRIORITY.LOW
 def dependencies():
   # What the glob resolves to is the target's own '/bin', which a run has no way of seeing - so it
   # is said rather than refused, the way a script written for one shell family says so.
-  settings.print_once("The '" + __tamper__ + ".py' tamper script needs one file of the name's length "
-                      "in the target's '/bin', so several leave its payloads unrunnable.")
+  settings.print_once("The '" + __tamper__ + ".py' tamper script needs a '/bin' with a single file of the "
+                      "name's length. An ordinary system has several, so its payloads do not run there.")
   # 'tamper_shell_spans' reads quoting the way a shell does, which an evaluated language's own
   # string/call syntax is not - a payload for '--eval' would come back with its own calls globbed.
   return checks.tamper_dep_eval_incompatible(__tamper__) or checks.tamper_dep_unix_only(__tamper__)
