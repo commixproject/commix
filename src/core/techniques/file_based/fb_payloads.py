@@ -118,7 +118,7 @@ def cmd_execution(separator, cmd, OUTPUT_TEXTFILE):
       return ""
     # The output is read back from the file, so it is redirected there rather than printed.
     payload = (chain +
-              cmd + settings.FILE_WRITE_OPERATOR + settings.WEB_ROOT + OUTPUT_TEXTFILE +
+              cmd + checks.output_redirection(cmd, settings.WEB_ROOT + OUTPUT_TEXTFILE, OUTPUT_TEXTFILE) +
               checks.windows_tail(chain)
               )
   else:

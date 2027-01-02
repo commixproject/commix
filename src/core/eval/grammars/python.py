@@ -58,7 +58,7 @@ The version is followed by the build and the compiler, both in brackets - a shap
 not contain, so a target that merely echoes the payload back cannot match it.
 """
 PROBE_REGEX = r"(\d+\.\d+\.\d+[^\s\]]*)\s*\([^)]*\)\s*\[[^\]]+\]"
-WARNINGS = ["File \"<string>\"", "Traceback (most recent call last)", "SyntaxError",
+WARNINGS = ["File \"<string>\"", "(<string>, line ", "invalid syntax", "Traceback (most recent call last)", "SyntaxError",
             "NameError", "eval() arg", "exec() arg"]
 
 """

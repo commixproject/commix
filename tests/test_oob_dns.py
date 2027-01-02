@@ -641,10 +641,16 @@ class TestOobEval(unittest.TestCase):
         self.assertTrue(result, "exfiltrate_eval returned empty for dns transport")
 
     def test_wraps_the_command_in_the_grammars_own_run(self):
-        # Default eval grammar is PHP: print(shell_exec('...'));
+        # Default eval grammar is PHP: (print(shell_exec('...')));
         result = payloads.exfiltrate_eval(";", "dns", self._HOST, "echo hello")
         self.assertIn("shell_exec(", result)
-        self.assertTrue(result.strip().startswith("print("))
+        self.assertTrue(result.strip().startswith("(print("))
+
+    def test_a_stored_payload_is_known_with_and_without_the_outer_parentheses(self):
+        result = payloads.exfiltrate_eval(";", "dns", self._HOST, "echo hello")
+        self.assertTrue(payloads.is_eval(result))
+        self.assertTrue(payloads.is_eval(result.replace("(print(", "print(", 1).replace("));", ");")))
+        self.assertFalse(payloads.is_eval(payloads.exfiltrate(";", "dns", self._HOST, "echo hello")))
 
     def test_contains_dns_pipeline_structure(self):
         result = payloads.exfiltrate_eval(";", "dns", self._HOST, "echo hello")

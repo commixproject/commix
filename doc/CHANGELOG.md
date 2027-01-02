@@ -1,4 +1,5 @@
 ## Version 4.3 (WIP)
+* Fixed: Language identification from error messages, code injection in PHP, Ruby and multiple targets (e.g. `-m`), command output retrieval, and output file removal on Windows.
 * Fixed: Injections missed in quoted values, `awk` commands and lower-case pages, and output file paths of the file-based technique (e.g. `--web-root`).
 * Fixed: Wildcards in commands, and commands altered or left unhidden by tamper scripts (e.g. `singlequotes`, `space2ifs`, `rev`).
 * Fixed: Code injection on targets that filter spaces, token checks (`--jwt`), HTTP header handling (e.g. `--header`), and REST API input validation.

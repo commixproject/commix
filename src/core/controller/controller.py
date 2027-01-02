@@ -664,7 +664,11 @@ def code_injections_heuristic_basic(url, http_request_method, check_parameter, p
             html_data = checks.process_page_content(response, action="decode")
             match = re.search(settings.EVAL_PROBE_REGEX, html_data)
             if match:
-              detail = "identified " + settings.EVAL_GRAMMAR.LABEL + " version: '" + match.group(1) + "'"
+              version, value = match.group(1), settings.TESTABLE_VALUE or ""
+              # The parameter's own value may stand right before the version on the page.
+              if value.isdigit() and version.startswith(value) and version[len(value):][:1].isdigit():
+                version = version[len(value):]
+              detail = "identified " + settings.EVAL_GRAMMAR.LABEL + " version: '" + version + "'"
               settings.IDENTIFIED_EVAL_PROBE = True
               answered_language = language
               break
@@ -1506,38 +1510,52 @@ def injection_process(url, check_parameter, http_request_method, filename, times
             held_findings.append(held)
         return ended
 
+      # Whether code injection is tested because the heuristic suggested it, rather than because it was asked for.
+      def _suggested_language():
+        return (settings.IDENTIFIED_WARNINGS or settings.IDENTIFIED_EVAL_PROBE) and menu.options.eval_sink and \
+               not given_eval_sink() and not settings.EVAL_SINK_RESUMED
+
+      # What the passes after this one look for: code injection in the given language, or command injection where it is False.
+      said_as_well = False
+      def _test_as(language):
+        nonlocal said_as_well
+        if not language and not said_as_well:
+          said_as_well = True
+          info_msg = "No code injection was found, so testing for command injection as well."
+          settings.print_data_to_stdout(settings.print_info_msg(info_msg))
+        menu.options.eval_sink = language
+        settings.SKIP_COMMAND_INJECTIONS, settings.SKIP_CODE_INJECTIONS = (True, None) if language else (None, True)
+        if menu.options.tamper:
+          checks.tamper_scripts(stored_tamper_scripts=True)
+        _reset_web_root_detection()
+
+      # An error that reads like a language's may be a command's own, so command injection gets a pass right behind it.
+      def _run_both(timed=False):
+        language = menu.options.eval_sink if _suggested_language() and not settings.IDENTIFIED_EVAL_PROBE else None
+        end_detection = _run_and_verify(timed)
+        if not language or end_detection or checks.injection_techniques_status() is not False:
+          return end_detection
+        _test_as(False)
+        end_detection = _run_and_verify(timed)
+        # A finding set aside is a command's, so what follows it stays with commands.
+        if not end_detection and checks.injection_techniques_status() is False and not held_findings:
+          _test_as(language)
+        return end_detection
+
       # An escalation already handled during the heuristic test, ahead of this first pass, would
       # otherwise read here as "stepped up while the technique about to run was mid-flight" - and
       # send the very first technique around a second, needless time before it is even one request in.
       settings.WAF_EVASION_ESCALATED = False
       # A finding on a pipe is set aside for the pass below only where that pass is going to be made.
       retry_pipes = checks.may_retry_pipes()
-      end_detection = _run_and_verify(retry_pipes)
-      # A complaint that reads like a language's may be a command's own, so command injection still gets a pass.
-      if not end_detection and checks.injection_techniques_status() is False and settings.IDENTIFIED_WARNINGS and \
-         not settings.IDENTIFIED_EVAL_PROBE and menu.options.eval_sink and not given_eval_sink() and not settings.EVAL_SINK_RESUMED:
-        language = menu.options.eval_sink
-        info_msg = "No code injection was found, so testing for command injection as well."
-        settings.print_data_to_stdout(settings.print_info_msg(info_msg))
-        menu.options.eval_sink = False
-        settings.SKIP_COMMAND_INJECTIONS, settings.SKIP_CODE_INJECTIONS = None, True
-        if menu.options.tamper:
-          checks.tamper_scripts(stored_tamper_scripts=True)
-        _reset_web_root_detection()
-        end_detection = _run_and_verify(retry_pipes)
-        if not end_detection and checks.injection_techniques_status() is False:
-          menu.options.eval_sink = language
-          settings.SKIP_COMMAND_INJECTIONS, settings.SKIP_CODE_INJECTIONS = True, None
-          if menu.options.tamper:
-            checks.tamper_scripts(stored_tamper_scripts=True)
-          _reset_web_root_detection()
+      end_detection = _run_both(retry_pipes)
       # Nothing got through while a protection is in the way, so reach for a heavier evasion and
       # give the techniques another go - being blocked throughout is the answer this waits for.
       while not end_detection and checks.injection_techniques_status() is False and \
             settings.WAF_ENABLED and checks.escalate_waf_evasion(on_block=False):
         settings.WAF_EVASION_ESCALATED = False
         _reset_web_root_detection()
-        end_detection = _run_and_verify(retry_pipes)
+        end_detection = _run_both(retry_pipes)
 
       """
       The pipes alone, once more, written with '$( )'.
@@ -1552,7 +1570,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
         settings.SEPARATORS = pipes
         _reset_web_root_detection()
         try:
-          end_detection = _run_and_verify()
+          end_detection = _run_both()
         finally:
           settings.SEPARATORS = separators
         if checks.injection_techniques_status() is False:
@@ -1639,89 +1657,100 @@ def injection_process(url, check_parameter, http_request_method, filename, times
           settings.PRINTER_RETRY_CHOICE = common.read_input(message, default="Y", check_batch=True) not in settings.CHOICE_NO
         return settings.PRINTER_RETRY_CHOICE
 
-      # A filter that rejects any literal whitespace blocks the heuristic test the same as every
-      # technique, so gating this on a positive heuristic would never fire for the one case it
-      # exists for. 'MULTI_ENCODED_PAYLOAD' already carrying the script is what keeps it from
-      # firing twice, or where it was asked for by name.
-      # A pass whose script this target cannot take is neither asked about nor sent.
-      if not end_detection and checks.injection_techniques_status() is False and \
-            _may_adopt_tamper() and "space2ifs" not in settings.MULTI_ENCODED_PAYLOAD and \
-            not checks.tamper_dep_eval_incompatible("space2ifs") and not checks.tamper_dep_unix_only("space2ifs") and \
-            not checks.tamper_dep_interpreter_incompatible("space2ifs") and \
-            _accepts_whitespace_retry():
-        settings.AUTO_TAMPER.append("space2ifs")
-        checks.tamper_scripts(stored_tamper_scripts=False)
-        _reset_web_root_detection()
-        end_detection = _run_and_verify()
+      # Each way around a filter, for code injection where a language was suggested and then, where none was found, for command injection.
+      for as_command in (False, True):
+        if as_command:
+          if end_detection or checks.injection_techniques_status() is not False or not _suggested_language():
+            break
+          _test_as(False)
+          checks.drop_auto_tampers()
+          # A language that answered may be answering from inside a command, which had no plain pass so far.
+          if settings.IDENTIFIED_EVAL_PROBE:
+            end_detection = _run_and_verify(retry_pipes)
 
-      # '${IFS}' is itself '$'-based, so a filter that blocks '$' along with the whitespace leaves
-      # that pass no better off than the one before it. A horizontal tab is still a plain POSIX
-      # word separator and needs no such substitution.
-      if not end_detection and checks.injection_techniques_status() is False and \
-            _may_adopt_tamper() and "space2htab" not in settings.MULTI_ENCODED_PAYLOAD and \
-            _accepts_whitespace_retry():
-        settings.AUTO_TAMPER.append("space2htab")
-        checks.tamper_scripts(stored_tamper_scripts=False)
-        _reset_web_root_detection()
-        end_detection = _run_and_verify()
+        # A filter that rejects any literal whitespace blocks the heuristic test the same as every
+        # technique, so gating this on a positive heuristic would never fire for the one case it
+        # exists for. 'MULTI_ENCODED_PAYLOAD' already carrying the script is what keeps it from
+        # firing twice, or where it was asked for by name.
+        # A pass whose script this target cannot take is neither asked about nor sent.
+        if not end_detection and checks.injection_techniques_status() is False and \
+              _may_adopt_tamper() and "space2ifs" not in settings.MULTI_ENCODED_PAYLOAD and \
+              not checks.tamper_dep_eval_incompatible("space2ifs") and not checks.tamper_dep_unix_only("space2ifs") and \
+              not checks.tamper_dep_interpreter_incompatible("space2ifs") and \
+              _accepts_whitespace_retry():
+          settings.AUTO_TAMPER.append("space2ifs")
+          checks.tamper_scripts(stored_tamper_scripts=False)
+          _reset_web_root_detection()
+          end_detection = _run_and_verify()
 
-      # A filter built around '-' rather than whitespace is a different question - every
-      # numeric 'test' commix writes, including the final litmus below, leans on '-eq'/'-ne' for
-      # it. 'dashlesstest' already reads those the dash-free way ('='/'!='), so this is the one
-      # case left where retrying on a tamper already built for something else solves it outright.
-      if not end_detection and checks.injection_techniques_status() is False and \
-            _may_adopt_tamper() and "dashlesstest" not in settings.MULTI_ENCODED_PAYLOAD and \
-            not checks.tamper_dep_eval_incompatible("dashlesstest") and not checks.tamper_dep_unix_only("dashlesstest") and \
-            _accepts_dashless_retry():
-        settings.AUTO_TAMPER.append("dashlesstest")
-        # Announced the way '--tamper' announces its own, rather than in a sentence of its own:
-        # what is loaded is the same thing either way, and worth reading as the same line.
-        checks.tamper_scripts(stored_tamper_scripts=False)
-        _reset_web_root_detection()
-        end_detection = _run_and_verify()
+        # '${IFS}' is itself '$'-based, so a filter that blocks '$' along with the whitespace leaves
+        # that pass no better off than the one before it. A horizontal tab is still a plain POSIX
+        # word separator and needs no such substitution.
+        if not end_detection and checks.injection_techniques_status() is False and \
+              _may_adopt_tamper() and "space2htab" not in settings.MULTI_ENCODED_PAYLOAD and \
+              _accepts_whitespace_retry():
+          settings.AUTO_TAMPER.append("space2htab")
+          checks.tamper_scripts(stored_tamper_scripts=False)
+          _reset_web_root_detection()
+          end_detection = _run_and_verify()
 
-      # The name and the format are in every POSIX payload alike - the heuristic test's own
-      # included - so a filter built on either refuses the lot for the one reason, which reads as a
-      # parameter with no way in rather than as a string being turned away. 'printf2echo' prints
-      # with 'echo' throughout, which is the one other name a payload here can print with.
-      if not end_detection and checks.injection_techniques_status() is False and \
-            _may_adopt_tamper() and "printf2echo" not in settings.MULTI_ENCODED_PAYLOAD and \
-            not checks.tamper_dep_eval_incompatible("printf2echo") and not checks.tamper_dep_unix_only("printf2echo") and \
-            _accepts_printer_retry():
-        settings.AUTO_TAMPER.append("printf2echo")
-        checks.tamper_scripts(stored_tamper_scripts=False)
-        _reset_web_root_detection()
-        end_detection = _run_and_verify()
+        # A filter built around '-' rather than whitespace is a different question - every
+        # numeric 'test' commix writes, including the final litmus below, leans on '-eq'/'-ne' for
+        # it. 'dashlesstest' already reads those the dash-free way ('='/'!='), so this is the one
+        # case left where retrying on a tamper already built for something else solves it outright.
+        if not end_detection and checks.injection_techniques_status() is False and \
+              _may_adopt_tamper() and "dashlesstest" not in settings.MULTI_ENCODED_PAYLOAD and \
+              not checks.tamper_dep_eval_incompatible("dashlesstest") and not checks.tamper_dep_unix_only("dashlesstest") and \
+              _accepts_dashless_retry():
+          settings.AUTO_TAMPER.append("dashlesstest")
+          # Announced the way '--tamper' announces its own, rather than in a sentence of its own:
+          # what is loaded is the same thing either way, and worth reading as the same line.
+          checks.tamper_scripts(stored_tamper_scripts=False)
+          _reset_web_root_detection()
+          end_detection = _run_and_verify()
 
-      # The one obstacle none of the passes above can be written around: every command substitution
-      # commix writes is opened with '$', and so is the '${IFS}' the first whitespace pass reaches
-      # for - so a filter built on that character refuses them all, the dash-free tests included.
-      # A backtick opens the same substitution and is a different character, which is the whole of
-      # what is being asked here. Not offered where the substitution is not the shell's to make:
-      # 'cmd.exe' has no backtick, and an interpreter is handed a program rather than a shell line.
-      # Not asked again of a finding already set aside: it was made through them, which is why it was set aside.
-      if not end_detection and checks.injection_techniques_status() is False and not held_findings and \
-            checks.worth_another_pass() and checks.may_retry_through_backticks() and checks.backtick_retry_consent():
-        settings.AUTO_TAMPER.append("backticks")
-        checks.tamper_scripts(stored_tamper_scripts=False)
-        _reset_web_root_detection()
-        end_detection = _run_and_verify()
+        # The name and the format are in every POSIX payload alike - the heuristic test's own
+        # included - so a filter built on either refuses the lot for the one reason, which reads as a
+        # parameter with no way in rather than as a string being turned away. 'printf2echo' prints
+        # with 'echo' throughout, which is the one other name a payload here can print with.
+        if not end_detection and checks.injection_techniques_status() is False and \
+              _may_adopt_tamper() and "printf2echo" not in settings.MULTI_ENCODED_PAYLOAD and \
+              not checks.tamper_dep_eval_incompatible("printf2echo") and not checks.tamper_dep_unix_only("printf2echo") and \
+              _accepts_printer_retry():
+          settings.AUTO_TAMPER.append("printf2echo")
+          checks.tamper_scripts(stored_tamper_scripts=False)
+          _reset_web_root_detection()
+          end_detection = _run_and_verify()
 
-      # Not a filter at all, unlike the four passes above: the value is reaching the sink intact
-      # and is the problem itself, because this sink reads its first byte rather than the end of it.
-      # Left set only where it confirmed something - a pass that found nothing would otherwise hand
-      # the next parameter a value already replaced, and have it tested that way alone.
-      # Left alone where the user named a prefix of their own: that already stands in place of the
-      # value rather than behind it, so this pass would send the very same requests a second time
-      # and ask a question about something already settled.
-      if not end_detection and checks.injection_techniques_status() is False and \
-            not settings.REPLACE_VALUE and settings.TESTABLE_VALUE and \
-            not menu.options.prefix and (checks.value_may_break_the_line() or checks.worth_another_pass()) and _accepts_replaced_value_retry():
-        settings.REPLACE_VALUE = True
-        _reset_web_root_detection()
-        end_detection = _run_and_verify()
-        if checks.injection_techniques_status() is False:
-          settings.REPLACE_VALUE = False
+        # The one obstacle none of the passes above can be written around: every command substitution
+        # commix writes is opened with '$', and so is the '${IFS}' the first whitespace pass reaches
+        # for - so a filter built on that character refuses them all, the dash-free tests included.
+        # A backtick opens the same substitution and is a different character, which is the whole of
+        # what is being asked here. Not offered where the substitution is not the shell's to make:
+        # 'cmd.exe' has no backtick, and an interpreter is handed a program rather than a shell line.
+        # Not asked again of a finding already set aside: it was made through them, which is why it was set aside.
+        if not end_detection and checks.injection_techniques_status() is False and not held_findings and \
+              checks.worth_another_pass() and checks.may_retry_through_backticks() and checks.backtick_retry_consent():
+          settings.AUTO_TAMPER.append("backticks")
+          checks.tamper_scripts(stored_tamper_scripts=False)
+          _reset_web_root_detection()
+          end_detection = _run_and_verify()
+
+        # Not a filter at all, unlike the four passes above: the value is reaching the sink intact
+        # and is the problem itself, because this sink reads its first byte rather than the end of it.
+        # Left set only where it confirmed something - a pass that found nothing would otherwise hand
+        # the next parameter a value already replaced, and have it tested that way alone.
+        # Left alone where the user named a prefix of their own: that already stands in place of the
+        # value rather than behind it, so this pass would send the very same requests a second time
+        # and ask a question about something already settled.
+        if not end_detection and checks.injection_techniques_status() is False and \
+              not settings.REPLACE_VALUE and settings.TESTABLE_VALUE and \
+              not menu.options.prefix and (checks.value_may_break_the_line() or checks.worth_another_pass()) and _accepts_replaced_value_retry():
+          settings.REPLACE_VALUE = True
+          _reset_web_root_detection()
+          end_detection = _run_and_verify()
+          if checks.injection_techniques_status() is False:
+            settings.REPLACE_VALUE = False
 
       """
       The optimisation put back, where the pass that took it confirmed nothing.
@@ -1749,7 +1778,7 @@ def injection_process(url, check_parameter, http_request_method, filename, times
           debug_msg = "Nothing was confirmed without the parameter's own value, so it is restored and tested again."
           settings.print_data_to_stdout(settings.print_debug_msg(debug_msg))
         _reset_web_root_detection()
-        end_detection = _run_and_verify()
+        end_detection = _run_both()
 
       # What was set aside stands only where no pass found a boundary that can carry the retrieval.
       checks.settle_held_findings(held_findings)

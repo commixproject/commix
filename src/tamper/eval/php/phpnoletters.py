@@ -162,6 +162,9 @@ def _hide_print(payload):
     return payload
   inner = payload[open_paren + 1:close_paren]
   replacement = _hidden_call("printf", "\"" + _hide_letters("%s") + "\"," + inner)
+  # The parentheses the print was written in go with it, as a function's call needs none.
+  if payload[start - 1:start] == "(" and payload[close_paren + 1:close_paren + 2] == ")":
+    start, close_paren = start - 1, close_paren + 1
   # A ';' inside an expression ends it half-written, which the interpreter refuses.
   if not _in_expression(payload[:start], payload[close_paren + 1:]):
     replacement += ";"

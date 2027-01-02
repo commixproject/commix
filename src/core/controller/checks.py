@@ -7958,6 +7958,14 @@ def write_content(content, dest_to_write):
   return cmd
 
 """
+Where a command's output goes. The deletion of the output file itself writes to none, as Windows keeps a file that is still open.
+"""
+def output_redirection(cmd, path, output_file):
+  if settings.TARGET_OS == settings.OS.WINDOWS and cmd.startswith(settings.WIN_DEL) and cmd.endswith(output_file):
+    return ""
+  return settings.FILE_WRITE_OPERATOR + path
+
+"""
 Delete filename
 """
 def delete_tmp(tmp_fname):

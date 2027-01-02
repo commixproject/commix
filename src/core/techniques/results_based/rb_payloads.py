@@ -221,8 +221,8 @@ def cmd_execution(separator, TAG, cmd):
                 checks.print_words(TAG +
                 settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX  +
                 checks.substituted_cmd(with_globbing(cmd, separator)) + settings.CMD_SUB_SUFFIX +
-                settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX  + TAG +
-                settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX)
+                settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX  +
+                settings.CMD_SUB_PREFIX + checks.print_marker(TAG) + settings.CMD_SUB_SUFFIX  + TAG)
                 )
 
     payload = checks.terminate_payload(payload, separator, keep_output=True)

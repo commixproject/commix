@@ -42,7 +42,7 @@ PROBE_PAYLOADS = [x for payload in PROBE_PAYLOADS for x in payload]
 # What the probe's own value looks like coming back, and the complaints that say a payload reached
 # an evaluated string even where nothing was rendered.
 PROBE_REGEX = r"(\d+\.\d+)(?:linux|darwin|MSWin32|freebsd|openbsd|solaris|cygwin)"
-WARNINGS = ["syntax error", "at (eval", "Global symbol", "Can't locate", "Undefined subroutine"]
+WARNINGS = ["at (eval", "Global symbol", "Can't locate", "Undefined subroutine"]
 
 """
 The language's own functions that run a command, widest first as the level rises.

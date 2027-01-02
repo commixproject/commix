@@ -96,7 +96,8 @@ def print_statement(separator, commands, chain=None):
   """
   terminator = TERMINATOR if separator else ""
   if separator == "":
-    return "print(" + ".".join(run(command) for command in commands) + ")" + terminator
+    # In parentheses, as 'print' takes everything written behind it as its argument.
+    return "(print(" + ".".join(run(command) for command in commands) + "))" + terminator
   return "print(" + run((chain or separator).join(commands)) + ")" + terminator
 
 """

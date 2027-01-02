@@ -154,7 +154,7 @@ class ConsentCarriesAcrossTargets(unittest.TestCase):
   run, as all four say they are - a list, a crawl or a page of forms otherwise puts the same three
   questions to the user once per target.
   """
-  CONSENTS = ("WHITESPACE_RETRY_CHOICE", "REPLACE_VALUE_RETRY_CHOICE", "DASHLESS_RETRY_CHOICE")
+  CONSENTS = ("WHITESPACE_RETRY_CHOICE", "REPLACE_VALUE_RETRY_CHOICE", "DASHLESS_RETRY_CHOICE", "EVAL_ACCEPTED", "COMMAND_ACCEPTED")
 
   def setUp(self):
     self._baseline = dict(settings._TARGET_STATE_BASELINE)

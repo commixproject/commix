@@ -1279,6 +1279,9 @@ def prefixes(payload, prefix):
   if settings.REPLACE_VALUE:
     pre_custom = ""
   if pre_custom is not None and pre_custom not in prefix and not menu.options.prefix:
+    # A number followed at once by a '.' is read as a decimal point rather than as a concatenation.
+    if settings.EVAL_BASED_STATE and pre_custom[-1:].isdigit() and (prefix + payload).startswith("."):
+      prefix = settings.SINGLE_WHITESPACE + prefix
     prefix = pre_custom + prefix
   """
   Named with '--prefix', which stands in place of the boundary's own rather than beside it.

@@ -404,6 +404,8 @@ def is_eval(payload):
   from src.core import eval as _eval
   for language in settings.SUPPORTED_EVAL_LANGUAGES:
     opening = _eval.grammar(language).print_statement("", [EVAL_MARK]).split(EVAL_MARK)[0]
+    # Without the parentheses around the whole call, which a payload stored earlier may not have.
+    opening = opening.lstrip("(")
     if opening and opening in payload:
       return True
   return False

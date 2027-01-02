@@ -75,7 +75,7 @@ Execute shell commands on vulnerable host.
 def cmd_execution(separator, cmd, OUTPUT_TEXTFILE):
   settings.USER_APPLIED_CMD = cmd
   command = cmd if settings.TARGET_OS == settings.OS.WINDOWS else checks.redirected_cmd(cmd)
-  return _run(command + settings.FILE_WRITE_OPERATOR + _output_path(OUTPUT_TEXTFILE)) + _end(separator)
+  return _run(command + checks.output_redirection(cmd, _output_path(OUTPUT_TEXTFILE), OUTPUT_TEXTFILE)) + _end(separator)
 
 """
 __Warning__: The alternative shells are still experimental.
